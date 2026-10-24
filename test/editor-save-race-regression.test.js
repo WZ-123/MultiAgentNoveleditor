@@ -24,10 +24,14 @@ async function run() {
     const context = {
       activeNovelId: 'A', activeChapterId: 'chapter', currentProjectRef: { current: 'A' }, currentNovelRef: ref,
       chapterMap: new Map([['chapter', { chapter }]]), chapterSaveQueueRef: { current: createChapterSaveQueue() },
+      deletedChapterDraftsRef: { current: new Map() },
       chapterSaveTimersRef: { current: new Map() }, inFlightChapterSavesRef: { current: new Map() }, flushProjectSavesRef: { current: null },
-      activeRefreshVersionRef: { current: 0 }, structureSaveQueuesRef: { current: new Map() },
+      activeRefreshVersionRef: { current: 0 }, structureSaveQueuesRef: { current: new Map() }, structureDeletionRef: { current: null },
       useCallback: fn => fn, getChapterSaveTitle: () => '标题',
       activeChapter: chapter, selectedRevision: { id: 'revision-1' },
+      historyRequestRef: { current: 0 },
+      historyIdentityRef: { current: JSON.stringify(['A', 'chapter']) },
+      revisionPreview: { previewHash: 'test-hash', entry: { id: 'revision-1' }, novelId: 'A', fileName: chapter.fileName },
       showSaveToast() {}, setHistoryStatus() {}, openChapterHistory: async () => {},
       setNovel: fn => { ref.current = fn(ref.current); },
       setSaveConflict: value => { context.conflict = value; }, setSaveStatus: value => { context.status = value; },
@@ -40,6 +44,7 @@ async function run() {
       window: { mana: { novel: {
         restoreChapterRevision: async id => { disk.set(id, '历史稿'); return { content: '历史稿', title: '历史标题' }; },
         active: async () => ({ id: 'B' }), readChapter: async id => disk.get(id),
+        readChapterSnapshot: async id => ({ exists: disk.has(id), content: disk.get(id) || '' }),
         saveChapter: (...args) => new Promise((resolve, reject) => {
           requests.push(args);
           pending.push({ args, finish(error) {
@@ -57,6 +62,19 @@ async function run() {
   const tick = async () => { for (let n = 0; n < 12; n++) await Promise.resolve(); };
   let count = 0;
   async function test(name, fn) { await fn(); count++; console.log(`TEST_PASS ${name}`); }
+  await test('ordinary writes retain their loaded generation and explicit conflict decisions bind the selected generation', async () => {
+    const h = harness(); h.chapter().generation = 'deleted:old';
+    const first = h.context.save('chapter', '初稿'); await tick();
+    assert.equal(h.requests[0][4].expectedGeneration, 'deleted:old');h.pending.shift().finish();await first;
+    const second = h.context.save('chapter', '核对后的草稿', { generation: 'deleted:new', baseContent: '初稿' });await tick();
+    assert.equal(h.requests[1][4].expectedGeneration, 'deleted:new');h.pending.shift().finish();await second;
+  });
+  await test('creation acknowledgement advances the resource generation before the next queued text write', async () => {
+    const h = harness();
+    h.context.apply('chapter', { generation: 'deleted:recreated' }, { content: '磁盘', expectedContent: '初稿', novelId: 'A' });
+    const save = h.context.save('chapter', '新资源的后续输入');await tick();
+    assert.equal(h.requests[0][4].expectedGeneration, 'deleted:recreated');h.pending.shift().finish();await save;
+  });
   await test('delayed save preserves typing and advances only saved baseline', async () => {
     const h = harness(), p = h.context.save('chapter', '初稿'); await tick();
     h.context.type('初稿＋新输入', { scheduleSave: false }); h.pending.shift().finish(); await p;
@@ -158,11 +176,34 @@ async function run() {
     h.pending.shift().finish(); await p; await restored;
     assert.equal(h.disk.get('A'), '历史稿'); assert.equal(h.chapter().content, '恢复中的新输入'); assert.equal(h.chapter().isDirty, true);
   });
+  await test('late restore failure cannot replace a newer history selection status', async () => {
+    const h = harness(); let rejectRestore, status;
+    h.context.setHistoryStatus = value => { status = value; };
+    h.context.window.mana.novel.restoreChapterRevision = () => new Promise((_resolve, reject) => { rejectRestore = reject; });
+    const restoring = h.context.restore(); await tick();
+    h.context.historyRequestRef.current++; status = '新的历史预览';
+    rejectRestore(new Error('旧恢复请求失败')); await restoring;
+    assert.equal(status, '新的历史预览');
+  });
   await test('project keys isolate simultaneous chapter writes', async () => {
     const enqueue = createChapterSaveQueue(); let release; let otherRan = false;
     const first = enqueue(JSON.stringify(['A', 'chapter.md']), () => new Promise(resolve => { release = () => resolve({ content: 'a', snapshot: 'a' }); }));
     const second = enqueue(JSON.stringify(['B', 'chapter.md']), async () => { otherRan = true; return { content: 'b', snapshot: 'b' }; });
     await second; assert.equal(otherRan, true); release(); await first;
+  });
+  await test('project switch waits for the active structure deletion', async () => {
+    const h = harness(); h.chapter().isDirty = false;
+    let finish; h.context.structureDeletionRef.current = new Promise(resolve => { finish = resolve; });
+    const switched = h.context.refresh({ id: 'B' }); await tick();
+    assert.equal(h.context.reset, undefined); finish(); await switched;
+    assert.equal(h.context.reset, true);
+  });
+  await test('drain waits for queued source-project writes without waiting for other projects', async () => {
+    const enqueue = createChapterSaveQueue(); let finishA, finishB;
+    const a = enqueue(JSON.stringify(['A', 'chapter.md']), () => new Promise(resolve => { finishA = () => resolve({ content: 'a', snapshot: 'a' }); }));
+    const b = enqueue(JSON.stringify(['B', 'chapter.md']), () => new Promise(resolve => { finishB = () => resolve({ content: 'b', snapshot: 'b' }); }));
+    let drained = false; const drain = enqueue.drain('A').then(() => { drained = true; }); await tick();
+    assert.equal(drained, false); finishA(); await a; await drain; assert.equal(drained, true); finishB(); await b;
   });
   console.log(`TEST_SUMMARY ${count}/${count} passed, 0 failed\nTEST_DONE`);
 }

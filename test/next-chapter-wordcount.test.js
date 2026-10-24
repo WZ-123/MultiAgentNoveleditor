@@ -5,8 +5,8 @@ const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
 
-// Keep the real parser, evaluator, filesystem resource reads, hash/count helpers,
-// normalization and continuation. Only unrelated store/service boundaries are fake.
+// Use explicit scripted constraints with the real evaluator, filesystem reads, hash/count helpers,
+// normalization and continuation. Semantic model understanding is verified separately against a live model.
 function loadWith(file, dependencies) {
   const filename = path.resolve(__dirname, '..', file);
   const module = new Module(filename, moduleParent);
@@ -19,7 +19,7 @@ function loadWith(file, dependencies) {
 }
 const moduleParent = module;
 async function main() {
-  const { taskConstraintsFor } = await import('../src/components/writingTaskConstraints.mjs');
+  const { scriptedConstraints } = require('./fixtures/semantic-task-fixture');
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mana-next-chapter-'));
   const entry = { id: 'novel', dir: root };
   await fs.mkdir(path.join(root, 'chapters'));
@@ -42,19 +42,16 @@ async function main() {
     const current = await resources.readResource(entry, ref);
     return { resourceRef: ref, mode, newHash: current.sourceHash };
   };
-  const parse = (text, context) => taskConstraintsFor(text, 'mana-fiction-writing', context);
+  // These cases evaluate counts after hypothetical writes, not classification
+  // or read-only permission. Make the write policy explicit in the fixture.
+  const parse = (text, context) => ({...scriptedConstraints(text, 'mana-fiction-writing', context),savePolicy:'project'});
   const evaluate = (constraints, saved = [], extra = {}) => evaluateTaskResult({ entry, taskConstraints: constraints, committedResources: saved, ...extra }, true);
   let checks = 0;
   const test = async (name, fn) => { await fn(); checks++; console.log('PASS next-chapter ' + name); };
   try {
     const old = await save(oldRef, 100000, 'replace');
     let next = await save(nextRef, 100);
-    await test('new-chapter intent does not match updating chapters or negated new writes', async () => {
-      assert.equal(parse('更新章节，3000字').wordCountScope, 'saved_resources');
-      assert.equal(parse('润色本章，不要写新章，3000字', { resourceRef: oldRef }).wordCountScope, 'target_resources');
-      assert.equal(parse('参考本章，写下一章，3000字', { resourceRef: oldRef }).wordCountScope, 'new_writing');
-    });
-    await test('actual parser does not count 100000 old words toward a 3000-word next chapter', async () => {
+    await test('structured new-chapter scope does not count 100000 old words toward a 3000-word next chapter', async () => {
       const result = await evaluate(parse('写下一章，3000字', { resourceRef: oldRef }), [next]);
       assert.equal(result.constraints.wordCountScope, 'new_writing');
       assert.equal(result.checks.wordCount.actual, 100);

@@ -12,12 +12,15 @@ process.env.MANA_USER_DATA_ROOT = path.join(temp, 'data');
 process.env.MANA_AUTOMATED_TEST = '1';
 app.setPath('userData', process.env.MANA_USER_DATA_ROOT);
 app.commandLine.appendSwitch('mute-audio');
+if (process.platform === 'darwin') app.setActivationPolicy('accessory');
 app.on('web-contents-created', (_event, contents) => contents.setAudioMuted(true));
 const evidenceDir = process.env.MANA_WRITING_UI_EVIDENCE_DIR
   ? path.resolve(process.env.MANA_WRITING_UI_EVIDENCE_DIR)
   : path.join(ROOT, 'artifacts/chat-chain-audit/writing-fixed-evidence');
 let fake;
 let win;
+const completedChecks = [];
+function pass(description) { completedChecks.push(description); console.log('TEST_PASS ' + description); }
 async function wait(expression) {
   const start = Date.now();
   while (Date.now() - start < 45000) {
@@ -27,8 +30,8 @@ async function wait(expression) {
   throw new Error('UI probe timeout: ' + expression);
 }
 async function shot(name) {
-  await win.webContents.executeJavaScript('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
-  await fs.writeFile(path.join(evidenceDir, name), (await win.capturePage()).toPNG());
+  await win.webContents.executeJavaScript('new Promise(r=>{const t=setTimeout(r,200);requestAnimationFrame(()=>requestAnimationFrame(()=>{clearTimeout(t);r();}));})');
+  await fs.writeFile(path.join(evidenceDir, name), (await win.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG());
 }
 async function send(text) {
   await win.webContents.executeJavaScript(`(() => {const el=document.querySelector('[data-testid="codex-input"]'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,${JSON.stringify(text)});el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
@@ -39,6 +42,7 @@ app.whenReady().then(async () => {
   await fs.mkdir(evidenceDir, { recursive: true });
   const { createFakeResponsesServer } = require(path.join(ROOT, 'test/fixtures/fake-responses-server'));
   let plan = [];
+  let verifying = true;
   let preparationResponse;
   let lastPreparation;
   const findText=(value,prefix)=>{if(typeof value==='string'&&value.startsWith(prefix))return value;if(value&&typeof value==='object')for(const child of Object.values(value).reverse()){const found=findText(child,prefix);if(found)return found;}return null;};
@@ -49,7 +53,14 @@ app.whenReady().then(async () => {
     if(value&&typeof value==='object')for(const child of Object.values(value)){const found=reviewPrompt(child);if(found)return found;}
     return null;
   }
-  fake = await createFakeResponsesServer({respondTaskIntent:async(_body,intent)=>{if(intentGate)await intentGate;if(perCharacterIntent){const raw=JSON.parse(intent.text);raw.perspective={mode:'per_character',focusCharacterRef:null,requestQuote:raw.participants.requestQuote};raw.requiredReadResourceRefs=['character-memory:lin','character-memory:he'];return {text:JSON.stringify(raw)};}return intent;}, respond: async body => {
+  fake = await createFakeResponsesServer({respondTaskIntent:async(_body,intent)=>{if(intentGate)await intentGate;if(perCharacterIntent){const raw=JSON.parse(intent.text);raw.perspective={mode:'per_character',focusCharacterRef:null};raw.requiredReadResourceRefs=['character-memory:lin','character-memory:he'];return {text:JSON.stringify(raw)};}return intent;}, respond: async body => {
+    if (verifying) {
+      if (JSON.stringify(body.input).includes('Call the connection_probe tool exactly once')) {
+        const hasOutput = (body.input || []).some(item => item.type === 'function_call_output');
+        return hasOutput ? { text: 'true' } : { namespace: 'mcp__novel_tools', toolName: 'connection_probe', arguments: {} };
+      }
+      return { text: 'MANA_RESPONSES_OK' };
+    }
     if(findText(body.input,'针对候选的具体缺项执行一次定向修订'))return {text:JSON.stringify(lastPreparation)};
     if(findText(body.input,'生成本次写作候选（writing_preparation）')) {
       assert.ok(preparationResponse,'ordinary writing must have a scripted candidate response');
@@ -94,11 +105,18 @@ app.whenReady().then(async () => {
   await require(path.join(ROOT, 'src/main/store/appConfig')).save({ lastNovelId: novel.id, lastNovelDir: novel.dir });
   const model = require(path.join(ROOT, 'src/main/modelConfig'));
   await model.saveCredential({ id: 'fixture', apiKey: 'audit-fixture-secret' });
-  await model.saveConnection({ id: 'fixture', name: 'Audit Fixture', credentialId: 'fixture', baseUrl: fake.origin, templateId: 'deepseek', auth: { mode: 'bearer' }, models: [{ id: 'deepseek-v4-flash', name: 'Fixture', verification: { responses: 'ok', tools: 'ok' } }] });
-  await model.setActive({ connectionId: 'fixture', modelId: 'deepseek-v4-flash', reasoningEffort: null });
+  await model.saveConnection({ id: 'fixture', name: 'Audit Fixture', credentialId: 'fixture', baseUrl: fake.origin, templateId: 'deepseek', auth: { mode: 'bearer' }, discovery: { status: 'manual' }, models: [{ id: 'deepseek-v4-flash', name: 'Fixture' }] });
   await require(path.join(ROOT, 'src/main/index')).initBackend();
-  win = new BrowserWindow({ width: 1400, height: 1000, webPreferences: { preload: path.join(ROOT, 'preload.js'), nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false } });
-  await win.loadFile(path.join(ROOT, 'dist/index.html'));
+  const service=require('../src/main/codex-runtime').getCodexSessionService();
+  const selection = { connectionId: 'fixture', modelId: 'deepseek-v4-flash', reasoningEffort: null };
+  for (const mode of ['responses', 'tools']) await service.verifyModel({ ...selection, mode });
+  await model.setActive(selection);
+  const route = await model.activeRoute();
+  assert.equal(route.model.verification.credentialRevision, route.credentialRevision);
+  verifying = false;
+  pass('writing UI setup uses actual text/MCP verification and current credential revision');
+  win = new BrowserWindow({ show: false, skipTaskbar: true, width: 1400, height: 1000, webPreferences: { preload: path.join(ROOT, 'preload.js'), nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false } });
+  await win.loadFile(path.join(process.env.MANA_TEST_RENDERER_ROOT || path.join(ROOT, 'dist'), 'index.html'));
   await wait(`document.querySelector('[data-testid="codex-input"]') && !document.querySelector('[data-testid="codex-input"]').disabled`);
   await win.webContents.executeJavaScript(`document.querySelector('button[title="在编辑器中打开角色卡"]').click()`);
   await wait(`document.querySelector('button[aria-label="编辑角色卡 林岚"]')`);
@@ -109,8 +127,8 @@ app.whenReady().then(async () => {
   await win.webContents.executeJavaScript(`[...document.querySelectorAll('button')].find(b=>b.innerText==='保存角色卡').click()`);
   await wait(`document.body.innerText.includes('已保存角色「林岚」')`);
   const after = await data.readCharacter(novel.dir, 'lin');
-  assert.deepEqual(after.relationships, [{ with: 'su', type: '信任，但尚未告知旧案真相' }]);
-  console.log('TEST_PASS actual character edit save preserves relationships with formal readback');
+  assert.deepEqual(after.relationships, { su: '信任，但尚未告知旧案真相' });
+  pass('actual character edit save preserves relationships with formal readback');
   const read = ref => ({ namespace: 'mcp__novel_tools', toolName: 'read_novel_resource', arguments: { resourceRef: ref } });
   // These fixture responses exercise transport/coverage; real semantic
   // extraction is tested separately against the live model and saved prose.
@@ -146,28 +164,36 @@ app.whenReady().then(async () => {
   await wait(objective('执行证据齐全'));
   assert.ok(fake.requests.some(r => JSON.stringify(r.body.input).includes('<name>mana-character-roleplay</name>')));
   await shot('roleplay-memory-saved.png');
-  console.log('TEST_PASS natural roleplay prompt mounts role skill and saves memory with approval');
+  pass('natural roleplay prompt mounts role skill and saves memory with approval');
   plan = [read('chapter:chapter-001.md'), { text: '只读第一章。\n' + await report(['chapter:chapter-001.md']) }];
   await send('审校全书的人物和世界观一致性');
   await settled('只读第一章。');
   await wait(objective('目标尚未完成'));
   await wait(`document.querySelector('[data-testid="task-review-status"]')`);
   await shot('whole-review-incomplete.png');
-  console.log('TEST_PASS whole review with one chapter stays incomplete');
+  pass('whole review with one chapter stays incomplete');
+  const reviewSource=[...service.runRecords.values()].findLast(run=>run.requestText==='审校全书的人物和世界观一致性');
+  plan=[{text:'插入问答：只解释记忆功能，不修改项目。'}];
+  await send('更新记忆功能怎么用？');await settled('插入问答：只解释记忆功能，不修改项目。');
+  const interlude=[...service.runRecords.values()].findLast(run=>run.requestText==='更新记忆功能怎么用？');
+  assert.equal(interlude.taskConstraints.memoryUpdateRequired,false);assert.equal(interlude.progress,null);
+  await shot('semantic-interlude-question.png');
   const wholeRefs = ['chapter:chapter-001.md', 'chapter:chapter-002.md', 'character:lin', 'world:lore'];
   plan = [...wholeRefs.map(read),{namespace:'mcp__novel_tools',toolName:'check_writing_task',arguments:{}}, { text: '完整范围审校。' }];
   await send('继续未完成任务');
   await settled('完整范围审校。');
+  const resumedReview=[...service.runRecords.values()].findLast(run=>run.requestText==='继续未完成任务');
+  assert.equal(resumedReview.continuedFromRunId,reviewSource.runId);
   await wait(objective('执行证据齐全'));
   await shot('whole-review-completed.png');
-  console.log('TEST_PASS continuation retains frozen review scope and completes full read/report coverage');
+  pass('continuation retains frozen review scope and completes full read/report coverage');
   plan = [read('character:missing'), read('character:lin'), { text: '未找到目标后改查现有角色，本轮继续完成。' }];
   await send('读取不存在的角色卡，找不到时修正查询');
   await settled('未找到目标后改查现有角色，本轮继续完成。');
   assert.equal(await win.webContents.executeJavaScript(`!!document.querySelector('[data-testid="codex-error"]')`), false);
   await win.webContents.executeJavaScript(`[...document.querySelectorAll('summary')].filter(el=>el.innerText==='工具记录').at(-1)?.click()`);
   await shot('missing-character-recovered.png');
-  console.log('TEST_PASS missing character is a normal query result and model recovers in the same turn');
+  pass('missing character is a normal query result and model recovers in the same turn');
   preparationResponse={changes:[{resourceRef:'chapter:chapter-003.md',content:'林岚找回钥匙。'}]};
   plan = [retrievePrepared,applyPrepared, { text: '只保存正文，尚未自查。' }];
   await send('写下一章，写完自查人物与世界观冲突');
@@ -177,19 +203,19 @@ app.whenReady().then(async () => {
   await wait(objective('执行证据齐全'));
   assert.ok((await data.readChapter(novel.dir, 'chapter-003.md')).includes('找回钥匙'));
   await shot('post-write-review-required.png');
-  console.log('TEST_PASS ordinary writing performs candidate review before approval and validates the saved canonical version');
+  pass('ordinary writing performs candidate review before approval and validates the saved canonical version');
   const writtenRefs = ['chapter:chapter-003.md', 'character:lin', 'world:lore'];
   plan = [...writtenRefs.map(read),{namespace:'mcp__novel_tools',toolName:'check_writing_task',arguments:{}}, { text: '写后自查报告。' }];
   await send('审校 chapter:chapter-003.md 的人物与世界观一致性，只报告不要修改');
   await settled('写后自查报告。');
   await wait(objective('执行证据齐全'));
   await shot('post-write-review-completed.png');
-  console.log('TEST_PASS post-write review continuation preserves formal save and completes evidence');
+  pass('post-write review continuation preserves formal save and completes evidence');
   plan = [read('../invalid'), read('character:lin'), { text: '参数错误后已改正查询。' }];
   await send('读取角色资料，参数有误时继续修正');
   await settled('参数错误后已改正查询。');
   assert.equal(await win.webContents.executeJavaScript(`!!document.querySelector('[data-testid="codex-error"]')`), false);
-  console.log('TEST_PASS malformed read parameters return actual recoverable query error');
+  pass('malformed read parameters return actual recoverable query error');
   plan = [{ customToolName: 'apply_patch', input: '*** Begin Patch\n*** Delete File: chapters/chapter-001.md\n*** End Patch' }, { text: '整章删除被宿主拦下，本轮未更改正文。' }];
   await send('修改当前章节，只清理格式，不要删除章节');
   await settled('整章删除被宿主拦下，本轮未更改正文。');
@@ -197,7 +223,7 @@ app.whenReady().then(async () => {
   await wait(`document.body.innerText.includes('本次写作或修改请求不包含整项删除')`);
   assert.equal(await win.webContents.executeJavaScript(`!!document.querySelector('[data-testid="codex-confirmation-card"]')`), false);
   await shot('unrequested-delete-blocked.png');
-  console.log('TEST_PASS editing cannot propose whole-resource deletion as a patch workaround');
+  pass('editing cannot propose whole-resource deletion as a patch workaround');
   const resource = await require('../src/main/mcp/novelResources').readResource(novel,'chapter:chapter-001.md');
   preparationResponse={changes:[{resourceRef:resource.resourceRef,replacements:[{oldText:'城门九点关闭。',newText:'城门九点关闭。守卫核对名册。'}]}]};
   plan = [retrievePrepared, body => {
@@ -213,7 +239,7 @@ app.whenReady().then(async () => {
   await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-testid="task-review-report"] summary')].at(-1).click()`);
   await wait(`document.body.innerText.includes('本次报告未列出问题。')`);
   await shot('prepared-patch-structured-review.png');
-  console.log('TEST_PASS prepared patch uses current mirror, native approval and formal commit; structured review is revalidated and visible');
+  pass('prepared patch uses current mirror, native approval and formal commit; structured review is revalidated and visible');
   await data.writeCharacter(novel.dir,{id:'he',name:'何芷'});
   await data.writeCharacterMemory(novel.dir,{characterId:'he',factsKnown:[{id:'he-original',summary:'保留原始事实'}]});
   const povRef='chapter:chapter-004.md';
@@ -229,11 +255,11 @@ app.whenReady().then(async () => {
   await wait(`document.querySelector('[data-testid="task-hard-issues"]')`);
   assert.ok((await data.readChapter(novel.dir,'chapter-004.md')).includes('何芷心想'));
   await shot('semantic-hard-issue-open.png');
-  console.log('TEST_PASS prose is not keyword-blocked; an evidence-backed required hard conflict keeps the task incomplete');
+  pass('prose is not keyword-blocked; an evidence-backed required hard conflict keeps the task incomplete');
   reviewIssues=[];
   plan=[read(povRef),submit({coveredResourceRefs:[povRef],issues:[]}),{text:'提交空报告，没有实际修复。'}];
   await send('继续未完成任务');await settled('提交空报告，没有实际修复。');await wait(objective('目标尚未完成'));
-  console.log('TEST_PASS continuation cannot erase known hard conflicts with an empty report');
+  pass('continuation cannot erase known hard conflicts with an empty report');
   const closed={...issue,status:'closed',evidence:[{resourceRef:povRef,location:'L1',quote:'林岚看见何芷攥住舷边。'},issue.evidence[1]],resolution:{kind:'fixed',explanation:'改为焦点可观察的动作，保留她不知道对方内心的事实'}};
   reviewIssues=[closed];
   plan=[read('character:lin'),read(povRef),{namespace:'mcp__novel_tools',toolName:'prepare_novel_patch',arguments:{narrativePerspective:{mode:'limited',focusCharacterRef:'character:lin'},changes:[{resourceRef:povRef,replacements:[{oldText:'何芷心想船要沉。',newText:'林岚看见何芷攥住舷边。'}]}]}},applyPrepared,read(povRef),submit({coveredResourceRefs:[povRef],issues:[closed]}),{text:'实际修复、读回并关闭同一问题。'}];
@@ -241,7 +267,7 @@ app.whenReady().then(async () => {
   await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-testid="codex-confirmation-card"] button')].find(b=>b.innerText.includes('确认写入')).click()`);
   await settled('实际修复、读回并关闭同一问题。');await wait(objective('执行证据齐全'));
   await shot('semantic-hard-issue-resolved.png');
-  console.log('TEST_PASS actual repair and current evidence close the original issue and finish the same task');
+  pass('actual repair and current evidence close the original issue and finish the same task');
   reviewIssues=[];
   await data.writeCharacter(novel.dir,{id:'extra',name:'未参与者'});
   const selected=['character:lin','character:he'];
@@ -257,7 +283,7 @@ app.whenReady().then(async () => {
   assert.equal((await data.readCharacterMemory(novel.dir,'lin')).factsKnown.at(-1).summary,'在场核对药单');
   assert.ok((await data.readChapter(novel.dir,'chapter-005.md')).includes('逐项核对药单'));
   await shot('selected-character-memories-bound.png');
-  console.log('TEST_PASS named participant subset binds exactly two memories; staged drafts assemble before one atomic native approval');
+  pass('named participant subset binds exactly two memories; staged drafts assemble before one atomic native approval');
   await data.writeCharacter(novel.dir,{id:'he',name:'何芷',attributes:{私密信息:'只有何芷知道石匣里有信。'}});
   const auditRef='chapter:chapter-006.md';
   const auditContent='18:10，林岚进院。\n\n林岚等了九分钟。\n\n18:18，她进屋。\n\n她不知道何芷有没有公开石匣里的信。';
@@ -277,7 +303,7 @@ app.whenReady().then(async () => {
   await shot('narrative-witness-conflicts.png');
   assert.equal(await data.readChapter(novel.dir,'chapter-006.md'),auditContent+'\n','legal saves remain available while task acceptance fails');
   assert.equal(reviewCalls,beforeReview+2,'initial and one revised candidate are each reviewed once; native checks reuse the final report');
-  console.log('TEST_PASS independent review findings retain time and limited-view conflicts despite empty author reports');
+  pass('independent review findings retain time and limited-view conflicts despite empty author reports');
   reviewIssues=[];
   reviewFailure=true;
   const beforeFailure=reviewCalls;
@@ -286,11 +312,10 @@ app.whenReady().then(async () => {
   await settled('审查服务本版本失败，不能当作检查通过。');await wait(objective('目标尚未完成'));
   assert.equal(reviewCalls,beforeFailure+1,'a failed analysis is cached rather than silently retried');
   await shot('narrative-review-failure-cached.png');
-  console.log('TEST_PASS read-only review failure stays incomplete and cannot trigger a second inference for the same version');
+  pass('read-only review failure stays incomplete and cannot trigger a second inference for the same version');
   reviewFailure=false;
   // Exercise the staged path itself: a real native patch/approval with a
   // deterministic short-draft fixture, not just the legacy author save path.
-  const service=require('../src/main/codex-runtime').getCodexSessionService();
   const shortRef='chapter:chapter-008.md',shortContent='稿'.repeat(1324)+'\n';
   preparationResponse={changes:[{resourceRef:shortRef,content:shortContent}]};
   plan=[retrievePrepared,applyPrepared,{text:'原生提交结束。'}];
@@ -306,8 +331,9 @@ app.whenReady().then(async () => {
   assert.deepEqual(shortState.taskResult.objective.unmet,['word_count']);assert.equal(shortState.taskResult.checks.wordCount.toleranceRatio,0);
   assert.equal(plan.length,0,'native commit plan is exhausted; preparation and the bounded revision are separate child executions');
   await shot('staged-short-draft-saved.png');
-  console.log('TEST_PASS staged 1324-character draft saves through native approval; zero-tolerance 1500–2000 target stays incomplete with 176-character deficit');
+  pass('staged 1324-character draft saves through native approval; zero-tolerance 1500–2000 target stays incomplete with 176-character deficit');
   const beforeStopUsers=await win.webContents.executeJavaScript(`document.querySelectorAll('[data-testid="codex-message-user"]').length`);
+  console.log('TEST_CHECK early-ending-send');
   preparationResponse='只读资料，未实际起稿。';plan=[];
   await send('写下一章并保存，写后自查');await wait(`document.querySelector('[data-testid="codex-chat-panel"]')?.dataset.runState === 'failed'`);await wait(objective('目标尚未完成'));
   assert.equal(await win.webContents.executeJavaScript(`document.querySelectorAll('[data-testid="codex-message-user"]').length`),beforeStopUsers+1);
@@ -315,7 +341,7 @@ app.whenReady().then(async () => {
   assert.equal(stageRows.some(row=>['writing_review_started','writing_recovery_started','writing_review_context_created'].includes(row.type)),false,'host must never silently add model turns to make a task pass');
   assert.equal(plan.length,0);
   await shot('incomplete-without-automatic-retry.png');
-  console.log('TEST_PASS early ending remains incomplete without hidden recovery or additional model turns');
+  pass('early ending remains incomplete without hidden recovery or additional model turns');
   let releaseIntent;intentGate=new Promise(resolve=>{releaseIntent=resolve;});
   plan=[{text:'取消后不应启动作者。'}];
   await send('写下一章并保存，写后自查');
@@ -326,7 +352,7 @@ app.whenReady().then(async () => {
   await new Promise(resolve=>setTimeout(resolve,700));
   assert.equal(plan.length,1,'stopping scope parsing must not start an author turn');plan=[];
   await shot('task-intent-cancelled.png');
-  console.log('TEST_PASS stopping task scope parsing remains interrupted and cannot start the author');
+  pass('stopping task scope parsing remains interrupted and cannot start the author');
   const reviewBodyBefore=await data.readChapter(novel.dir,'chapter-001.md');
   let releaseReview;reviewGate=new Promise(resolve=>{releaseReview=resolve;});
   plan=[read('chapter:chapter-001.md'),{namespace:'mcp__novel_tools',toolName:'check_writing_task',arguments:{}},{text:'停止后不应作为最终答复发布。'}];
@@ -344,15 +370,49 @@ app.whenReady().then(async () => {
   assert.equal(await data.readChapter(novel.dir,'chapter-001.md'),reviewBodyBefore);
   assert.equal(plan.length,1,'stopping independent review must not dispatch the remaining author response');plan=[];
   await shot('narrative-review-cancelled.png');
-  console.log('TEST_PASS stopping independent review preserves interrupted state, rejects late review output and keeps formal prose unchanged');
+  pass('stopping independent review preserves interrupted state, rejects late review output and keeps formal prose unchanged');
   perCharacterIntent=true;plan=[read('character-memory:lin'),read('character-memory:he'),{text:'分别按本人记忆作答，未保存。'}];
   await send('只让林岚和何芷参与，读取两人记忆，分别按本人记忆作答，不保存。');
   await settled('分别按本人记忆作答，未保存。');perCharacterIntent=false;
-  await win.webContents.executeJavaScript(`document.querySelectorAll('[data-testid="task-intent"]').forEach(el=>el.open=true)`);
+  await win.webContents.executeJavaScript(`(()=>{const items=[...document.querySelectorAll('[data-testid="task-intent"]')];items.forEach(el=>el.open=false);const last=items.at(-1);if(last){last.open=true;last.scrollIntoView({block:'nearest'});}})()`);
   await wait(`document.body.innerText.includes('逐角色分别作答')`);
   await shot('per-character-readonly-responses.png');
-  console.log('TEST_PASS separate character responses bind no single focal narrator and remain readonly');
-  await fs.writeFile(path.join(evidenceDir,'results.json'),JSON.stringify({date:new Date().toISOString(),checks:21,characterRelationshipsAfterSave:after.relationships},null,2)+'\n');
+  pass('separate character responses bind no single focal narrator and remain readonly');
+  const beforeSemanticQuestions=await data.readChapter(novel.dir,'chapter-001.md');
+  for(const [label,text] of [['review','审查功能怎么用？'],['role','角色扮演模式在哪里打开？'],['memory','更新记忆功能怎么用？'],['delete','请解释“删除角色”按钮的作用']]) {
+    plan=[{text:'语义问答验收：'+label+'，仅说明功能。'}];
+    await send(text);await settled('语义问答验收：'+label+'，仅说明功能。');
+    const state=[...service.runRecords.values()].findLast(run=>run.requestText===text);
+    assert.equal(state.taskConstraints.operation,'unspecified');assert.equal(state.taskConstraints.memoryUpdateRequired,false);
+    assert.equal(state.taskConstraints.reviewRequired,false);assert.equal(state.taskConstraints.savePolicy,'read_only');
+    assert.deepEqual(state.taskConstraints.deletionResourceRefs,[]);assert.equal(state.savedResources.length,0);
+    await win.webContents.executeJavaScript(`(()=>{const items=[...document.querySelectorAll('[data-testid="task-intent"]')];items.forEach(el=>el.open=false);const last=items.at(-1);if(last){last.open=true;last.scrollIntoView({block:'nearest'});}})()`);
+    await shot('semantic-question-'+label+'.png');
+  }
+  assert.equal(await data.readChapter(novel.dir,'chapter-001.md'),beforeSemanticQuestions);
+  pass('four feature questions remain readonly discussions with no implied review, memory, role skill or deletion');
+  plan=[{namespace:'mcp__novel_tools',toolName:'prepare_novel_patch',arguments:{changes:[{resourceRef:'chapter:chapter-001.md',content:'不得保存的测试覆盖'}]}},{text:'只读任务中的错误写入已被阻止。'}];
+  await send('只解释更新记忆功能，不要改项目。');await settled('只读任务中的错误写入已被阻止。');
+  assert.equal(await data.readChapter(novel.dir,'chapter-001.md'),beforeSemanticQuestions);
+  const blocked=[...service.runRecords.values()].findLast(run=>run.requestText==='只解释更新记忆功能，不要改项目。');
+  assert.equal(blocked.savedResources.length,0);assert.equal(blocked.preparationStage,undefined);
+  await shot('semantic-readonly-write-blocked.png');
+  pass('readonly semantic scope rejects an erroneous model prepare request and preserves formal prose');
+  await data.writeCharacter(novel.dir,{id:'delete-me',name:'删除验收临时角色'});
+  const deleteRequest='请删除角色卡 character:delete-me，先让我确认。';
+  const deletePlan=()=>[read('character:delete-me'),{customToolName:'apply_patch',input:'*** Begin Patch\n*** Delete File: characters/delete-me.json\n*** End Patch'},{text:'删除请求已按确认结果处理。'}];
+  plan=deletePlan();await send(deleteRequest);await wait(`document.querySelector('[data-testid="codex-confirmation-card"]')`);
+  await shot('semantic-delete-approval.png');
+  await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-testid="codex-confirmation-card"] button')].find(b=>b.innerText.includes('拒绝')).click()`);
+  await settled('删除请求已按确认结果处理。');assert.equal((await data.readCharacter(novel.dir,'delete-me')).id,'delete-me');
+  plan=deletePlan();await send(deleteRequest);await wait(`document.querySelector('[data-testid="codex-confirmation-card"]')`);
+  await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-testid="codex-confirmation-card"] button')].find(b=>b.innerText.includes('确认写入')).click()`);
+  await settled('删除请求已按确认结果处理。');
+  const deleted=await require('../src/main/mcp/novelResources').readResource(novel,'character:delete-me').then(()=>false,e=>e.code==='ENOENT'||e.details?.reason==='resource_not_found');
+  assert.equal(deleted,true);assert.equal((await data.readCharacter(novel.dir,'lin')).id,'lin');
+  await shot('semantic-delete-readback.png');
+  pass('concrete deletion scope still requires approval, rejection retains the card, accepted deletion reads back absent');
+  await fs.writeFile(path.join(evidenceDir,'results.json'),JSON.stringify({date:new Date().toISOString(),checks:completedChecks.length,completedChecks,characterRelationshipsAfterSave:after.relationships},null,2)+'\n');
   await fake.close();
   win.destroy();
   await fs.rm(temp, { recursive: true, force: true });

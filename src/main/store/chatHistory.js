@@ -22,6 +22,7 @@ const path = require('node:path');
 const { paths, generateId } = require('./paths');
 const { readJson, writeJson } = require('./jsonStore');
 const clientEvents = require('../events/clientEvents');
+const tree = require('./chatTree');
 
 const THREADS_DIR = 'chat-threads';
 const INDEX_FILE = 'index.json';
@@ -89,9 +90,15 @@ async function _writeIndex(index) {
 }
 
 async function touchThreadIndex(thread) {
-  const idx = await _readIndex();
-  const entry = (idx.threads || []).find(item => item.id === thread.id);
-  if (entry) { entry.updatedAt = thread.updatedAt; await _writeIndex(idx); }
+  try {
+    const idx = await _readIndex();
+    const entry = (idx.threads || []).find(item => item.id === thread.id);
+    if (entry) { entry.updatedAt = thread.updatedAt; await _writeIndex(idx); }
+  } catch (error) {
+    // The per-thread file is authoritative and has already committed. An
+    // ancillary list timestamp must not turn that commit into a failed request.
+    console.warn('[chatHistory] 对话已保存，列表更新时间更新失败:', error.code || error.message);
+  }
 }
 
 function _emitChange(event) {
@@ -206,6 +213,15 @@ async function renameThread(threadId, title) {
   return thread;
 }
 
+async function setExecutionMode(threadId, novelId, executionMode) {
+  if(!['ordinary','roleplay','auto_roleplay'].includes(executionMode))throw new Error('未知写作模式');
+  return enqueueThreadMutation(threadId,async()=>{
+    const thread=await getThread(threadId);tree.validate(thread,{novelId});
+    thread.executionMode=executionMode;await writeJson(threadPath(threadId),thread);
+    _emitChange({type:'mode',threadId,novelId,thread});return thread;
+  });
+}
+
 async function updateRoleplayWorkflow(threadId, workflow) {
   const snapshot = workflow && typeof workflow === 'object'
     ? JSON.parse(JSON.stringify(workflow))
@@ -270,11 +286,12 @@ async function appendMessage(threadId, message) {
     thread.messages = thread.messages || [];
     // Auto-link to previous message so getBranch() can reconstruct full chain
     if (message.parentId === undefined && thread.messages.length > 0) {
-      const prev = thread.messages[thread.messages.length - 1];
-      message.parentId = prev.id;
+      message.parentId = thread.currentNodeId === undefined ? thread.messages.at(-1)?.id || null : thread.currentNodeId;
     }
     thread.messages.push(message);
     thread.currentNodeId = message.id;
+    thread.revision = Number(thread.revision || 0) + 1;
+    tree.rememberPath(thread);
     thread.updatedAt = new Date().toISOString();
     await writeJson(threadPath(threadId), thread);
     // Update index
@@ -310,6 +327,8 @@ async function ensureRuntimeMessage(threadId, message, parentId) {
     const stored = { ...JSON.parse(JSON.stringify(message)), parentId: parent || null };
     thread.messages.push(stored);
     thread.currentNodeId = stored.id;
+    thread.revision = Number(thread.revision || 0) + 1;
+    tree.rememberPath(thread);
     thread.updatedAt = new Date().toISOString();
     await writeJson(threadPath(threadId), thread);
     const idx = await _readIndex();
@@ -325,7 +344,7 @@ async function ensureRuntimeMessage(threadId, message, parentId) {
 }
 
 // Host-owned, idempotent chat submission. The UI must not append first.
-async function ensureUserMessage(threadId, novelId, message) {
+async function ensureUserMessage(threadId, novelId, message, options = {}) {
   return enqueueThreadMutation(threadId, async () => {
     const thread = await getThread(threadId);
     if (!thread || String(thread.novelId || '') !== String(novelId || '')) {
@@ -333,13 +352,24 @@ async function ensureUserMessage(threadId, novelId, message) {
       error.code = 'conversation_project_mismatch';
       throw error;
     }
+    tree.validate(thread, options);
+    if(options.executionMode){thread.executionMode=options.executionMode;message={...message,executionMode:options.executionMode};}
+    if (options.runId) thread.selectedRunId = options.runId;
+    else delete thread.selectedRunId; // Legacy callers start a new request without a run owner.
     const existing = thread.messages.find(item => item.id === message.id);
     if (existing) {
-      if (existing.role !== 'user' || existing.text !== message.text || !getBranch(thread).some(item => item.id === message.id)) {
+      if (existing.role !== 'user' || String(existing.text).trim() !== String(message.text).trim() || !getBranch(thread).some(item => item.id === message.id)) {
         const error = new Error('用户消息身份或分支不一致');
         error.code = 'message_identity_conflict';
         throw error;
       }
+      if (existing.deletedBy) throw new Error('用户消息已变化，请重新发送');
+      if(options.executionMode)existing.executionMode=options.executionMode;
+      if (thread.currentNodeId !== existing.id) {
+        thread.codexBinding = null;
+        thread.revision = Number(thread.revision || 0) + 1;
+      }
+      tree.rememberPath(thread);
       thread.currentNodeId = existing.id;
       await writeJson(threadPath(threadId), thread);
       return thread;
@@ -347,6 +377,8 @@ async function ensureUserMessage(threadId, novelId, message) {
     const stored = { ...message, parentId: thread.currentNodeId || null, role: 'user', timestamp: Date.now() };
     thread.messages.push(stored);
     thread.currentNodeId = stored.id;
+    thread.revision = Number(thread.revision || 0) + 1;
+    tree.rememberPath(thread);
     thread.updatedAt = new Date().toISOString();
     await writeJson(threadPath(threadId), thread);
     _emitChange({ type: 'append', threadId, message: stored, thread });
@@ -362,10 +394,18 @@ async function saveRunMessage(threadId, message) {
     const existing = thread.messages.find(item => item.id === message.id);
     if (existing && existing.runtimeTaskRunId !== message.runtimeTaskRunId) throw new Error('运行消息身份冲突');
     if (existing && Number(existing.execution?.version || 0) > Number(message.execution?.version || 0)) return thread;
-    if (existing) Object.assign(existing, cloneMessage(message));
+    if (existing) {
+      const incoming = cloneMessage(message);
+      // A recovered or late terminal checkpoint must never overwrite a manual
+      // text revision. Tombstones and provenance remain on the existing node.
+      if (existing.edited) delete incoming.text;
+      Object.assign(existing, incoming);
+    }
     else {
       thread.messages.push(cloneMessage(message));
-      if (thread.currentNodeId === message.parentId) thread.currentNodeId = message.id;
+      if (thread.currentNodeId === message.parentId && (!Object.hasOwn(thread, 'selectedRunId') || thread.selectedRunId === message.runtimeTaskRunId)) thread.currentNodeId = message.id;
+      thread.revision = Number(thread.revision || 0) + 1;
+      tree.rememberPath(thread);
     }
     thread.updatedAt = new Date().toISOString();
     await writeJson(threadPath(threadId), thread);
@@ -377,17 +417,24 @@ async function saveRunMessage(threadId, message) {
 
 function cloneMessage(message) { return JSON.parse(JSON.stringify(message)); }
 
-async function editMessage(threadId, messageId, newText) {
+async function editMessage(threadId, messageId, newText, options = {}) {
   return enqueueBranchMutation(threadId, 'edit', async () => {
     const thread = await getThread(threadId);
-    if (!thread) return null;
-    const msg = (thread.messages || []).find((m) => m.id === messageId);
-    if (!msg) return null;
+    tree.validate(thread, options);
+    const msg = tree.assertVisible(thread, messageId);
+    if (msg.execution?.resultOrigin === 'host_commit_receipt') throw new Error('保存回执不能编辑');
+    if (!String(newText || '').trim()) throw new Error('消息不能为空');
+    if (msg.text === newText) return thread;
+    msg.editHistory ||= [];
+    msg.editHistory.push({ text: msg.text, editedAt: msg.editedAt || null });
     msg.text = newText;
     msg.edited = true;
     msg.editedAt = new Date().toISOString();
-    thread.updatedAt = new Date().toISOString();
+    // Native turns are immutable. Re-import the edited branch on the next send,
+    // rather than resuming a native thread that still contains the old reply.
+    tree.changed(thread);
     await writeJson(threadPath(threadId), thread);
+    await touchThreadIndex(thread);
     _emitChange({ type: 'edit', threadId, messageId, thread });
     return thread;
   });
@@ -416,9 +463,7 @@ async function revertToNode(threadId, messageId) {
 
     thread.messages = messages.filter((m) => keepIds.has(m.id));
     thread.currentNodeId = target.parentId || null;
-    thread.pendingRoleplayWorkflow = null;
-    thread.pendingChapterTransaction = null;
-    thread.updatedAt = new Date().toISOString();
+    tree.changed(thread);
     await writeJson(threadPath(threadId), thread);
     _emitChange({ type: 'revert', threadId, messageId, thread });
     return thread;
@@ -429,21 +474,115 @@ async function revertToNode(threadId, messageId) {
  * Get the current branch: messages from root to currentNodeId.
  */
 function getBranch(thread) {
-  if (!thread || !thread.messages) return [];
-  const msgs = thread.messages;
-  const byId = new Map(msgs.map((m) => [m.id, m]));
-  const current = thread.currentNodeId
-    ? byId.get(thread.currentNodeId)
-    : msgs[msgs.length - 1];
-  if (!current) return [];
+  return tree.getBranch(thread);
+}
 
-  const branch = [];
-  let cur = current;
-  while (cur) {
-    branch.unshift(cur);
-    cur = cur.parentId ? byId.get(cur.parentId) : null;
-  }
-  return branch;
+async function mutateTree(threadId, kind, options, mutation) {
+  return enqueueBranchMutation(threadId, kind, async () => {
+    const thread = await getThread(threadId);
+    tree.validate(thread, options);
+    mutation(thread);
+    tree.changed(thread);
+    await writeJson(threadPath(threadId), thread);
+    await touchThreadIndex(thread);
+    _emitChange({ type: kind, threadId, thread });
+    return tree.view(thread);
+  });
+}
+
+async function selectBranch(threadId, messageId, options = {}) {
+  return mutateTree(threadId, 'select-branch', options, thread => {
+    const message = thread.messages.find(item => item.id === messageId && !item.deletedBy);
+    if (!message) throw new Error('目标版本不存在');
+    // Only a sibling of a visible position may be selected. A descendant of a
+    // deleted subtree cannot be reached by guessing an old node id.
+    const positions = getBranch(thread);
+    if (!positions.some(item => item.role === message.role && (item.parentId || null) === (message.parentId || null))
+      && !(message.role === 'assistant' && positions.some(item => item.id === message.parentId && item.role === 'user'))) throw new Error('目标版本不属于当前分叉');
+    tree.selectVersion(thread, messageId);
+  });
+}
+
+async function deleteReply(threadId, messageId, scope, options = {}) {
+  return mutateTree(threadId, 'delete-reply', options, thread => {
+    if (!['message', 'branch'].includes(scope)) throw new Error('请选择删除范围');
+    const target = tree.assertVisible(thread, messageId);
+    if (target.role !== 'assistant') throw new Error('只能删除模型回复');
+    tree.rememberPath(thread);
+    const affected = scope === 'message' ? new Set([messageId]) : tree.descendants(thread, messageId);
+    const operation = { id: generateId('delete'), messageId, scope, previousNodeId: thread.currentNodeId, ids: [], createdAt: new Date().toISOString() };
+    for (const message of thread.messages) {
+      if (affected.has(message.id) && !message.deletedBy) {
+        message.deletedBy = operation.id;
+        message.deletedScope = scope;
+        operation.ids.push(message.id);
+      }
+    }
+    operation.count = operation.ids.length;
+    thread.deletions ||= [];
+    thread.deletions.push(operation);
+    if (scope === 'branch' || thread.currentNodeId === messageId) {
+      const siblings = thread.messages.filter(item => item.parentId === target.parentId && item.role === target.role && !item.deletedBy);
+      const before = siblings.filter(item => thread.messages.indexOf(item) < thread.messages.indexOf(target));
+      const replacement = before.at(-1) || siblings[0];
+      if (replacement) tree.selectVersion(thread, replacement.id);
+      else thread.currentNodeId = target.parentId || null;
+    }
+    operation.afterNodeId = thread.currentNodeId;
+  });
+}
+
+async function undoDelete(threadId, operationId, options = {}) {
+  return mutateTree(threadId, 'undo-delete', options, thread => {
+    const operation = thread.deletions?.find(item => item.id === operationId && !item.undone);
+    if (!operation) throw new Error('该删除已撤销或不存在');
+    for (const message of thread.messages) if (message.deletedBy === operation.id) { delete message.deletedBy; delete message.deletedScope; }
+    operation.undone = true;
+    // Do not discard conversations created since deletion.
+    if (thread.currentNodeId === operation.afterNodeId && thread.messages.some(item => item.id === operation.previousNodeId)
+      && tree.rawBranch(thread, operation.previousNodeId).every(item => !item.deletedBy || item.deletedScope === 'message')) thread.currentNodeId = operation.previousNodeId;
+  });
+}
+
+// Runtime-only: startTurn already owns the conversation reservation. UI callers
+// cannot bypass its active-turn guard by invoking this through IPC.
+async function prepareGeneration(threadId, payload) {
+  return enqueueThreadMutation(threadId, async () => {
+    const thread = await getThread(threadId);
+    const action = payload.historyAction;
+    tree.validate(thread, { novelId: payload.novelId });
+    const requestKey = payload.runId || payload.userMessageId;
+    const signature = JSON.stringify({ kind: action.kind, messageId: action.messageId, userMessageId: payload.userMessageId, text: String(payload.text || '').trim() });
+    const prepared = thread.generationRequests?.[requestKey];
+    if (prepared) {
+      if (prepared.signature !== signature) throw new Error('相同生成请求的内容不同');
+      if (prepared.revision !== Number(thread.revision || 0)) throw new Error('已保存的生成请求之后历史发生变化，请从当前消息重新生成');
+      return tree.assertVisible(thread, prepared.userMessageId);
+    }
+    tree.validate(thread, { expectedRevision: action.expectedRevision });
+    if (!['regenerate', 'edit-send'].includes(action.kind)) throw new Error('不支持的历史生成操作');
+    const source = tree.assertVisible(thread, action.messageId);
+    if (source.role !== 'user') throw new Error('生成必须从用户消息开始');
+    if (payload.continueFromRunId) throw new Error('历史重新生成不能沿用旧任务批准或继续身份');
+    const text = String(payload.text || '').trim();
+    if (!text) throw new Error('消息不能为空');
+    tree.rememberPath(thread);
+    let user = source;
+    if (action.kind === 'edit-send' && text !== source.text.trim()) {
+      if (thread.messages.some(item => item.id === payload.userMessageId)) throw new Error('新消息身份已存在');
+      user = { id: payload.userMessageId, parentId: source.parentId || null, role: 'user', text, timestamp: Date.now(), editedFrom: source.id };
+      thread.messages.push(user);
+    } else if (text !== source.text.trim()) throw new Error('用户消息已变化，请刷新后重新生成');
+    thread.currentNodeId = user.id;
+    tree.changed(thread);
+    thread.selectedRunId = payload.runId;
+    thread.generationRequests ||= {};
+    thread.generationRequests[requestKey] = { signature, userMessageId: user.id, revision: thread.revision };
+    await writeJson(threadPath(threadId), thread);
+    await touchThreadIndex(thread);
+    _emitChange({ type: 'prepare-generation', threadId, thread });
+    return user;
+  });
 }
 
 async function updateThreadNovelId(threadId, novelId) {
@@ -522,6 +661,7 @@ async function enforceQuota(maxBytes) {
 }
 
 module.exports = {
+  setExecutionMode,
   ensureUserMessage,
   saveRunMessage,
   listThreads,
@@ -532,6 +672,11 @@ module.exports = {
   appendMessage,
   ensureRuntimeMessage,
   editMessage,
+  selectBranch,
+  deleteReply,
+  undoDelete,
+  prepareGeneration,
+  getThreadView: tree.view,
   revertToNode,
   getBranch,
   updateThreadNovelId,

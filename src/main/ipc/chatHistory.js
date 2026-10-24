@@ -40,7 +40,7 @@ function registerChatHistoryIpc() {
     const thread = await chatHistory.getThread(threadId);
     if (!thread) return null;
     // Include branch (messages from root to currentNode)
-    return { ...thread, branch: chatHistory.getBranch(thread) };
+    return chatHistory.getThreadView(thread);
   }));
 
   ipcMain.handle('mana:chatHistory:deleteThread', safeIpc(async (_e, { threadId }) => {
@@ -59,12 +59,21 @@ function registerChatHistoryIpc() {
     return chatHistory.appendMessage(threadId, message);
   }));
 
-  ipcMain.handle('mana:chatHistory:editMessage', safeIpc(async (_e, { threadId, messageId, text }) => {
+  ipcMain.handle('mana:chatHistory:editMessage', safeIpc(async (_e, { threadId, messageId, text, options }) => {
     assertThreadMutable(threadId);
-    const thread = await chatHistory.editMessage(threadId, messageId, text);
+    const thread = await chatHistory.editMessage(threadId, messageId, text, options);
     await getCodexSessionService().reconcileBranchMutation(threadId, messageId);
-    return thread;
+    return chatHistory.getThreadView(thread);
   }));
+
+  for (const method of ['selectBranch', 'deleteReply', 'undoDelete']) {
+    ipcMain.handle(`mana:chatHistory:${method}`, safeIpc(async (_e, { threadId, messageId, scope, operationId, options }) => {
+      assertThreadMutable(threadId);
+      if (method === 'deleteReply') return chatHistory.deleteReply(threadId, messageId, scope, options);
+      if (method === 'undoDelete') return chatHistory.undoDelete(threadId, operationId, options);
+      return chatHistory.selectBranch(threadId, messageId, options);
+    }));
+  }
 
   ipcMain.handle('mana:chatHistory:revertToNode', safeIpc(async (_e, { threadId, messageId }) => {
     assertThreadMutable(threadId);

@@ -21,14 +21,64 @@ function getReleaseTagName(release) {
   return tagName;
 }
 
-function semverGt(a, b) {
-  const pa = a.split('.').map(Number);
-  const pb = b.split('.').map(Number);
-  for (let i = 0; i < 3; i++) {
-    if ((pa[i] || 0) > (pb[i] || 0)) return true;
-    if ((pa[i] || 0) < (pb[i] || 0)) return false;
+function parseVersion(value) {
+  const [core, ...preParts] = String(value || '').trim().split('-');
+  const parts = core.split('.').map((piece) => {
+    const n = Number.parseInt(piece, 10);
+    return Number.isFinite(n) ? n : 0;
+  });
+  return { parts, pre: preParts.length ? preParts.join('-') : null };
+}
+
+function comparePrerelease(a, b) {
+  const ai = a.split('.');
+  const bi = b.split('.');
+  for (let i = 0; i < Math.max(ai.length, bi.length); i += 1) {
+    if (ai[i] === undefined) return -1;
+    if (bi[i] === undefined) return 1;
+    const an = Number.parseInt(ai[i], 10);
+    const bn = Number.parseInt(bi[i], 10);
+    const aNum = String(an) === ai[i];
+    const bNum = String(bn) === bi[i];
+    if (aNum && bNum && an !== bn) return an > bn ? 1 : -1;
+    if (aNum !== bNum) return aNum ? -1 : 1;
+    if (ai[i] !== bi[i]) return ai[i] > bi[i] ? 1 : -1;
   }
-  return false;
+  return 0;
+}
+
+function semverGt(a, b) {
+  const va = parseVersion(a);
+  const vb = parseVersion(b);
+  for (let i = 0; i < 3; i++) {
+    if ((va.parts[i] || 0) > (vb.parts[i] || 0)) return true;
+    if ((va.parts[i] || 0) < (vb.parts[i] || 0)) return false;
+  }
+  // Equal numeric cores: a stable release outranks a prerelease, and two
+  // prereleases compare by identifier so the prerelease channel still works.
+  if (!va.pre && !vb.pre) return false;
+  if (!va.pre) return true;
+  if (!vb.pre) return false;
+  return comparePrerelease(va.pre, vb.pre) > 0;
+}
+
+function isAllowedReleaseHost(url) {
+  try {
+    const host = new URL(url).hostname;
+    return host === 'github.com' || host.endsWith('.github.com');
+  } catch {
+    return false;
+  }
+}
+
+function openExternalSafe(url) {
+  try {
+    const target = new URL(String(url || ''));
+    if (target.protocol !== 'https:') return Promise.resolve();
+    return shell.openExternal(target.toString());
+  } catch {
+    return Promise.resolve();
+  }
 }
 
 async function fetchLatestRelease() {
@@ -39,14 +89,26 @@ async function fetchLatestRelease() {
       (res) => {
         if (res.statusCode === 301 || res.statusCode === 302) {
           const loc = res.headers.location;
-          if (!loc) { reject(new Error('Redirect without location')); return; }
+          res.resume();
+          req.setTimeout(0);
+          if (!loc || !isAllowedReleaseHost(loc)) { reject(new Error('Redirect target is not a trusted release host')); return; }
           https.get(loc, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': `${REPO}-updater` } }, (res2) => {
+            if (res2.statusCode !== 200) {
+              res2.resume();
+              reject(new Error(`Unexpected response status ${res2.statusCode}`));
+              return;
+            }
             const chunks = [];
             res2.on('data', (c) => chunks.push(c));
             res2.on('end', () => {
               try { resolve(JSON.parse(Buffer.concat(chunks).toString())); } catch (e) { reject(e); }
             });
           }).on('error', reject);
+          return;
+        }
+        if (res.statusCode !== 200) {
+          res.resume();
+          reject(new Error(`Unexpected response status ${res.statusCode}`));
           return;
         }
         const chunks = [];
@@ -157,11 +219,11 @@ async function checkForUpdates(options = {}) {
       }
     } catch (err) {
       dialog.showErrorBox('下载失败', `自动下载更新失败：${err.message}，请前往 GitHub Release 页面手动下载。`);
-      shell.openExternal(release.html_url);
+      openExternalSafe(release.html_url);
     }
   } else {
     // Manual download: open browser
-    shell.openExternal(release.html_url);
+    openExternalSafe(release.html_url);
   }
 
   return { hasUpdate: true, current, latest };

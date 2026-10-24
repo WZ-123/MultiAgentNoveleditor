@@ -16,10 +16,12 @@ async function load() {
     : { schemaVersion: 1, entries: {} };
 }
 
-function saveProgress(progress) {
+function saveProgress(progress, { expectedRunId } = {}) {
   const operation = queue.then(async () => {
     const store = await load();
-    store.entries[keyFor(progress.novelId, progress.conversationId)] = progress;
+    const key=keyFor(progress.novelId, progress.conversationId);
+    if(expectedRunId && store.entries[key]?.runId!==expectedRunId)return false;
+    store.entries[key] = progress;
     await writeJson(paths().codexWritingProgress, store, { mode: 0o600 });
     return progress;
   });

@@ -13,15 +13,12 @@ async function run() {
   const novels = require('../src/main/store/novels');
   const { getToolByName } = require('../src/main/mcp/tools');
   try {
-    const { taskConstraintsFor } = await import('../src/components/writingTaskConstraints.mjs');
-    const exactTarget = taskConstraintsFor('把全书修订到50,000字', 'mana-fiction-writing', {});
-    assert.equal(exactTarget.minBodyCjk, 50_000);
-    assert.equal(exactTarget.maxBodyCjk, null, 'a single word target must not create an implicit 110% hard maximum');
-    const rangeTarget = taskConstraintsFor('最终目标50，000—55,000字', 'mana-fiction-writing', {});
-    assert.deepEqual([rangeTarget.minBodyCjk, rangeTarget.maxBodyCjk], [50_000, 55_000]);
-    assert.equal(taskConstraintsFor('请读取当前章节', '', { resourceRef: 'chapter:chapter-001.md' }).operation, 'read');
-    assert.equal(taskConstraintsFor('请审校本章', '', {}).operation, 'review');
-    assert.deepEqual(taskConstraintsFor('写本章到1000字', '', { resourceRef: 'chapter:chapter-001.md' }).targetResourceRefs, ['chapter:chapter-001.md']);
+    const {validateExplicitConstraints}=require('../src/main/codex-runtime/taskRequirements');
+    const exactTarget=normalizeTaskConstraints(validateExplicitConstraints({minBodyCjk:50000}));
+    assert.equal(exactTarget.minBodyCjk,50000);
+    assert.equal(exactTarget.maxBodyCjk,null,'a structured minimum must not invent a maximum');
+    const rangeTarget=normalizeTaskConstraints(validateExplicitConstraints({minBodyCjk:50000,maxBodyCjk:55000}));
+    assert.deepEqual([rangeTarget.minBodyCjk,rangeTarget.maxBodyCjk],[50000,55000]);
     assert.equal(plainText([{ type: 'text', text: '前' }, { type: 'image', data: 'x' }, { type: 'text', text: '后' }]), '前\n后');
     assert.deepEqual(
       [normalizeTaskConstraints({ minBodyCjk: null, maxBodyCjk: null }).minBodyCjk, normalizeTaskConstraints({ minBodyCjk: null, maxBodyCjk: null }).maxBodyCjk],
@@ -63,7 +60,7 @@ async function run() {
     const metadata = await tool.handler({ resourceRef: 'chapter:chapter-001.md', mode: 'metadata' }, { novel, novelDir: novel.dir });
     assert.equal(metadata.structuredContent.content, undefined);
     assert.equal(metadata.structuredContent.chineseCharacterCount, 18);
-    assert.equal(metadata.structuredContent.bodyChineseCharacterCount, 7);
+    assert.equal(metadata.structuredContent.bodyChineseCharacterCount, 15);
     const lines = await tool.handler({ resourceRef: 'chapter:chapter-001.md', startLine: 3, endLine: 5 }, { novel, novelDir: novel.dir });
     assert.equal(lines.structuredContent.content, '她看见灯。\n\n水情:上涨');
     assert.equal(lines.structuredContent.startLine, 3);

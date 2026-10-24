@@ -95,9 +95,11 @@ async function resolveAll(root, reviewId, overrides = {}) {
     });
     await test('quote contradiction and related-page mention cannot become accepted facts', async () => {
       const page = '目标角色来自目标作品。她一直保持蓝色短发，从未担任国王。';
-      const candidate = web._groundWebInfo({ appearance: '她留着红色长发。', background: '她是世袭国王。', evidence: { appearance: { quote: '她一直保持蓝色短发' }, background: { quote: '从未担任国王' } } }, page);
-      assert.equal(candidate.appearance, ''); assert.equal(candidate.background, '');
-      assert.equal(web._validateWebInfo('目标角色', '目标作品', {}, { title: '另一个人物', text: '本页介绍别人。相关条目：目标作品、目标角色。' }), false);
+      const candidate=require('./fixtures/native-web-candidate').candidate({name:'目标角色'},{appearance:{value:'她留着红色长发。',quotes:['她一直保持蓝色短发']},background:{value:'她是世袭国王。',quotes:['从未担任国王']}},page);
+      assert.equal(candidate.appearance,undefined);assert.equal(candidate.background,undefined);
+      assert.ok(Object.values(candidate._proposedFacts).every(proposals=>proposals[0].supportStatus==='unverified'));
+      const reviewer=require('../src/main/import/nativeEvidenceReview').createEvidenceReview({name:'目标角色'});
+      assert.ok(await reviewer.inspect({text:JSON.stringify({sources:[],sourceFacts:[{value:'她是世袭国王。',evidence:[{sourceId:'missing',quote:'从未担任国王'}]}]}),webEvidence:{blocks:[]}},0),'raw quotation presence is never a completed semantic review');
     });
     await test('persisted decisions survive a fresh process; unresolved and stale reviews cannot commit', async () => {
       const dir = path.join(root, 'review'); ensureNovelLayout(dir);
@@ -146,6 +148,53 @@ async function resolveAll(root, reviewId, overrides = {}) {
       await resolveAll(dir, r.id, { 'characters/new.json:name': 'reject', 'timeline/events.jsonl:0': 'reject', 'timeline/events.jsonl:1': 'reject' });
       assert.equal((await data.listCharacters(dir)).length, 0);
       assert.deepEqual((await data.listTimeline(dir)).map((e) => e.id), ['c']);
+    });
+    await test('event reviews expose checked field citations and old committed ledger reads never rewrite saved data', async () => {
+      const dir = path.join(root, 'event-evidence'); ensureNovelLayout(dir);
+      const source = '第一行完整来源。\n她核对了档案。';
+      const event = require('../src/main/import/nativeAnalysis').attachEvidence({ id: 'evidence-event', title: '核对档案', event: '她核对了档案。', evidence: { title: { ranges: [[2, 2]] }, event: { ranges: [[2, 2]] } } }, source, '.mana/analysis-source.txt');
+      const changes = [{ ...await plans.snapshot(dir, 'timeline/events.jsonl'), after: JSON.stringify(event) + '\n' }];
+      const fields = reviews.fieldsForChanges(changes);
+      assert.ok(fields[0].candidates[0].sources.some(s => s?.quoteExists && s.sourceFile === '.mana/analysis-source.txt' && s.citations[0].quote === '她核对了档案。'));
+      assert.deepEqual(fields[0].candidates[0].sources[0], event.evidence);
+      assert.ok(fields[0].candidates[0].sources.slice(1).every(s => s?.quoteExists), 'storage id does not add a fact citation');
+      const review = await reviews.create(dir, { kind: 'analysis', fields, plan: { changes } });
+      await resolveAll(dir, review.id);
+      const ledgerFile = path.join(dir, '.mana/reviews', review.id + '.json');
+      const ledger = JSON.parse(await fs.readFile(ledgerFile, 'utf8'));
+      ledger.fields[0].candidates[0].sources = [event.evidence];
+      await fs.writeFile(ledgerFile, JSON.stringify(ledger));
+      const ledgerBefore = await fs.readFile(ledgerFile, 'utf8'), eventBefore = await fs.readFile(path.join(dir, 'timeline/events.jsonl'), 'utf8');
+      const presented = await reviews.get(dir, review.id);
+      assert.equal(presented.state, 'committed'); assert.deepEqual(presented.decisions, ledger.decisions);
+      assert.ok(presented.fields[0].candidates[0].sources.some(s => s?.quoteExists && s.sourceFile === '.mana/analysis-source.txt' && s.citations[0].sourceStart === source.indexOf('她核对了档案。')));
+      assert.deepEqual(presented.fields[0].candidates[0].value, ledger.fields[0].candidates[0].value);
+      assert.equal(await fs.readFile(ledgerFile, 'utf8'), ledgerBefore);
+      assert.equal(await fs.readFile(path.join(dir, 'timeline/events.jsonl'), 'utf8'), eventBefore);
+    });
+    await test('analysis Markdown choices preserve exact bytes, missing files and captured versions without changing other review kinds', async () => {
+      const dir = path.join(root, 'markdown-review'); ensureNovelLayout(dir);
+      await fs.writeFile(path.join(dir, 'outlines/main.md'), '  原总纲\n\n');
+      const changes = [{ ...await plans.snapshot(dir, 'outlines/main.md'), after: '新总纲\n' }, { ...await plans.snapshot(dir, 'style/memory.md'), after: '新文风\n' }];
+      assert.deepEqual(reviews.fieldsForChanges(changes), [], 'other callers do not opt into Markdown analysis review');
+      const options = { analysisMarkdown: { 'outlines/main.md': { quote: '完整原文' }, 'style/memory.md': { quote: '完整原文' } } };
+      const fields = reviews.fieldsForChanges(changes, options);
+      assert.equal(fields.length, 2);
+      const review = await reviews.create(dir, { kind: 'analysis', fields, plan: { changes } });
+      await assert.rejects(reviews.finish(dir, review.id, true), { code: 'unresolved_facts' });
+      await resolveAll(dir, review.id, { 'outlines/main.md:content': 'reject' });
+      assert.equal(await fs.readFile(path.join(dir, 'outlines/main.md'), 'utf8'), '  原总纲\n\n');
+      assert.equal(await fs.readFile(path.join(dir, 'style/memory.md'), 'utf8'), '新文风\n');
+      const fresh = [{ ...await plans.snapshot(dir, 'outlines/main.md'), after: '过期总纲' }];
+      const stale = await reviews.create(dir, { kind: 'analysis', fields: reviews.fieldsForChanges(fresh, options), plan: { changes: fresh } });
+      await fs.writeFile(path.join(dir, 'outlines/main.md'), '作者并发修改');
+      await assert.rejects(resolveAll(dir, stale.id), { code: 'stale_import_review' });
+      assert.equal(await fs.readFile(path.join(dir, 'outlines/main.md'), 'utf8'), '作者并发修改');
+      await fs.rm(path.join(dir, 'style/memory.md'));
+      const absent = [{ ...await plans.snapshot(dir, 'style/memory.md'), after: '不应新建' }];
+      const rejected = await reviews.create(dir, { kind: 'analysis', fields: reviews.fieldsForChanges(absent, options), plan: { changes: absent } });
+      await resolveAll(dir, rejected.id, { 'style/memory.md:content': 'reject' });
+      await assert.rejects(fs.access(path.join(dir, 'style/memory.md')));
     });
     await test('recovery stops at third-party bytes and never overwrites them or accepts a later save', async () => {
       const dir = path.join(root, 'external-recovery'); ensureNovelLayout(dir);

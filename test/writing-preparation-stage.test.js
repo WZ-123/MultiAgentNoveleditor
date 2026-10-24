@@ -17,6 +17,7 @@ async function main() {
   const {normalizeTaskConstraints} = require('../src/main/codex-runtime/taskLedger');
   const stage = require('../src/main/codex-runtime/writingPreparationStage');
   const service = new CodexSessionService();
+  require('./fixtures/candidate-reviewer')(service);
   let checks=0;
   const test=async(name,fn)=>{await fn();checks++;console.log('PASS preparation-stage '+name)};
   try {
@@ -41,7 +42,7 @@ async function main() {
       service.processManager={request:async()=>({})};
       service._startNativeTurn=async params=>{
         setImmediate(async()=>{
-          await service._onNotification({method:'item/agentMessage/delta',params:{threadId:params.threadId,turnId:'child-turn',delta:JSON.stringify({changes})}});
+          await service._onNotification({method:'item/agentMessage/delta',params:{threadId:params.threadId,turnId:'child-turn',delta:JSON.stringify({changes,participantCharacterRefs:['character:lin']})}});
           await service._onNotification({method:'turn/completed',params:{threadId:params.threadId,turn:{id:'child-turn',status:'completed'}}});
         });
         return {turn:{id:'child-turn'}};
@@ -93,8 +94,9 @@ async function main() {
       nativeChanges=material.expectedResources.map(expected=>({resourceRef:expected.resourceRef,path:require('../src/main/codex-runtime/nativeNovelWorkspace').resourceRelativePath(expected.resourceRef),kind:{type:material.changes.find(c=>c.resourceRef===expected.resourceRef).baseHash==='absent'?'add':'update'},diff:expected.resourceRef===chapterRef?material.contents[chapterRef]:frozen.patch.split('*** Update File: character-memories/lin.json\n')[1].split('\n*** End Patch')[0]}));
     });
     await test('ordinary native approval and mutation service commit chapter and canonical memory together, then real readback settles stage',async()=>{
+      run.turnId='commit-turn';
       const itemId='native-item-1';
-      const approval=service._handleServerRequest('item/fileChange/requestApproval',{threadId:run.threadId,itemId,fileChanges:nativeChanges});
+      const approval=service._handleServerRequest('item/fileChange/requestApproval',{threadId:run.threadId,turnId:run.turnId,itemId,fileChanges:nativeChanges});
       while(!service.pendingConfirmations.size)await new Promise(r=>setTimeout(r,10));
       await service.resolveConfirmation({confirmationId:[...service.pendingConfirmations.keys()][0],accept:true});assert.equal((await approval).decision,'accept');
       const material=(await runs.get(run.runId)).writingPreparations[frozen.preparationId];
@@ -150,9 +152,10 @@ async function main() {
       assert.equal(JSON.parse((await readResource(novel,memory.resourceRef)).content).factsKnown.at(-1).id,'external-user');
       service.activeRuns.delete(conflict.runId);
     });
+    require('./fixtures/candidate-reviewer')(service);
     await test('below and above target drafts can be approved and saved while original zero-tolerance acceptance stays incomplete',async()=>{
       for(const [index,count] of [1324,2001].entries()) {
-        const draft={...run,runId:'draft-parent-'+count,threadId:'draft-thread-'+count,preparationStage:undefined,items:[],committedResources:[],turnId:'',
+        const draft={...run,runId:'draft-parent-'+count,threadId:'draft-thread-'+count,preparationStage:undefined,items:[],committedResources:[],turnId:'draft-turn-'+count,
           nativeFileItems:new Map(),approvedFileItems:new Map(),completedFileItems:new Set(),userRejectedFileItems:new Set(),
           taskConstraints:normalizeTaskConstraints({operation:'write',wordCountScope:'new_writing',minBodyCjk:1500,maxBodyCjk:2000,wordCountToleranceRatio:0})};
         service.runRecords.set(draft.runId,{...record,runId:draft.runId,version:1,status:'running',preparationStage:undefined});service.activeRuns.set(draft.runId,draft);
@@ -164,7 +167,7 @@ async function main() {
         const file=require('../src/main/codex-runtime/nativeNovelWorkspace').resourceRelativePath(resourceRef);
         const changes=[{resourceRef,path:file,kind:{type:'add'},diff:content}];
         const itemId='native-draft-'+count;
-        const approving=service._handleServerRequest('item/fileChange/requestApproval',{threadId:draft.threadId,itemId,fileChanges:changes});
+        const approving=service._handleServerRequest('item/fileChange/requestApproval',{threadId:draft.threadId,turnId:draft.turnId,itemId,fileChanges:changes});
         while(![...service.pendingConfirmations.values()].some(p=>p.run.runId===draft.runId))await new Promise(r=>setTimeout(r,10));
         const confirmationId=[...service.pendingConfirmations].find(([,p])=>p.run.runId===draft.runId)[0];
         await service.resolveConfirmation({confirmationId,accept:true});assert.equal((await approving).decision,'accept');

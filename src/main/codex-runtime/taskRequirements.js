@@ -1,83 +1,79 @@
 'use strict';
 const { normalizeTaskConstraints } = require('./taskLedger');
 const { listResourceDescriptors, readResource } = require('../mcp/novelResources');
+const { contractError } = require('./contracts');
 
-async function deriveRequirements(payload) {
-  const { taskConstraintsFor, positiveInstructions } = await import('../../domain/writingTaskConstraints.mjs');
-  const inferred = taskConstraintsFor(payload.text, payload.skillName, { ...payload.editorContext, editScope: payload.editScope });
-  const supplied = payload.taskConstraints || {};
-  const constraints = normalizeTaskConstraints({ ...inferred, ...supplied,
-    operation: supplied.operation && supplied.operation !== 'unspecified' ? supplied.operation : inferred.operation,
-    targetResourceRefs: [...new Set([...inferred.targetResourceRefs, ...(supplied.targetResourceRefs || [])])],
-    requiredWriteResourceRefs: supplied.requiredWriteResourceRefs || [],
-    allowResourceDeletion: inferred.allowResourceDeletion === true,
-    reviewRequired: inferred.reviewRequired || supplied.reviewRequired,
-    reviewScope: inferred.reviewRequired ? inferred.reviewScope : supplied.reviewScope,
-    reviewTargetResourceRefs: [...new Set([...inferred.reviewTargetResourceRefs, ...(supplied.reviewTargetResourceRefs || [])])],
-    // Only persisted continuation state may supply a previously frozen scope.
-    reviewScopeBound: false,
-  });
-  const skillName = payload.skillName || (inferred.operation === 'review' ? 'mana-consistency-review'
-    : /(?:角色驱动|扮演角色|角色扮演)/u.test(positiveInstructions(payload.text)) ? 'mana-character-roleplay' : undefined);
-  return { ...payload, skillName, taskConstraints: constraints };
+// Only caller-authored values cross this boundary. Runtime facts, receipts and
+// previous intent bindings can only come from the host's persisted task.
+const enums = {
+  operation: ['unspecified','read','write','edit','review','roleplay','outline'],
+  wordCountScope: ['whole_novel','target_resources','new_writing','saved_resources'],
+  reviewScope: ['whole_novel','target_resources','saved_resources','observed_resources'],
+  savePolicy: ['project','chat_only','read_only'], writingMode: ['ordinary','roleplay','continuous','de_ai','none'],
+};
+const arrays = ['targetResourceRefs','requiredReadResourceRefs','deletionResourceRefs','reviewTargetResourceRefs','reviewSourceKinds'];
+const booleans = ['reviewRequired','repairRequired','memoryUpdateRequired','atomicMemoryWithChapter','preserveOriginalMemories','prohibitRepetition','requiresCompleteEnding'];
+const numbers = ['minBodyCjk','maxBodyCjk','memoryParticipantCount'];
+function validateExplicitConstraints(value = {}) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw contractError('任务约束必须是结构化对象','task_constraints_invalid');
+  const invalid = () => { throw contractError('任务约束的字段、类型或范围无效','task_constraints_invalid'); };
+  for (const [key,item] of Object.entries(value)) {
+    if (enums[key]) { if (!enums[key].includes(item)) invalid(); }
+    else if (arrays.includes(key)) { if (!Array.isArray(item) || item.some(ref=>typeof ref!=='string'||!ref.trim()) || new Set(item).size!==item.length) invalid(); }
+    else if (booleans.includes(key)) { if (typeof item!=='boolean') invalid(); }
+    else if (numbers.includes(key)) { if (item!==null && (!Number.isSafeInteger(item)||item<0)) invalid(); }
+    else invalid();
+  }
+  if(value.minBodyCjk!=null&&value.maxBodyCjk!=null&&value.minBodyCjk>value.maxBodyCjk)invalid();
+  if(value.reviewSourceKinds?.some(kind=>!['character','world','style'].includes(kind)))invalid();
+  return structuredClone(value);
 }
-
-async function bindRequirements(entry, constraints, text) {
-  // Re-evaluate this obligation even for persisted, already-bound tasks.
-  constraints.narrativeAuditRequired=constraints.reviewRequired===true;
-  const { positiveInstructions } = await import('../../domain/writingTaskConstraints.mjs');
-  const requestedText = positiveInstructions(text);
-  const memoryIntent = requestedText.replace(/(?:不更新|不保存|不写入|不同步)[^，]*/gu,'')
-    .replace(/(?:已经|已|此前|先前)(?:写入|保存|更新|同步)(?:的|过)?/gu,'');
-  const memoryUpdate = /(?:(?:写入|保存|更新|同步)[^，。；;]{0,40}记忆|记忆[^，。；;]{0,20}(?:写入|保存|更新|同步))/u.test(memoryIntent);
-  const needsBinding = !((!constraints.reviewRequired || constraints.reviewScopeBound) && !(constraints.operation === 'read' && constraints.wordCountScope === 'whole_novel' && !constraints.targetResourceRefs.length));
-  const needsWriteScope = ['write','edit','roleplay'].includes(constraints.operation) && !constraints.writeScopeBound;
-  if (!needsBinding && !memoryUpdate && !needsWriteScope) return constraints;
+async function deriveRequirements(payload) {
+  if(payload.executionMode!=null&&!['ordinary','roleplay','auto_roleplay'].includes(payload.executionMode))throw contractError('未知写作模式','task_constraints_invalid');
+  const explicitTaskConstraints = validateExplicitConstraints(payload.taskConstraints);
+  const defaults={};
+  // Structured callers have already chosen the operation; this does not parse
+  // or classify ordinary user messages.
+  if(['write','edit','outline'].includes(explicitTaskConstraints.operation))defaults.savePolicy='project';
+  if(['write','edit'].includes(explicitTaskConstraints.operation))defaults.writingMode='ordinary';
+  if(['read','review'].includes(explicitTaskConstraints.operation))defaults.savePolicy=explicitTaskConstraints.repairRequired?'project':'read_only';
+  const roleplay=explicitTaskConstraints.operation==='roleplay'||payload.executionMode==='roleplay'||payload.skillName==='mana-character-roleplay'||explicitTaskConstraints.writingMode==='roleplay';
+  if(explicitTaskConstraints.operation==='roleplay'||explicitTaskConstraints.writingMode==='roleplay')Object.assign(defaults,{operation:'roleplay',writingMode:'roleplay',savePolicy:'project',memoryUpdateRequired:true,atomicMemoryWithChapter:true});
+  return { ...payload, executionMode:payload.executionMode==='auto_roleplay'?'auto_roleplay':roleplay?'roleplay':'ordinary', explicitTaskConstraints, taskConstraints: normalizeTaskConstraints({...defaults,...explicitTaskConstraints}) };
+}
+async function bindRequirements(entry, constraints) {
   const descriptors = await listResourceDescriptors(entry);
-  if(needsWriteScope) {
+  const known = new Set(descriptors.map(item=>item.resourceRef));
+  for(const ref of [...constraints.targetResourceRefs,...constraints.requiredReadResourceRefs,...constraints.reviewTargetResourceRefs,...(constraints.deletionResourceRefs||[])]) {
+    if(!known.has(ref))throw contractError('任务资源不属于当前小说：'+ref,'task_intent_invalid');
+  }
+  const originalChapters=new Set(constraints.writeScopeBound?constraints.initialChapterResourceRefs:descriptors.filter(item=>item.kind==='chapter').map(item=>item.resourceRef));
+  if(constraints.savePolicy==='project'&&constraints.wordCountScope==='new_writing'&&constraints.targetResourceRefs.some(ref=>originalChapters.has(ref)))throw contractError('new_writing只允许新建章节；修改已明确指定的现有章节请使用wordCountScope=target_resources。要求尚未绑定，可修正声明后继续。','task_constraints_invalid');
+  constraints.narrativeAuditRequired=constraints.reviewRequired===true;
+  if(constraints.savePolicy==='project') {
     constraints.chapterWritePolicy=constraints.wordCountScope==='new_writing'?'new':'any';
-    constraints.initialChapterResourceRefs=descriptors.filter(item=>item.kind==='chapter').map(item=>item.resourceRef);
-    constraints.resourceWritePolicy=constraints.operation==='edit'&&constraints.targetResourceRefs.length?'targets':'any';
+    if(!constraints.writeScopeBound)constraints.initialChapterResourceRefs=descriptors.filter(item=>item.kind==='chapter').map(item=>item.resourceRef);
     constraints.writeScopeBound=true;
   }
-  if(memoryUpdate) {
-    constraints.memoryUpdateRequired=true;
-    const count=requestedText.match(/([一二两三四五六七八九十]|\d+)\s*(?:人(?!称)|位角色)/u)?.[1];
-    const chinese={一:1,二:2,两:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9,十:10};
-    constraints.memoryParticipantCount=count?(Number(count)||chinese[count]):null;
-    if(!constraints.memoryScopeBound && /(?:所有|全部|全体)(?:的)?角色|每(?:一)?(?:个|位)角色/u.test(requestedText)) {
-      constraints.participantCharacterRefs=descriptors.filter(item=>item.kind==='character').map(item=>item.resourceRef);
-      constraints.requiredWriteResourceRefs=constraints.participantCharacterRefs.map(ref=>'character-memory:'+ref.slice('character:'.length));
-      constraints.memoryScopeBound=true;
-    }
-    if(/同一[^，。；;]{0,12}(?:批次|事务|补丁|确认)|同批/u.test(requestedText))constraints.atomicMemoryWithChapter=true;
-    if(/保留[^，。；;]{0,20}原(?:始|有|来)[^，。；;]{0,8}记忆/u.test(requestedText))constraints.preserveOriginalMemories=true;
+  // Explicit resource scope remains a hard limit even without a save policy.
+  constraints.resourceWritePolicy=constraints.targetResourceRefs.length?'targets':'any';
+  if(constraints.operation==='read'&&constraints.wordCountScope==='whole_novel'&&!constraints.targetResourceRefs.length) {
+    constraints.targetResourceRefs=descriptors.filter(item=>item.kind==='chapter').map(item=>item.resourceRef);
   }
-  if(!needsBinding) return constraints;
-  constraints.reviewSourceKinds ||= [];
-  if (constraints.operation === 'read' && constraints.wordCountScope === 'whole_novel' && !constraints.targetResourceRefs.length) {
-    constraints.targetResourceRefs = descriptors.filter(item => item.kind === 'chapter').map(item => item.resourceRef);
-  }
-  if (constraints.reviewRequired && !constraints.reviewScopeBound) {
-    const refs = new Set(constraints.reviewTargetResourceRefs);
-    if (constraints.reviewScope === 'whole_novel') for (const item of descriptors) if (item.kind === 'chapter') refs.add(item.resourceRef);
-    if (constraints.reviewScope === 'target_resources') for (const ref of constraints.targetResourceRefs) refs.add(ref);
-    // Freeze the requested canonical sources, without injecting their contents.
-    const kinds = new Set();
-    if (/(?:人物|人设|角色)/u.test(requestedText)) kinds.add('character');
-    if (/(?:世界观|设定)/u.test(requestedText)) kinds.add('world');
-    if (/(?:文风|风格)/u.test(requestedText)) kinds.add('style');
-    for (const item of descriptors.filter(item => kinds.has(item.kind))) {
-      const resource = await readResource(entry, item.resourceRef);
-      if (resource.content.trim() && !['[]', '{}'].includes(resource.content.trim())) {
-        if (constraints.reviewScope === 'whole_novel') refs.add(item.resourceRef);
-        else if (!constraints.reviewSourceKinds.includes(item.kind)) constraints.reviewSourceKinds.push(item.kind);
+  if(constraints.reviewRequired&&!constraints.reviewScopeBound) {
+    const refs=new Set(constraints.reviewTargetResourceRefs);
+    if(constraints.reviewScope==='whole_novel') {
+      for(const item of descriptors) {
+        if(item.kind==='chapter')refs.add(item.resourceRef);
+        else if(constraints.reviewSourceKinds.includes(item.kind)) {
+          const resource=await readResource(entry,item.resourceRef);
+          if(resource.content.trim()&&!['[]','{}'].includes(resource.content.trim()))refs.add(item.resourceRef);
+        }
       }
     }
-    constraints.reviewTargetResourceRefs = [...refs];
-    constraints.reviewScopeBound = true;
+    if(constraints.reviewScope==='target_resources')for(const ref of constraints.targetResourceRefs)refs.add(ref);
+    constraints.reviewTargetResourceRefs=[...refs];constraints.reviewScopeBound=true;
   }
-  constraints.narrativeAuditRequired=constraints.reviewRequired===true;
   return constraints;
 }
-module.exports = { bindRequirements, deriveRequirements };
+module.exports={deriveRequirements,bindRequirements,validateExplicitConstraints,enums,arrays,booleans,numbers};

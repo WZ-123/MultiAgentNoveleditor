@@ -17,7 +17,7 @@
 const fs = require('node:fs');
 const fsp = require('node:fs').promises;
 
-const FM_RE = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n)*/;
+const FM_RE = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n){0,2}/;
 
 /**
  * Parse YAML-like frontmatter from a string.
@@ -29,20 +29,36 @@ function parseFrontmatter(text) {
   const m = FM_RE.exec(text);
   if (!m) return { metadata: null, body: text };
 
-  const raw = m[1];
   const metadata = {};
-  for (const line of raw.split(/\r?\n/)) {
-    const kv = line.match(/^\s*([A-Za-z0-9_-]+)\s*[:：]\s*(.*?)\s*$/);
-    if (kv) {
-      let val = kv[2].trim();
-      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith('\'') && val.endsWith('\''))) {
-        val = val.slice(1, -1);
-      }
-      // Try numeric
-      if (/^\d+$/.test(val)) metadata[kv[1]] = Number(val);
-      else metadata[kv[1]] = val;
+  const known = new Set(['title', 'volume', 'section', 'chapter', 'format']);
+  let identified = false;
+  let indentation = null;
+  for (const line of m[1].split(/\r?\n/)) {
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    const leading = line.match(/^[ \t]*/)[0];
+    if (indentation == null) indentation = leading;
+    else if (indentation !== leading) return { metadata: null, body: text };
+    const kv = line.slice(leading.length).match(/^([A-Za-z_][A-Za-z0-9_-]*)[:：][ \t]*(.*?)\s*$/);
+    if (!kv || Object.hasOwn(metadata, kv[1])) return { metadata: null, body: text };
+    const token = kv[2];
+    let val = token;
+    if (token.startsWith('"')) {
+      try { val = JSON.parse(token); } catch { return { metadata: null, body: text }; }
+      if (typeof val !== 'string') return { metadata: null, body: text };
+    } else if (token.startsWith("'")) {
+      if (!token.endsWith("'")) return { metadata: null, body: text };
+      val = token.slice(1, -1).replace(/''/g, "'");
+    } else if (/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(token)) {
+      val = Number(token);
+      if (!Number.isFinite(val)) return { metadata: null, body: text };
+    } else if (/^[\[\]{}|>]/.test(token)) {
+      // Unsupported YAML stays in the document, never silently discarded.
+      return { metadata: null, body: text };
     }
+    Object.defineProperty(metadata, kv[1], { value: val, enumerable: true, writable: true, configurable: true });
+    if (known.has(kv[1]) && (kv[1] !== 'format' || val === 'mana-chapter-v1')) identified = true;
   }
+  if (!identified || !Object.keys(metadata).length) return { metadata: null, body: text };
   const body = text.slice(m[0].length);
   return { metadata, body };
 }
@@ -56,14 +72,23 @@ function parseFrontmatter(text) {
 function serializeFrontmatter(metadata, body) {
   if (!metadata || Object.keys(metadata).length === 0) return body;
   const lines = ['---'];
+  const identified = ['title', 'volume', 'section', 'chapter'].some(key => Object.hasOwn(metadata, key) && metadata[key] != null)
+    || Object.hasOwn(metadata, 'format') && metadata.format === 'mana-chapter-v1';
+  if (!identified) {
+    if (metadata.format != null) throw new Error('Unsupported frontmatter format');
+    lines.push('format: mana-chapter-v1');
+  }
   for (const [k, v] of Object.entries(metadata)) {
-    if (v != null) lines.push(`${k}: ${v}`);
+    if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(k)) throw new Error('Invalid frontmatter key');
+    if (v != null) {
+      if (typeof v !== 'string' && !(typeof v === 'number' && Number.isFinite(v))) throw new Error('Frontmatter values must be strings or numbers');
+      lines.push(`${k}: ${typeof v === 'string' ? JSON.stringify(v) : v}`);
+    }
   }
   lines.push('---');
-  let fm = lines.join('\n') + '\n';
-  // Ensure exactly one blank line between frontmatter and body
-  if (body && !body.startsWith('\n')) fm += '\n';
-  return fm + (body || '');
+  // The separator belongs to the envelope, never to the caller's body. Always
+  // supply it, including when the body itself starts with intentional blanks.
+  return lines.join('\n') + '\n\n' + (body || '');
 }
 
 /**

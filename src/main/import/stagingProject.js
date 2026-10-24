@@ -177,7 +177,7 @@ async function createStagingProject({ sourceFiles, chapters, metadata, targetNov
   for (let i = 0; i < chapters.length; i++) {
     const ch = chapters[i];
     const fileName = `chapter-${String(i + 1).padStart(3, '0')}.md`;
-    const content = `# ${ch.title}\n\n${ch.content}`;
+    const content = ch.title ? `# ${ch.title}\n\n${ch.content}` : ch.content;
     await fs.writeFile(path.join(np.chapters, fileName), content, 'utf8');
   }
 
@@ -404,7 +404,7 @@ async function preparePromotion(importId, operation, abortSignal) {
     delete novelMeta.importMeta;
     if (sourceImportMeta.sourceType === 'chatbox-html') {
       const { sourceType, sourceFiles, importedAt, messageCount, sessionTitles, extractedAt, notes } = sourceImportMeta;
-      novelMeta.importMeta = { sourceType, sourceFiles: sourceFiles || [], importedAt: importedAt || new Date().toISOString(), messageCount: messageCount || 0, sessionTitles: sessionTitles || [], extractedAt: extractedAt || '', notes: notes || '' };
+      novelMeta.importMeta = { sourceType, sourceFiles: sourceFiles || [], importedAt: importedAt || new Date().toISOString(), messageCount: messageCount || 0, sessionTitles: sessionTitles || [], extractedAt: extractedAt || '', notes: notes || '', ...(sourceImportMeta.selectionAudit ? { selectionAudit: sourceImportMeta.selectionAudit } : {}), ...(sourceImportMeta.selectionAudits ? { selectionAudits: sourceImportMeta.selectionAudits } : {}) };
     }
     novelMeta.id = result.id;
     novelMeta.title = result.title;

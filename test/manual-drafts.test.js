@@ -1,0 +1,203 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+async function main() {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mana-manual-draft-'));
+  process.env.MANA_USER_DATA_ROOT = path.join(root, 'userdata');
+  const novels = require('../src/main/store/novels');
+  const data = require('../src/main/store/novelData');
+  const tx = require('../src/main/store/projectTransactions');
+  const { commitManualDraft } = require('../src/main/store/manualDrafts');
+  const { canonicalCandidate } = require('../src/main/mcp/mutationService');
+  let count = 0;
+  const test = async (name, fn) => { await fn(); count++; console.log('PASS manual-draft ' + name); };
+  const entry = await novels.createNovel({ title: '隔离草稿', dir: path.join(root, 'novel') });
+  const dir = entry.dir;
+  const commit = (dataType, baseline, value) => commitManualDraft(dir, { dataType, baseline, value, draftId: require('node:crypto').randomUUID(), revision: 0 });
+  try {
+    await test('outline master uses one file across legacy UI drafts, native workspace and MCP mutations', async () => {
+      const target = await novels.createNovel({ title: '大纲路径', dir: path.join(root, 'outline-paths') });
+      const main = path.join(target.dir, 'outlines/main.md'), master = path.join(target.dir, 'outlines/outline.md');
+      const { readResource } = require('../src/main/mcp/novelResources');
+      const mutations = require('../src/main/mcp/mutationService');
+      const workspace = require('../src/main/codex-runtime/nativeNovelWorkspace');
+      await data.writeOutlineNodes(target.dir, [{ id: 'node', title: '新总纲', summary: '规范入口' }]);
+      assert.ok((await data.readOutlineMaster(target.dir)).includes('规范入口'));
+      await assert.rejects(fs.access(main), { code: 'ENOENT' });
+      await fs.unlink(master);
+      await fs.writeFile(main, '  旧导入总纲\n\n');
+      assert.equal(await data.readOutlineMaster(target.dir), '  旧导入总纲\n\n');
+      await assert.rejects(fs.access(master), { code: 'ENOENT' });
+      const native = await workspace.syncNativeNovelWorkspace(target, path.join(root, 'outline-native-workspaces'));
+      assert.equal(await fs.readFile(path.join(native.root, 'outlines/master.md'), 'utf8'), await fs.readFile(main, 'utf8'));
+      await fs.writeFile(path.join(native.root, 'outlines/master.md'), '原生修改同一总纲\n');
+      const changes = await workspace.collectNativeNovelChanges(native);
+      assert.equal(changes[0].resourceRef, 'outline:master');
+      await mutations.applyPrepared(target, await mutations.prepareChanges(target, { reason: '核验旧导入大纲交接', changes }));
+      assert.equal(await fs.readFile(main, 'utf8'), '原生修改同一总纲\n');
+      await assert.rejects(fs.access(master), { code: 'ENOENT' });
+      await fs.writeFile(master, '规范总纲');
+      assert.equal((await readResource(target, 'outline:master')).content, '规范总纲');
+      const snapshot = await readResource(target, 'outline:master');
+      await mutations.applyPrepared(target, await mutations.prepareChanges(target, { reason: '核验规范总纲交接', changes: [{ resourceRef: 'outline:master', mode: 'replace', baseHash: snapshot.sourceHash, content: '规范总纲新版本' }] }));
+      assert.equal(await fs.readFile(master, 'utf8'), '规范总纲新版本');
+      assert.equal(await fs.readFile(main, 'utf8'), '原生修改同一总纲\n');
+      await assert.rejects(commitManualDraft(target.dir, { dataType: 'outline', baseline: '原生修改同一总纲\n', value: '旧路径不应覆盖', draftId: 'outline-stale-path', revision: 0, resourcePath: main }), { code: 'stale_manual_draft' });
+      await data.writeOutlineNodes(target.dir, [{ title: '节点更新也使用规范入口' }]);
+      assert.ok((await data.readOutlineMaster(target.dir)).includes('节点更新也使用规范入口'));
+      assert.equal(await fs.readFile(main, 'utf8'), '原生修改同一总纲\n');
+    });
+    await test('concurrent collection addition is not a deletion permit', async () => {
+      await data.writeCharacter(dir, { id: 'a', name: '甲' });
+      const baseline = await data.listCharacters(dir);
+      await data.writeCharacter(dir, { id: 'b', name: '乙' });
+      const receipt = await commit('characters', baseline, baseline.map(c => ({ ...c, name: '甲改' })));
+      assert.equal(receipt.committed, true);
+      assert.deepEqual((await data.listCharacters(dir)).map(c => c.name).sort(), ['乙', '甲改'].sort());
+    });
+    await test('changed and deleted targets are checked before any write', async () => {
+      const baseline = await data.listCharacters(dir);
+      await data.writeCharacter(dir, { ...baseline.find(c => c.id === 'b'), name: '乙并发' });
+      await assert.rejects(commit('characters', baseline, baseline.filter(c => c.id !== 'b').map(c => ({ ...c, name: '不应写入' }))), e => e.code === 'stale_manual_draft');
+      assert.equal((await data.readCharacter(dir, 'a')).name, '甲改');
+      assert.equal((await data.readCharacter(dir, 'b')).name, '乙并发');
+    });
+    await test('unchanged neighbors are not overwritten by an old draft', async () => {
+      const baseline = await data.listCharacters(dir);
+      await data.writeCharacter(dir, { ...baseline.find(c => c.id === 'b'), custom: '后来事实' });
+      await commit('characters', baseline, baseline.map(c => c.id === 'a' ? { ...c, name: '甲再改' } : c));
+      assert.equal((await data.readCharacter(dir, 'b')).custom, '后来事实');
+    });
+    await test('partial failure rolls back written cards and keeps concurrent additions', async () => {
+      const baseline = await data.listCharacters(dir);
+      const original = data.writeCharacter; let n = 0;
+      data.writeCharacter = async (...args) => { if (++n === 2) throw new Error('injected second write failure'); return original(...args); };
+      try { await assert.rejects(commit('characters', baseline, baseline.map(c => ({ ...c, name: '失败' }))), /injected/); }
+      finally { data.writeCharacter = original; }
+      assert.deepEqual(await data.listCharacters(dir), baseline);
+    });
+    await test('lost acknowledgement retry returns original receipt without replaying stale bytes', async () => {
+      const baseline = await data.listCharacters(dir);
+      const request = { dataType:'characters',baseline,value:baseline.map(c=>c.id==='a'?{...c,name:'幂等保存'}:c),draftId:'durable-retry',revision:1 };
+      const receipt = await commitManualDraft(dir, request);
+      await data.writeCharacter(dir, {...await data.readCharacter(dir,'a'), name:'保存后的新事实'});
+      assert.deepEqual(await commitManualDraft(dir, request),receipt);
+      assert.equal((await data.readCharacter(dir,'a')).name,'保存后的新事实');
+      await assert.rejects(commitManualDraft(dir,{...request,value:[]}),/reused/);
+    });
+    await test('duplicate and identity-less entities fail without writes', async () => {
+      await assert.rejects(commit('assets', [], [{ id: 'x' }, { id: 'x' }]), /唯一/);
+      assert.deepEqual(await data.listAssets(dir), []);
+    });
+    const imported = { id: 'e1', timestamp: '第二天上午', title: '交接', event: '乙交出钥匙', type: 'plot', importance: 'major', involvedCharacters: ['乙'], evidence: '原文', extension: { source: '导入' } };
+    await test('imported timeline no-op and migration preserve semantics and sources', async () => {
+      await tx.writeFile(path.join(dir, 'timeline/events.jsonl'), JSON.stringify(imported) + '\n');
+      await commit('timeline', [imported], [imported]);
+      assert.deepEqual(await data.listTimeline(dir), [imported]);
+      await data.replaceTimeline(dir, [imported]);
+      const migrated = (await data.listTimeline(dir))[0];
+      for (const [key, value] of Object.entries(imported)) assert.deepEqual(migrated[key], value);
+      assert.equal(migrated.when, imported.timestamp); assert.equal(migrated.description, imported.event);
+      assert.deepEqual(migrated.participants, ['乙']); assert.equal(migrated.schemaVersion, 2);
+      const candidate = JSON.parse(canonicalCandidate('timeline:all', JSON.stringify([imported])))[0];
+      assert.equal(candidate.when, imported.timestamp); assert.equal(candidate.evidence, imported.evidence);
+      assert.deepEqual(data.normalizeTimelineEvent(migrated), migrated);
+      assert.equal(data.normalizeTimelineEvent({ ...migrated, description: '', participants: [] }).description, '');
+      await assert.rejects(data.replaceTimeline(dir, [{ ...imported, participants: 'invalid' }]), /participants/);
+    });
+    await test('timeline ordering is explicit and preserves unseen neighbors and concurrent fields', async () => {
+      const first={...imported,id:'order-a'},second={...imported,id:'order-b'};
+      const baseline=[first,second],neighbor={...imported,id:'order-new',custom:'并发新增保留'};
+      await tx.writeFile(path.join(dir,'timeline/events.jsonl'),[first,neighbor,{...second,concurrent:'未编辑字段'}].map(JSON.stringify).join('\n')+'\n');
+      await commit('timeline',baseline,[second,first]);
+      const saved=await data.listTimeline(dir);
+      assert.deepEqual(saved.map(item=>item.id),['order-b','order-new','order-a']);
+      assert.equal(saved[0].concurrent,'未编辑字段');assert.deepEqual(saved[1],neighbor);
+      const {advanceDraftBaseline}=await import('../src/components/dataTabSave.mjs');
+      assert.deepEqual(advanceDraftBaseline({dataType:'timeline',baseline,text:JSON.stringify([second,first])},saved),[second,first]);
+      await assert.rejects(commit('timeline',baseline,[second,first]),e=>e.code==='stale_manual_draft');
+      await tx.writeFile(path.join(dir,'timeline/events.jsonl'),JSON.stringify(imported)+'\n');
+    });
+    await test('single event mutation leaves unapproved legacy neighbors intact', async () => {
+      const neighbor = { ...imported, id: 'neighbor' };
+      await tx.writeFile(path.join(dir, 'timeline/events.jsonl'), [imported, neighbor].map(e => JSON.stringify(e)).join('\n') + '\n');
+      await data.replaceTimelineEvent(dir, 'e1', { ...imported, event: '新事件' });
+      assert.deepEqual((await data.listTimeline(dir))[1], neighbor);
+      await data.replaceTimelineEvent(dir, 'e1', null);
+      assert.deepEqual(await data.listTimeline(dir), [neighbor]);
+    });
+    await test('normal native single-event preparation is blocked by missing mirror; canonical collection remains preparable', async () => {
+      const { syncNativeNovelWorkspace } = require('../src/main/codex-runtime/nativeNovelWorkspace');
+      const { readResource } = require('../src/main/mcp/novelResources');
+      const { prepareNovelPatch } = require('../src/main/mcp/writingTools');
+      const runs = require('../src/main/store/chatRuns');
+      const workspace = await syncNativeNovelWorkspace(entry, path.join(root,'workspace'));
+      const run = {runId:'timeline-reachability',novelId:entry.id,status:'running',version:1,workspaceRoot:workspace.root,taskConstraints:{operation:'edit',targetResourceRefs:['timeline:all','timeline:event:neighbor']},items:[]};
+      await runs.save(run);
+      const ref = 'timeline:event:neighbor', current = await readResource(entry,ref);
+      const ctx = {novel:entry,novelDir:dir,expectedRunId:run.runId};
+      await assert.rejects(prepareNovelPatch({changes:[{resourceRef:ref,baseHash:current.sourceHash,content:JSON.stringify({...imported,id:'neighbor',event:'新事件'})}]},ctx),error=>error.code==='workspace_out_of_sync');
+      const all = await readResource(entry,'timeline:all');
+      const prepared = await prepareNovelPatch({changes:[{resourceRef:'timeline:all',baseHash:all.sourceHash,content:JSON.stringify([{...imported,id:'neighbor',event:'集合新事件'}])}]},ctx);
+      assert.ok(prepared.patch.includes('timeline/events.json'));
+      const { prepareChanges, applyPrepared } = require('../src/main/mcp/mutationService');
+      const result = await applyPrepared(entry,await prepareChanges(entry,{reason:'single event helper guard',changes:[{resourceRef:'timeline:event:created',mode:'create',content:{...imported,id:'created'}}]}));
+      assert.equal(result.status,'committed');
+      assert.deepEqual((await data.listTimeline(dir)).find(event=>event.id==='neighbor'),{...imported,id:'neighbor'});
+    });
+    await test('character form unchanged roundtrip retains commas typed attributes and extension-only skins', async () => {
+      const { createCharacterDraft, finishCharacterDraft } = await import('../src/components/characterFormDraft.mjs');
+      const card = { id: 'form', name: '甲', aliases: ['Bond, James Bond'], attributes: { 秘密: { 事实: '钥匙在船上', 来源: '亲眼所见' }, 级别: 3 }, skins: [{ scenario: '雨夜', custom: '应保留' }], unknown: { nested: true }, relationships: { b: { custom: '关系' } } };
+      const draft = createCharacterDraft(card);
+      assert.deepEqual(finishCharacterDraft(card, draft), card);
+      draft.edited = { name: true, attributeRows: true }; draft.name = '新名';
+      draft.attributeRows[1].value = '';
+      const next = finishCharacterDraft(card, draft);
+      assert.deepEqual(next.attributes.秘密, card.attributes.秘密); assert.equal(next.attributes.级别, '');
+      assert.deepEqual(next.aliases, card.aliases); assert.deepEqual(next.skins, card.skins);
+    });
+    await test('renderer save rejects rebound identity and missing entity ID before calling host', async () => {
+      const {saveDataTabEdit} = await import('../src/components/dataTabSave.mjs');
+      let called=0;const mana={novel:{commitManualDraft:async()=>{called++;}}};
+      const draft={id:'identity',novelId:'A',dataType:'characters',baseline:[],revision:1};
+      await assert.rejects(saveDataTabEdit({mana,novelId:'B',dataType:'characters',editText:'[]',draft}),/身份/);
+      await assert.rejects(saveDataTabEdit({mana,novelId:'A',dataType:'assets',editText:'[]',draft}),/身份/);
+      await assert.rejects(saveDataTabEdit({mana,novelId:'A',dataType:'characters',editText:JSON.stringify([{name:'无固定身份'}]),draft}),/固定 id/);
+      assert.equal(called,0);
+    });
+    await test('LAN HTTP draft IDs work without secure-context randomUUID', async () => {
+      const { createDraftId } = await import('../src/components/manualDraftIdentity.mjs');
+      assert.notEqual(createDraftId({}),createDraftId({}));
+    });
+    await test('save receipt advances only submitted changes and never unseen neighbors', async () => {
+      const { advanceDraftBaseline } = await import('../src/components/dataTabSave.mjs');
+      const before = [{id:'a', name:'old'}, {id:'known', name:'old-neighbor'}];
+      const submitted = { dataType:'characters', baseline:before, text:JSON.stringify([{id:'a',name:'saved'},before[1]]) };
+      assert.deepEqual(advanceDraftBaseline(submitted, [{id:'a',name:'saved'},{id:'known',name:'concurrent-neighbor'},{id:'new',name:'unseen'}]), [{id:'a',name:'saved'},before[1]]);
+    });
+    await test('autosave IDs are immutable and restore requires preview hash and current baseline', async () => {
+      const file = 'chapter-001.md';
+      await data.writeChapterWithMeta(dir, file, '旧稿', {});
+      const r1 = await data.createChapterRevision(dir, file, '旧稿', {}, { source: 'autosave' });
+      const preview = await data.readChapterRevision(dir, file, r1.id);
+      const r2 = await data.createChapterRevision(dir, file, '新稿', {}, { source: 'autosave' });
+      assert.notEqual(r1.id, r2.id);
+      assert.equal((await data.readChapterRevision(dir, file, r1.id)).content, '旧稿');
+      await data.writeChapterWithMeta(dir, file, '客户端乙', {});
+      await assert.rejects(data.restoreChapterRevision(dir, file, r1.id, { previewHash: preview.previewHash, targetHash: preview.targetHash, baseContent: '旧稿' }), /snapshot mismatch/);
+      assert.equal(await data.readChapter(dir, file), '客户端乙');
+      await assert.rejects(data.restoreChapterRevision(dir, file, r1.id, { previewHash: 'wrong', baseContent: '客户端乙' }), /预览/);
+      const currentPreview = await data.readChapterRevision(dir, file, r1.id);
+      await data.restoreChapterRevision(dir, file, r1.id, { previewHash: currentPreview.previewHash, targetHash: currentPreview.targetHash, baseContent: '客户端乙' });
+      assert.equal(await data.readChapter(dir, file), '旧稿');
+      const metaPreview = await data.readChapterRevision(dir, file, r1.id);
+      await data.writeChapterWithMeta(dir, file, '旧稿', { title: '并发标题' });
+      await assert.rejects(data.restoreChapterRevision(dir, file, r1.id, { previewHash: metaPreview.previewHash, targetHash: metaPreview.targetHash, baseContent: '旧稿' }), /snapshot mismatch/);
+      assert.equal((await data.readChapterWithMeta(dir, file)).metadata.title, '并发标题');
+    });
+    console.log(`TEST_PASS manual-drafts ${count}`);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+}
+main().catch(e => { console.error(e); process.exitCode = 1; });

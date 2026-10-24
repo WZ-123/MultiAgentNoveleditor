@@ -1,4 +1,5 @@
 'use strict';
+const {MAX_PATCH_RESOURCES}=require('../codex-runtime/limits');
 
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -37,7 +38,7 @@ function canonicalCandidate(resourceRef, content) {
   if (content == null) return null;
   const parsed = parseResourceRef(resourceRef);
   if (parsed.kind === 'character') {
-    const value = novelData.normalizeCharacter(parseCandidateJson(resourceRef, content));
+    const value = novelData.normalizeCharacter(parseCandidateJson(resourceRef, content), { migrateLegacy: false });
     if (!value?.id || value.id !== parsed.key) throw new Error(`${resourceRef} 的 character.id 必须与 resourceRef 一致`);
     return stableJson({ schemaVersion: 1, ...value });
   }
@@ -49,29 +50,19 @@ function canonicalCandidate(resourceRef, content) {
   if (parsed.kind === 'timeline') {
     const values = parseCandidateJson(resourceRef, content);
     if (!Array.isArray(values)) throw new Error(`${resourceRef} 必须是 JSON 数组`);
-    return stableJson(values.map((event) => novelData.normalizeTimelineEvent({
-      ...event,
-      chapterRef: event?.chapterRef ?? event?.chapter ?? null,
-      when: event?.when ?? ([event?.date, event?.time].filter(Boolean).join(' ') || null),
-      description: event?.description ?? event?.event ?? event?.title ?? '',
-    })));
+    return stableJson(values.map((event) => novelData.normalizeTimelineEvent(event)));
   }
   if (parsed.kind === 'timeline-event') {
     const event = parseCandidateJson(resourceRef, content);
     if (String(event?.id || '') !== parsed.key) throw new Error(`${resourceRef} 的 timeline.id 必须与 resourceRef 一致`);
-    return stableJson(novelData.normalizeTimelineEvent({
-      ...event,
-      chapterRef: event?.chapterRef ?? event?.chapter ?? null,
-      when: event?.when ?? ([event?.date, event?.time].filter(Boolean).join(' ') || null),
-      description: event?.description ?? event?.event ?? event?.title ?? '',
-    }));
+    return stableJson(novelData.normalizeTimelineEvent(event));
   }
   return content;
 }
 async function prepareChanges(entry, request) {
   const changes = Array.isArray(request?.changes) ? request.changes : [];
   if (!String(request?.reason || '').trim()) throw new Error('小说变更事务需要 reason');
-  if (!changes.length || changes.length > 16) throw new Error('单次变更资源数必须为 1–16');
+  if (!changes.length || changes.length > MAX_PATCH_RESOURCES) throw new Error('单次变更资源数必须为 1–64');
   const refs = changes.map((change) => String(change?.resourceRef || ''));
   if (refs.some((ref) => !ref) || new Set(refs).size !== refs.length) throw new Error('resourceRef 不能为空或重复');
   const prepared = [];
@@ -116,15 +107,11 @@ async function writeResource(entry, resourceRef, content) {
   else if (parsed.kind === 'asset') await novelData.upsertAsset(entry.dir, JSON.parse(value));
   else if (parsed.kind === 'timeline') await novelData.replaceTimeline(entry.dir, JSON.parse(value));
   else if (parsed.kind === 'timeline-event') {
-    const events = await novelData.listTimeline(entry.dir);
-    const candidate = JSON.parse(value);
-    const index = events.findIndex((item) => String(item.id) === parsed.key);
-    if (index >= 0) events[index] = candidate; else events.push(candidate);
-    await novelData.replaceTimeline(entry.dir, events);
+    await novelData.replaceTimelineEvent(entry.dir, parsed.key, JSON.parse(value));
   } else if (parsed.kind === 'style') await novelData.writeStyleMemory(entry.dir, value);
   else if (parsed.kind === 'outline' && parsed.key === 'nodes') await novelData.writeOutlineNodes(entry.dir, JSON.parse(value));
   else if (parsed.kind === 'outline' && parsed.key === 'hierarchy') await novelData.writeHierarchicalOutline(entry.dir, JSON.parse(value));
-  else if (parsed.kind === 'outline' && parsed.key === 'master') await atomicWriteFile(path.join(entry.dir, 'outlines', 'outline.md'), value);
+  else if (parsed.kind === 'outline' && parsed.key === 'master') await novelData.writeOutlineMaster(entry.dir, value);
   else if (parsed.kind === 'outline' && parsed.key === 'chapter') await atomicWriteFile(outlineChapterPath(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex), value);
   else if (parsed.kind === 'world') {
     const world = await novelData.readWorld(entry.dir);
@@ -141,7 +128,7 @@ async function deleteResource(entry, resourceRef) {
   else if (parsed.kind === 'character') await novelData.deleteCharacter(entry.dir, parsed.key);
   else if (parsed.kind === 'character-memory') await novelData.deleteCharacterMemory(entry.dir, parsed.key);
   else if (parsed.kind === 'asset') await novelData.deleteAsset(entry.dir, parsed.key);
-  else if (parsed.kind === 'timeline-event') await novelData.replaceTimeline(entry.dir, (await novelData.listTimeline(entry.dir)).filter((item) => String(item.id) !== parsed.key));
+  else if (parsed.kind === 'timeline-event') await novelData.replaceTimelineEvent(entry.dir, parsed.key, null);
   else if (parsed.kind === 'outline' && parsed.key === 'chapter') await fsp.unlink(outlineChapterPath(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex));
   else if (parsed.kind === 'chapter-summary') await fsp.unlink(path.join(entry.dir, 'summaries', `${parsed.key}.md`));
   else throw new Error(`该资源不允许删除：${resourceRef}`);
@@ -191,9 +178,10 @@ async function recoverIncompleteTransactions() {
   walQueue = operation.catch(() => {});
   return operation;
 }
-async function applyPreparedTransaction(entry, prepared) {
-  const refs = prepared.resources.map((item) => item.change.resourceRef);
+async function applyPreparedTransaction(entry, prepared, { assertCurrent } = {}) {
+  const refs = [...new Set([...prepared.resources.map((item) => item.change.resourceRef),...(prepared.dependencies||[]).map(item=>item.resourceRef)])];
   return locks.withLocks(refs, async () => {
+    assertCurrent?.();
     for(const dependency of prepared.dependencies || []) {
       const snapshot=await current(entry,dependency.resourceRef);
       if(snapshot.sourceHash!==(dependency.hash || hash(null)))throw Object.assign(new Error('候选依据资料已变化：'+dependency.resourceRef),{code:'preparation_dependency_changed'});
@@ -202,10 +190,13 @@ async function applyPreparedTransaction(entry, prepared) {
       const snapshot = await current(entry, item.change.resourceRef);
       if (snapshot.sourceHash !== item.beforeHash) { const error = new Error(`确认后资源再次变化：${item.change.resourceRef}`); error.code = 'stale_hash'; throw error; }
     }
-    const transaction = { transactionId: `mutation-${crypto.randomUUID()}`, novelId: entry.id, novelDir: entry.dir, reason: prepared.reason, status: 'prepared', resources: prepared.resources.map((item) => ({ resourceRef: item.change.resourceRef, before: item.before, beforeHash: item.beforeHash, afterHash: item.afterHash, existed: item.existedBefore })), createdAt: new Date().toISOString() };
+    const transaction = { transactionId: `mutation-${crypto.randomUUID()}`, novelId: entry.id, novelDir: entry.dir, reason: prepared.reason, status: 'prepared', verifiedResources:prepared.verifiedResources||[], resources: prepared.resources.map((item) => ({ resourceRef: item.change.resourceRef, before: item.before, beforeHash: item.beforeHash, afterHash: item.afterHash, existed: item.existedBefore })), createdAt: new Date().toISOString() };
     await appendWal(transaction);
     const written = [];
     try {
+      // Cancellation while waiting for locks or WAL cannot authorize a late write.
+      // Once writing begins, finish this approved atomic transaction and retain its receipt.
+      assertCurrent?.();
       for (const item of prepared.resources) {
         if (item.change.mode === 'delete') await deleteResource(entry, item.change.resourceRef);
         else await writeResource(entry, item.change.resourceRef, item.after);
@@ -218,7 +209,7 @@ async function applyPreparedTransaction(entry, prepared) {
       transaction.status = 'committed';
       transaction.committedAt = new Date().toISOString();
       await appendWal(transaction);
-      return { transactionId: transaction.transactionId, status: 'committed', resources: prepared.resources.map((item) => ({ resourceRef: item.change.resourceRef, beforeHash: item.beforeHash, afterHash: item.afterHash })) };
+      return { transactionId: transaction.transactionId, status: 'committed', verifiedResources:prepared.verifiedResources||[], resources: prepared.resources.map((item) => ({ resourceRef: item.change.resourceRef, beforeHash: item.beforeHash, afterHash: item.afterHash })) };
     } catch (error) {
       const rollbackErrors = [];
       for (const item of written.reverse()) {
@@ -237,10 +228,10 @@ async function applyPreparedTransaction(entry, prepared) {
   });
 }
 
-async function applyPrepared(entry, prepared) {
+async function applyPrepared(entry, prepared, options = {}) {
   const operation = mutationQueue.then(async () => {
     await recoverIncompleteTransactions();
-    return require('../store/projectTransactions').transaction(entry.dir,()=>applyPreparedTransaction(entry, prepared));
+    return require('../store/projectTransactions').transaction(entry.dir,()=>applyPreparedTransaction(entry, prepared, options));
   });
   mutationQueue = operation.catch(() => {});
   return operation;

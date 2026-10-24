@@ -1,3 +1,4 @@
+import { styleBody } from './domain/styleEnvelope.mjs';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FileText, Settings, Search, MessageSquare, Cpu } from 'lucide-react';
 import { FeedbackDialog } from '@/components/FeedbackDialog.jsx';
@@ -186,6 +187,10 @@ function App() {
   const [openChapterIds, setOpenChapterIds] = useState([]);
   const [openSettingsIds, setOpenSettingsIds] = useState([]);
   const [activeEditorTab, setActiveEditorTab] = useState('');
+  const [dataFocus, setDataFocus] = useState(null);
+  const [deletingStructure, setDeletingStructure] = useState(false);
+  const [saveConflict, setSaveConflict] = useState(null);
+  const structureDeletionRef = useRef(null);
 
   // ---- Online/offline & sync dialog ----
   const [isOnline, setIsOnline] = useState(navigator.onLine);
@@ -194,6 +199,9 @@ function App() {
 
   // ---- Import novel panel ----
   const [showImportPanel, setShowImportPanel] = useState(false);
+  const [initialChapterScan, setInitialChapterScan] = useState(null);
+  const [preparingChapterScan, setPreparingChapterScan] = useState(false);
+  const preparingChapterScanRef = useRef(false);
   const [existingNovels, setExistingNovels] = useState([]);
   const [mergePanel, setMergePanel] = useState(null);
   const [activeNovelId, setActiveNovelId] = useState('');
@@ -205,6 +213,15 @@ function App() {
   const structureSaveQueuesRef = useRef(new Map());
   const flushProjectSavesRef = useRef(async () => {});
   const treeRefreshVersionRef = useRef(0);
+  const treeRefreshPendingRef = useRef(null);
+  const chapterRefreshVersionsRef = useRef(new Map());
+  const deletedChapterDraftsRef = useRef(new Map());
+  const editorNavigationVersionRef = useRef(0);
+  const activateEditorTab = (tabId) => {
+    ++editorNavigationVersionRef.current;
+    setPendingEditorJump(null);
+    setActiveEditorTab(tabId);
+  };
   const activeRefreshVersionRef = useRef(0);
   currentProjectRef.current = activeNovelId;
   currentNovelRef.current = novel;
@@ -216,7 +233,7 @@ function App() {
     setNovel({ volumes: [] });
     setOpenChapterIds([]);
     setOpenSettingsIds([]);
-    setActiveEditorTab('');
+    activateEditorTab('');
     if (clearCache) {
       try { localStorage.removeItem('mana-chapters-v1'); } catch { /* ignore */ }
     }
@@ -239,6 +256,7 @@ function App() {
               const next = {
                 ...chapter,
                 isDirty,
+                generation: snapshot.generation ?? chapter.generation ?? 'initial',
                 _title: snapshot.title || '',
                 displayName: snapshot.displayName || chapter.displayName || chapter.fileName,
                 volume: snapshot.volume ?? chapter.volume ?? null,
@@ -294,11 +312,47 @@ function App() {
     }));
   }, [novel]);
 
+  const retainDeletedChapterDraft = (novelId, chapter) => {
+    const key = JSON.stringify([novelId, chapter.fileName]);
+    clearTimeout(chapterSaveTimersRef.current.get(key));
+    chapterSaveTimersRef.current.delete(key);
+    if (!chapter.isDirty) return;
+    const conflict = { novelId, chapterId: chapter.id, name: chapter.fileName, deleted: true,
+      localContent: chapter.content || '', diskContent: '', baseContent: chapter.lastSavedContent || '',
+      message: '该章节已被删除。草稿已保留，自动保存已停止；可复制、放弃或明确恢复为未分组章节。' };
+    deletedChapterDraftsRef.current.set(key, conflict);
+    setSaveConflict(current => !current || current.chapterId === chapter.id ? conflict : current);
+  };
+
+
+  const removeMissingChapter = (novelId, fileName, invalidateTree = true) => {
+    if (currentProjectRef.current !== novelId) return;
+    if (invalidateTree) ++treeRefreshVersionRef.current;
+    const old = currentNovelRef.current.volumes.flatMap(v => v.sections.flatMap(section => section.chapters)).find(ch => ch.fileName === fileName);
+    if (old) retainDeletedChapterDraft(novelId, old);
+    const next = { ...currentNovelRef.current, volumes: currentNovelRef.current.volumes.map(v => ({ ...v,
+      sections: v.sections.map(section => ({ ...section, chapters: section.chapters.filter(ch => ch.fileName !== fileName) })) })) };
+    currentNovelRef.current = next;
+    setNovel(next);
+    if (old) removeDeletedChapterIdsFromTabs([old.id]);
+  };
+
   // Sync the novel tree (volumes/sections/chapters) from the project directory on disk
-  async function syncNovelTreeFromDisk(novelEntry) {
-    if (!novelEntry?.dir || !window.mana) return;
+  function syncNovelTreeFromDisk(novelEntry) {
+    const pending = readNovelTreeFromDisk(novelEntry);
+    treeRefreshPendingRef.current = pending;
+    return pending;
+  }
+
+  async function readNovelTreeFromDisk(novelEntry) {
+    if (!novelEntry?.dir || !window.mana) return false;
     const refreshVersion = ++treeRefreshVersionRef.current;
+    const chapterVersions = new Map(chapterRefreshVersionsRef.current);
     try {
+      // A refresh started during local creation must read the persisted file and
+      // membership together, rather than diagnose that pending node as deleted.
+      await chapterSaveQueueRef.current.drain(novelEntry.id);
+      await structureSaveQueuesRef.current.get(novelEntry.id);
       const chapterMetaEntries = await window.mana.novel.listChapterMetas(novelEntry.id);
 
       const chapters = (chapterMetaEntries || [])
@@ -308,6 +362,7 @@ function App() {
           return {
             id: `ch-${chapterMeta.fileName}-${Date.now()}-${index}`,
             fileName: chapterMeta.fileName,
+            generation: chapterMeta.generation || 'initial',
             content: '',
             lastSavedContent: '',
             isContentLoaded: false,
@@ -347,26 +402,31 @@ function App() {
           }
         } catch {}
         const volumes = restoreNovelStructure(structure, chapters);
-        if (currentProjectRef.current !== novelEntry.id || refreshVersion !== treeRefreshVersionRef.current) return;
-        setNovel(previous => {
-          if (currentProjectRef.current !== novelEntry.id || refreshVersion !== treeRefreshVersionRef.current) return previous;
+        if (currentProjectRef.current !== novelEntry.id || refreshVersion !== treeRefreshVersionRef.current) return false;
+        {
+          const previous = currentNovelRef.current;
           const existing = new Map(previous.volumes.flatMap(v => v.sections.flatMap(section => section.chapters)).map(ch => [ch.fileName, ch]));
           const dirty = new Map([...existing].filter(([, ch]) => ch.isDirty));
           const present = new Set();
           const next = volumes.map(v => ({ ...v, sections: v.sections.map(section => ({ ...section, chapters: section.chapters.map(ch => {
             present.add(ch.fileName);
             const old = existing.get(ch.fileName);
-            if (old?.isDirty) return old;
+            if (old?.isDirty || (old && chapterVersions.get(JSON.stringify([novelEntry.id, ch.fileName])) !== chapterRefreshVersionsRef.current.get(JSON.stringify([novelEntry.id, ch.fileName])))) return old;
             if (!old) return ch;
             const content = loadedContent.has(ch.fileName) ? loadedContent.get(ch.fileName) : old.content;
             return { ...ch, id: old.id, content, lastSavedContent: content, isContentLoaded: loadedContent.has(ch.fileName) || old.isContentLoaded };
           }) })) }));
-          for (const [fileName, chapter] of dirty) if (!present.has(fileName) && next[0]?.sections[0]) next[0].sections[0].chapters.push(chapter);
-          return { volumes: next };
-        });
+          for (const [fileName, chapter] of dirty) if (!present.has(fileName)) retainDeletedChapterDraft(novelEntry.id, chapter);
+          const removedIds = [...existing].filter(([fileName]) => !present.has(fileName)).map(([, ch]) => ch.id);
+          currentNovelRef.current = { volumes: next };
+          setNovel(currentNovelRef.current);
+          if (removedIds.length) removeDeletedChapterIdsFromTabs(removedIds);
+        }
       }
+      return true;
     } catch (err) {
       console.error('[App] syncNovelTree failed:', err);
+      return false;
     }
   }
 
@@ -379,7 +439,7 @@ function App() {
         : novelEntry;
       if (requestVersion !== activeRefreshVersionRef.current) return null;
       const nextId = activeEntry?.id || '';
-      if (nextId === activeNovelId && !options.forceReload) {
+      if (nextId === currentProjectRef.current && !options.forceReload) {
         return activeEntry || null;
       }
 
@@ -388,6 +448,7 @@ function App() {
         await flushProjectSavesRef.current();
         if (requestVersion !== activeRefreshVersionRef.current) return null;
       }
+      const projectChanged = nextId !== currentProjectRef.current;
       currentProjectRef.current = nextId;
       setActiveNovelId(nextId);
       if (!nextId) {
@@ -395,7 +456,9 @@ function App() {
         return null;
       }
 
-      if (nextId !== activeNovelId || options.resetUi) {
+      // An import callback may retain the previous render's project ID. Compare
+      // the current identity so a second refresh cannot close newly opened tabs.
+      if (projectChanged || options.resetUi) {
         resetNovelUiState(false);
       }
       await syncNovelTreeFromDisk(activeEntry);
@@ -406,7 +469,7 @@ function App() {
       console.error('[App] refresh active novel failed', err);
       return null;
     }
-  }, [activeNovelId, resetNovelUiState]);
+  }, [resetNovelUiState]);
 
   // Detect active novel once on startup/login. Subsequent changes are pushed
   // explicitly by create/open/close/import flows instead of polling every 3s.
@@ -538,118 +601,101 @@ function App() {
   }, [chapterMap]);
 
   const ensureChapterContentLoaded = useCallback(async (chapterId) => {
+    const ownerId = activeNovelId;
     const entry = chapterMap.get(chapterId);
-    if (!entry?.chapter?.fileName) return '';
-    if (entry.chapter.isContentLoaded) return entry.chapter.content || '';
-    if (!activeNovelId || !window.mana?.novel?.readChapter) return entry.chapter.content || '';
-
-    const content = await window.mana.novel.readChapter(activeNovelId, entry.chapter.fileName);
-    setNovel((currentNovel) => ({
-      ...currentNovel,
-      volumes: currentNovel.volumes.map((volume) => ({
-        ...volume,
-        sections: volume.sections.map((section) => ({
-          ...section,
-          chapters: section.chapters.map((chapter) => {
-            if (chapter.id !== chapterId) return chapter;
-            const nextTitle = resolveChapterTitle({
-              content,
-              fallbackTitle: chapter._title || '',
-            });
-            let nextDisplayName = chapter.displayName || chapter.fileName;
-            if (nextTitle) {
-              if (/[:：]/.test(nextDisplayName)) nextDisplayName = nextDisplayName.replace(/[:：].*$/, `：${nextTitle}`);
-              else if (nextDisplayName !== nextTitle) nextDisplayName = `${nextDisplayName}：${nextTitle}`;
-            }
-            return {
-              ...chapter,
-              content: content || '',
-              lastSavedContent: content || '',
-              isContentLoaded: true,
-              isDirty: false,
-              _title: nextTitle,
-              displayName: nextDisplayName,
-            };
-          }),
-        })),
-      })),
-    }));
-
-    return content || '';
+    if (!entry?.chapter?.fileName || !ownerId || currentProjectRef.current !== ownerId) return null;
+    const fileName = entry.chapter.fileName;
+    const currentChapter = () => currentProjectRef.current === ownerId
+      ? currentNovelRef.current.volumes.flatMap(v => v.sections.flatMap(section => section.chapters)).find(ch => ch.id === chapterId && ch.fileName === fileName)
+      : null;
+    const current = currentChapter();
+    if (!current) return null;
+    if (current.isContentLoaded || current.isDirty) return current.content || '';
+    if (!window.mana?.novel?.readChapterSnapshot) throw new Error('章节快照接口不可用');
+    const key = JSON.stringify([ownerId, fileName]);
+    const version = (chapterRefreshVersionsRef.current.get(key) || 0) + 1;
+    chapterRefreshVersionsRef.current.set(key, version);
+    const snapshot = await window.mana.novel.readChapterSnapshot(ownerId, fileName);
+    const latest = currentChapter();
+    // Lazy opens and pushed updates share the same publication order. Local
+    // typing or a newer loaded snapshot also owns its current editor contents.
+    if (!latest || chapterRefreshVersionsRef.current.get(key) !== version || latest.isDirty || latest.isContentLoaded) {
+      return latest && (latest.isContentLoaded || latest.isDirty) ? (latest.content || '') : null;
+    }
+    if (!snapshot.exists) { removeMissingChapter(ownerId, fileName); return null; }
+    const title = resolveChapterTitle({ metadataTitle: snapshot.metadata?.title, content: snapshot.content, fallbackTitle: latest._title || '' });
+    const displayName = title
+      ? (/[:：]/.test(latest.displayName || '') ? latest.displayName.replace(/[:：].*$/, `：${title}`) : `${latest.displayName || fileName}：${title}`)
+      : latest.displayName;
+    const next = mergeChapterIntoNovelTree(currentNovelRef.current, { ...latest, content: snapshot.content,
+      lastSavedContent: snapshot.content, generation: snapshot.generation || 'initial', isContentLoaded: true, isDirty: false, _title: title, displayName });
+    currentNovelRef.current = next;
+    setNovel(next);
+    return snapshot.content;
   }, [activeNovelId, chapterMap]);
 
-  // Listen for chapter changes from main process (MCP write_chapter, etc.)
+  // Resource notifications publish only their latest read. Structural deletion also
+  // invalidates tree reads; missing drafts stay in the existing conflict UI.
   useEffect(() => {
     const mana = window.mana;
     if (!mana?.novel?.onChapterChanged) return;
-    const cleanup = mana.novel.onChapterChanged(async (data) => {
-      if (!data?.name) return;
-      const existing = chapterEntries.find(e => e.chapter.fileName === data.name);
-
+    return mana.novel.onChapterChanged(async (data) => {
+      const ownerId = data?.novelId || currentProjectRef.current;
+      if (!ownerId || ownerId !== currentProjectRef.current) return;
       try {
-        const activeEntry = await mana.novel.active();
-        if (!activeEntry?.id) return;
-        if (data.novelId && data.novelId !== activeEntry.id) return;
-        if (currentProjectRef.current !== activeEntry.id) return;
-        const dirty = currentNovelRef.current.volumes.flatMap(v => v.sections.flatMap(section => section.chapters)).find(ch => ch.fileName === data.name && ch.isDirty);
-        if (dirty) {
-          const diskContent = data.action === 'delete' ? '' : await mana.novel.readChapter(activeEntry.id, data.name);
-          if (currentProjectRef.current !== activeEntry.id) return;
-          const saveKey = JSON.stringify([activeEntry.id, data.name]);
-          const latest = currentNovelRef.current.volumes.flatMap(v => v.sections.flatMap(s => s.chapters)).find(ch => ch.fileName === data.name);
-          // Our own IPC notification can arrive before the save receipt. It is
-          // not an external conflict when disk matches an acknowledged/in-flight write.
-          if (data.action !== 'delete' && (diskContent === latest?.lastSavedContent
-            || (inFlightChapterSavesRef.current.has(saveKey) && diskContent === inFlightChapterSavesRef.current.get(saveKey)))) return;
-          setSaveConflict({ chapterId: dirty.id, name: data.name, localContent: latest?.content ?? dirty.content, diskContent, baseContent: latest?.lastSavedContent ?? dirty.lastSavedContent ?? '', message: 'AI 已更新磁盘内容；你的未保存草稿已保留，请处理冲突。' });
+        if (data.action === 'structure-deleted') {
+          ++treeRefreshVersionRef.current;
+          const entry = await mana.novel.active();
+          if (entry?.id === ownerId) await syncNovelTreeFromDisk(entry);
           return;
         }
-        if (data.action === 'delete') {
-          setNovel(prev => ({ ...prev, volumes: prev.volumes.map(volume => ({
-            ...volume, sections: volume.sections.map(section => ({
-              ...section, chapters: section.chapters.filter(chapter => chapter.fileName !== data.name),
-            })),
-          })) }));
+        if (!data.name) return;
+        const deleted = data.action === 'delete' || data.action === 'deleted';
+        // Cancel old lists now; a later structure notification owns its newer
+        // post-delete list, so removing the missing node must not cancel it.
+        if (deleted) ++treeRefreshVersionRef.current;
+        const key = JSON.stringify([ownerId, data.name]);
+        const version = (chapterRefreshVersionsRef.current.get(key) || 0) + 1;
+        chapterRefreshVersionsRef.current.set(key, version);
+        const isCurrent = () => currentProjectRef.current === ownerId
+          && chapterRefreshVersionsRef.current.get(key) === version;
+        const currentChapter = () => currentNovelRef.current.volumes.flatMap(v => v.sections.flatMap(s => s.chapters)).find(ch => ch.fileName === data.name);
+        // Notifications invalidate a snapshot; even a delayed delete must read
+        // the current resource before removing a filename that may be recreated.
+        const snapshot = await mana.novel.readChapterSnapshot(ownerId, data.name);
+        if (!isCurrent()) return;
+        if (!snapshot.exists) { removeMissingChapter(ownerId, data.name, !deleted); return; }
+        const old = currentChapter();
+        if (old?.isDirty) {
+          if ((snapshot.generation || 'initial') === (old.generation || 'initial')
+            && (snapshot.content === old.lastSavedContent || inFlightChapterSavesRef.current.get(key) === snapshot.content)) return;
+          clearTimeout(chapterSaveTimersRef.current.get(key)); chapterSaveTimersRef.current.delete(key);
+          setSaveConflict({ novelId: ownerId, chapterId: old.id, name: data.name, localContent: old.content,
+            diskContent: snapshot.content, generation: snapshot.generation, baseContent: old.lastSavedContent, message: '磁盘内容已变化；本地草稿已保留，请处理冲突。' });
           return;
         }
-        const meta = await mana.novel.readChapterMeta(activeEntry.id, data.name);
-        const content = await mana.novel.readChapter(activeEntry.id, data.name);
-        const title = resolveChapterTitle({
-          metadataTitle: meta?.title || meta?.metadata?.title || data.title,
-          content,
-          fallbackTitle: existing?.chapter?._title || '',
-        });
-        const sorted = [...new Set([...chapterEntries.map(e => e.chapter.fileName), data.name])].sort((a, b) => a.localeCompare(b));
-        const seq = sorted.indexOf(data.name) + 1;
-        const displayName = await mana.novel.computeChapterDisplayName(activeEntry.id, seq, title);
-        const nextChapter = {
-          id: existing?.chapter?.id || `ch-${data.name}-${Date.now()}`,
-          fileName: data.name,
-          content: content || '',
-          lastSavedContent: content || '',
-          isContentLoaded: true,
-          isDirty: false,
-          _title: title,
-          displayName,
-          volume: meta?.volume ?? meta?.metadata?.volume ?? null,
-          section: meta?.section ?? meta?.metadata?.section ?? null,
-        };
-        setNovel(prev => {
-          if (currentProjectRef.current !== activeEntry.id) return prev;
-          if (prev.volumes.some(v => v.sections.some(s => s.chapters.some(ch => ch.fileName === data.name && ch.isDirty)))) return prev;
-          const nextNovel = mergeChapterIntoNovelTree(prev, nextChapter);
-          refreshAllChapterDisplayNames(activeEntry.id, nextNovel).catch(() => {});
-          return nextNovel;
-        });
-      } catch (err) {
-        console.error('[App] incremental chapter sync failed:', err);
-      }
+        if (!old) {
+          const entry = await mana.novel.active();
+          if (isCurrent() && entry?.id === ownerId) await syncNovelTreeFromDisk(entry);
+          return;
+        }
+        const nextChapter = { ...old, content: snapshot.content, lastSavedContent: snapshot.content, generation: snapshot.generation || 'initial',
+          _title: resolveChapterTitle({ metadataTitle: snapshot.metadata?.title, content: snapshot.content }),
+          volume: snapshot.metadata?.volume ?? null, section: snapshot.metadata?.section ?? null,
+          isContentLoaded: true, isDirty: false };
+        if (!isCurrent()) return;
+        const next = mergeChapterIntoNovelTree(currentNovelRef.current, nextChapter);
+        currentNovelRef.current = next; setNovel(next);
+        await refreshAllChapterDisplayNames(ownerId, next);
+      } catch (err) { console.error('[App] chapter refresh failed:', err); }
     });
-    return cleanup;
-  }, [chapterEntries, refreshAllChapterDisplayNames]);
+  }, [refreshAllChapterDisplayNames]);
 
   // Persist volume/section tree structure to novel.json
   const syncStructureToMeta = (novelData) => {
+    // Every local membership/name change supersedes a previously captured disk
+    // list, including empty nodes and a chapter whose creation is still queued.
+    ++treeRefreshVersionRef.current;
     if (!activeNovelId || !window.mana?.novel?.saveMeta) return;
     const novelId = activeNovelId;
     const structure = serializeNovelStructure(novelData || novel);
@@ -728,7 +774,12 @@ function App() {
 
   const openChapterInEditor = async (chapterId, jump = null) => {
     if (!chapterMap.get(chapterId)) return;
-    await ensureChapterContentLoaded(chapterId);
+    const ownerId = activeNovelId;
+    const navigationVersion = ++editorNavigationVersionRef.current;
+    setPendingEditorJump(null);
+    const content = await ensureChapterContentLoaded(chapterId);
+    if (content == null || navigationVersion !== editorNavigationVersionRef.current || currentProjectRef.current !== ownerId
+      || !currentNovelRef.current.volumes.some(v => v.sections.some(section => section.chapters.some(ch => ch.id === chapterId)))) return;
     setOpenChapterIds((ids) => (ids.includes(chapterId) ? ids : [...ids, chapterId]));
     setActiveEditorTab(`${TAB_PREFIX}${chapterId}`);
     if (jump && Number.isFinite(jump.startOffset)) {
@@ -743,12 +794,14 @@ function App() {
 
   const openSettingsInEditor = (sid) => {
     setOpenSettingsIds((ids) => (ids.includes(sid) ? ids : [...ids, sid]));
-    setActiveEditorTab(`${SETTINGS_PREFIX}${sid}`);
+    activateEditorTab(`${SETTINGS_PREFIX}${sid}`);
   };
 
-  const openDataInEditor = (dataType) => {
+  const openDataInEditor = (dataType, targetId = null, ownerId = activeNovelId) => {
+    if (ownerId !== currentProjectRef.current) return;
+    setDataFocus(targetId ? { novelId: ownerId, dataType, targetId, nonce: Date.now() } : null);
     const tabId = `${DATA_PREFIX}${dataType}`;
-    setActiveEditorTab(tabId);
+    activateEditorTab(tabId);
   };
 
   const ensureMarkdownFileName = (name) =>
@@ -831,23 +884,28 @@ function App() {
       }),
     };
 
+    currentNovelRef.current = nextNovel;
     setNovel(() => nextNovel);
     syncStructureToMeta(nextNovel);
     refreshAllChapterDisplayNames(activeNovelId, nextNovel).catch(() => {});
     setOpenChapterIds((ids) => (ids.includes(chapter.id) ? ids : [...ids, chapter.id]));
-    setActiveEditorTab(`${TAB_PREFIX}${chapter.id}`);
+    activateEditorTab(`${TAB_PREFIX}${chapter.id}`);
     // Persist: write empty file to disk
     if (activeNovelId && window.mana?.novel?.saveChapter) {
-      chapterSaveQueueRef.current(JSON.stringify([activeNovelId, fileName]), async () => ({
-        snapshot: await window.mana.novel.saveChapter(activeNovelId, fileName, '', location, { createRevision: false }),
-        content: '',
-      })).catch((err) => {
+      const ownerId = activeNovelId;
+      chapterSaveQueueRef.current(JSON.stringify([ownerId, fileName]), async () => {
+        const snapshot = await window.mana.novel.saveChapter(ownerId, fileName, '', location, { createRevision: false, expectedExists: false });
+        applySavedChapterSnapshot(chapter.id, snapshot, { content: '', expectedContent: '', novelId: ownerId, isContentLoaded: true });
+        return { snapshot, content: '' };
+      }).catch((err) => {
         setSaveToast({ type: 'error', message: `新章节保存失败：${err?.message || String(err)}` });
       });
     }
   };
   
   const closeEditorTab = (tabId) => {
+    ++editorNavigationVersionRef.current;
+    setPendingEditorJump(null);
     if (tabId.startsWith(TAB_PREFIX)) {
       const chapterId = tabId.slice(TAB_PREFIX.length);
       // Flush save before closing
@@ -919,23 +977,49 @@ function App() {
     });
   };
 
-  const deleteVolume = (volumeId) => {
-    const volume = novel.volumes.find((v) => v.id === volumeId);
-    if (!volume) return;
-    const ok = window.confirm(
-      t('app.deleteVolumeConfirm').replace('{name}', volume.name)
-    );
-    if (!ok) return;
-    const deletedChapterIds = volume.sections.flatMap((s) => s.chapters.map((c) => c.id));
-    const updated = {
-      ...novel,
-      volumes: novel.volumes.filter((v) => v.id !== volumeId),
-    };
-    setNovel(updated);
-    syncStructureToMeta(updated);
-    refreshAllChapterDisplayNames(activeNovelId, updated).catch(() => {});
-    removeDeletedChapterIdsFromTabs(deletedChapterIds);
+  const deleteStructureNode = async (volumeId, sectionId = null) => {
+    if (structureDeletionRef.current) return;
+    const ownerId = activeNovelId;
+    const volume = currentNovelRef.current.volumes.find(v => v.id === volumeId);
+    const target = sectionId ? volume?.sections.find(s => s.id === sectionId) : volume;
+    if (!target || !ownerId) return;
+    if (!window.confirm(t(sectionId ? 'app.deleteSectionConfirm' : 'app.deleteVolumeConfirm').replace('{name}', target.name))) return;
+    setDeletingStructure(true);
+    const deletion = (async () => {
+      await chapterSaveQueueRef.current.drain(ownerId);
+      await flushProjectSavesRef.current({ skipDeletion: true });
+      await chapterSaveQueueRef.current.drain(ownerId);
+      if (currentProjectRef.current !== ownerId) throw new Error('当前项目已变化，请重新确认删除');
+      const before = currentNovelRef.current;
+      const baseStructure = serializeNovelStructure(before);
+      const sections = sectionId ? [target] : volume.sections;
+      const chapters = sections.flatMap(s => s.chapters);
+      const receipt = await window.mana.novel.deleteStructure(ownerId, {
+        volumeId, sectionId, baseStructure, chapterFiles: chapters.map(c => c.fileName),
+        confirmed: true, commandId: crypto.randomUUID(),
+      });
+      if (receipt.novelId !== ownerId) throw new Error('删除回执的项目归属无效');
+      if (currentProjectRef.current !== ownerId) return;
+      const remaining = currentNovelRef.current.volumes.flatMap(v => v.sections.flatMap(s => s.chapters))
+        .filter(ch => !receipt.removedFiles.includes(ch.fileName));
+      const updated = { ...currentNovelRef.current, volumes: restoreNovelStructure(receipt.structure, remaining) };
+      currentNovelRef.current = updated;
+      setNovel(updated);
+      removeDeletedChapterIdsFromTabs(chapters.map(c => c.id));
+      setSaveToast({ type: 'success', message: `已删除${sectionId ? '节' : '卷'}及其下 ${receipt.removedFiles.length} 章` });
+      const activeEntry = await window.mana.novel.active();
+      if (activeEntry?.id === ownerId) await syncNovelTreeFromDisk(activeEntry);
+      await refreshAllChapterDisplayNames(ownerId, currentNovelRef.current).catch(err => {
+        setSaveToast({ type: 'warning', message: `删除已完成，显示名称刷新失败：${err?.message || String(err)}` });
+      });
+    })();
+    structureDeletionRef.current = deletion;
+    try { await deletion; }
+    catch (err) { setSaveToast({ type: 'error', message: `删除失败：${err?.message || String(err)}` }); }
+    finally { structureDeletionRef.current = null; setDeletingStructure(false); }
   };
+
+  const deleteVolume = (volumeId) => deleteStructureNode(volumeId);
 
   const renameSection = async (volumeId, sectionId) => {
     const volume = novel.volumes.find((v) => v.id === volumeId);
@@ -964,31 +1048,7 @@ function App() {
     });
   };
 
-  const deleteSection = (volumeId, sectionId) => {
-    const volume = novel.volumes.find((v) => v.id === volumeId);
-    const section = volume?.sections.find((s) => s.id === sectionId);
-    if (!section) return;
-    const ok = window.confirm(
-      t('app.deleteSectionConfirm').replace('{name}', section.name)
-    );
-    if (!ok) return;
-    const deletedChapterIds = section.chapters.map((c) => c.id);
-    const updated = {
-      ...novel,
-      volumes: novel.volumes.map((v) =>
-        v.id !== volumeId
-          ? v
-          : {
-              ...v,
-              sections: v.sections.filter((s) => s.id !== sectionId),
-            }
-      ),
-    };
-    setNovel(updated);
-    syncStructureToMeta(updated);
-    refreshAllChapterDisplayNames(activeNovelId, updated).catch(() => {});
-    removeDeletedChapterIdsFromTabs(deletedChapterIds);
-  };
+  const deleteSection = (volumeId, sectionId) => deleteStructureNode(volumeId, sectionId);
 
   const renameChapter = async (chapterId) => {
     const entry = chapterMap.get(chapterId);
@@ -1018,6 +1078,7 @@ function App() {
     if (activeNovelId) {
       try {
         const content = await ensureChapterContentLoaded(chapterId);
+        if (content == null || currentProjectRef.current !== activeNovelId) return;
         saveChapterContentToDisk(chapterId, content, {
           title: raw,
           source: 'manual',
@@ -1044,20 +1105,17 @@ function App() {
       const commandId = globalThis.crypto?.randomUUID?.() || `delete-${Date.now()}-${chapter.id}`;
       const receipt = await window.mana.novel.deleteChapter(activeNovelId, chapter.fileName, { confirmed: true, commandId });
       if (!receipt?.treeChanged && receipt?.reason !== 'not_found') return;
-      const updated = {
-        ...novel,
-        volumes: novel.volumes.map((v) => ({
-          ...v,
-          sections: v.sections.map((s) => ({
-            ...s,
-            chapters: s.chapters.filter((c) => c.id !== chapterId),
-          })),
-        })),
-      };
-      setNovel(updated);
-      await syncStructureToMeta(updated);
-      await refreshAllChapterDisplayNames(activeNovelId, updated);
-      removeDeletedChapterIdsFromTabs([chapterId]);
+      if (currentProjectRef.current !== activeNovelId) return;
+      const snapshot = await window.mana.novel.readChapterSnapshot(activeNovelId, chapter.fileName);
+      if (currentProjectRef.current !== activeNovelId) return;
+      if (snapshot.exists) {
+        const active = await window.mana.novel.active();
+        if (active?.id === activeNovelId) await syncNovelTreeFromDisk(active);
+        return;
+      }
+      removeMissingChapter(activeNovelId, chapter.fileName);
+      await syncStructureToMeta(currentNovelRef.current);
+      await refreshAllChapterDisplayNames(activeNovelId, currentNovelRef.current);
     } catch (err) {
       console.error('[App] delete chapter failed:', err);
       window.alert(err?.message || String(err));
@@ -1071,12 +1129,16 @@ function App() {
   const [feedbackContext, setFeedbackContext] = useState(null);
   const [editorAiStatus, setEditorAiStatus] = useState(null);
   const [editorAiPreview, setEditorAiPreview] = useState(null);
-  const [saveConflict, setSaveConflict] = useState(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [chapterRevisions, setChapterRevisions] = useState([]);
   const [selectedRevision, setSelectedRevision] = useState(null);
   const [revisionPreview, setRevisionPreview] = useState(null);
   const [historyStatus, setHistoryStatus] = useState('');
+  const historyRequestRef = useRef(0);
+  const historyIdentityRef = useRef('');
+  const historyIdentity = JSON.stringify([activeNovelId, activeChapterId]);
+  if (historyIdentityRef.current !== historyIdentity) { historyIdentityRef.current = historyIdentity; historyRequestRef.current++; }
+
   const [pendingEditorJump, setPendingEditorJump] = useState(null);
   const [editorJumpStatus, setEditorJumpStatus] = useState('');
   const isResizingRightPanelRef = useRef(false);
@@ -1175,6 +1237,7 @@ function App() {
       const currentChapter = currentProjectRef.current === novelId
         ? currentNovelRef.current.volumes.flatMap(v => v.sections.flatMap(s => s.chapters)).find(c => c.id === chapterId)
         : null;
+      if (deletedChapterDraftsRef.current.has(key)) throw new Error('chapter snapshot mismatch: 章节已删除，需明确恢复');
       const baseContent = Object.prototype.hasOwnProperty.call(options, 'baseContent')
         ? options.baseContent
         : (previousSavedContent ?? currentChapter?.lastSavedContent ?? entry.chapter.lastSavedContent ?? '');
@@ -1189,6 +1252,8 @@ function App() {
           { title: chapTitle },
           {
             baseContent,
+            expectedExists: true,
+            expectedGeneration: options.generation ?? currentChapter?.generation ?? entry.chapter.generation ?? 'initial',
             source,
             revisionLabel: options.revisionLabel || (source === 'autosave' ? '自动保存' : '手动保存'),
             createRevision: options.createRevision !== false,
@@ -1202,20 +1267,17 @@ function App() {
       } catch (err) {
         const reason = err?.message || String(err);
         if (/snapshot mismatch/i.test(reason) && currentProjectRef.current === novelId) {
-          let diskContent = '';
-          try {
-            diskContent = await window.mana.novel.readChapter(novelId, name);
-          } catch {
-            diskContent = '';
+          const snapshot = await window.mana.novel.readChapterSnapshot(novelId, name);
+          if (currentProjectRef.current === novelId) {
+            const chapter = currentNovelRef.current.volumes.flatMap(v => v.sections.flatMap(s => s.chapters)).find(c => c.id === chapterId)
+              || { ...entry.chapter, content, isDirty: true };
+            if (!snapshot.exists) retainDeletedChapterDraft(novelId, chapter);
+            else setSaveConflict({ novelId, chapterId, name,
+              localContent: chapter.content ?? content, diskContent: snapshot.content, generation: snapshot.generation, baseContent,
+              message: (snapshot.generation || 'initial') !== (chapter.generation || 'initial')
+                ? '原章节已被删除并重建。本地草稿已保留，请核对当前资源后决定。'
+                : '磁盘上的章节已变化，请选择如何处理。' });
           }
-          if (currentProjectRef.current === novelId) setSaveConflict({
-            chapterId,
-            name,
-            localContent: currentNovelRef.current.volumes.flatMap(v => v.sections.flatMap(s => s.chapters)).find(c => c.id === chapterId)?.content ?? content,
-            diskContent,
-            baseContent,
-            message: '磁盘上的章节已变化，请选择如何处理。',
-          });
         }
         throw err;
       } finally {
@@ -1224,7 +1286,8 @@ function App() {
     });
   }, [activeNovelId, chapterMap, applySavedChapterSnapshot]);
 
-  flushProjectSavesRef.current = async () => {
+  flushProjectSavesRef.current = async ({ skipDeletion = false } = {}) => {
+    if (!skipDeletion && structureDeletionRef.current) await structureDeletionRef.current;
     // Re-read after each await: typing can continue while a save is in flight.
     while (true) {
       const chapter = currentNovelRef.current.volumes.flatMap(v => v.sections.flatMap(s => s.chapters))
@@ -1286,6 +1349,31 @@ function App() {
       throw err;
     }
   }, [activeChapterId, activeNovelId, activeChapter, chapterMap, showSaveToast, saveChapterContentToDisk]);
+
+  const supplementActiveChapter = useCallback(async () => {
+    if (preparingChapterScanRef.current) return;
+    const ownerId = activeNovelId;
+    const chapter = chapterMap.get(activeChapterId)?.chapter;
+    if (!ownerId || !chapter?.fileName || !chapter.isContentLoaded) return;
+    const navigationVersion = editorNavigationVersionRef.current;
+    preparingChapterScanRef.current = true;
+    setPreparingChapterScan(true);
+    try {
+      await flushActiveChapterToDisk({ novelId: ownerId, resourceRef: `chapter:${chapter.fileName}`, silent: true });
+      if (currentProjectRef.current !== ownerId || editorNavigationVersionRef.current !== navigationVersion) return;
+      const current = currentNovelRef.current.volumes.flatMap(v => v.sections.flatMap(s => s.chapters)).find(item => item.id === chapter.id);
+      if (!current || current.fileName !== chapter.fileName) throw new Error('章节已变化，请重新发起补充');
+      if (current.isDirty) throw new Error('正文仍有未保存修改，请保存后重新发起补充');
+      setInitialChapterScan({ novelId: ownerId, chapterNames: [chapter.fileName] });
+      loadExistingNovels();
+      setShowImportPanel(true);
+    } catch (error) {
+      if (currentProjectRef.current === ownerId) showSaveToast('error', error?.message || String(error));
+    } finally {
+      preparingChapterScanRef.current = false;
+      setPreparingChapterScan(false);
+    }
+  }, [activeNovelId, activeChapterId, chapterMap, flushActiveChapterToDisk, showSaveToast]);
 
   const manualSave = useCallback(async () => {
     try {
@@ -1369,13 +1457,21 @@ function App() {
     setEditorHasFocus(false);
     setEditorScroll({ top: 0, left: 0 });
     setEditorAiPreview(null);
-    setSaveConflict(null);
     setHistoryOpen(false);
     setChapterRevisions([]);
     setSelectedRevision(null);
     setRevisionPreview(null);
     setEditorJumpStatus('');
-  }, [activeChapterId]);
+  }, [activeChapterId, activeNovelId]);
+
+  // One owner selects the conflict UI. Chapter navigation clears only ordinary
+  // chapter conflicts; deleted drafts remain actionable across tabs/projects.
+  useEffect(() => {
+    setSaveConflict(current => {
+      if (current?.novelId === activeNovelId && (current.deleted || current.chapterId === activeChapterId)) return current;
+      return [...deletedChapterDraftsRef.current.values()].find(draft => draft.novelId === activeNovelId) || null;
+    });
+  }, [activeChapterId, activeNovelId, saveConflict]);
 
   useEffect(() => {
     const pending = pendingEditorSelectionRef.current;
@@ -1699,7 +1795,7 @@ function App() {
         ? window.mana.novel.listCharacters(activeNovelId)
         : Promise.resolve([]),
     ]);
-    const fullStyleMemory = styleResult.status === 'fulfilled' ? String(styleResult.value || '') : '';
+    const fullStyleMemory = styleResult.status === 'fulfilled' ? styleBody(String(styleResult.value || '')) : '';
     const styleMemory = fullStyleMemory.length > 6000
       ? `[仅载入最近的文风记忆]\n${fullStyleMemory.slice(-6000)}`
       : fullStyleMemory;
@@ -1777,7 +1873,7 @@ function App() {
       const prompt = customInstruction || action.instruction;
       window.dispatchEvent(new CustomEvent('mana:codex-prompt', { detail: {
         text: `${prompt}\n目标章节：${activeChapter.fileName}。${range.text ? `仅处理当前选区 ${range.start}-${range.end}` : `光标位置 ${range.start}`}。请读取最新资源，自行完成必要审查，并使用 Codex 原生 apply_patch 修改工作区文件；展示差异并等待确认。`,
-        skillName: actionId === 'deAi' ? 'mana-de-ai' : 'mana-fiction-writing',
+        skillName: actionId === 'deAi' ? 'mana-de-ai' : 'mana-fiction-writing', executionMode:'ordinary',
         novelId: activeNovelId, editorContext: { novelId: activeNovelId, resourceRef }, editScope,
       } }));
       setRightPanelOpen(true);
@@ -1903,6 +1999,7 @@ function App() {
   }, [editorAiPreview, runEditorAiAction]);
 
   const openChapterHistory = useCallback(async () => {
+    const request = ++historyRequestRef.current;
     if (!activeNovelId || !activeChapter?.fileName || !window.mana?.novel?.listChapterRevisions) return;
     setHistoryOpen(true);
     setHistoryStatus('加载历史中...');
@@ -1910,28 +2007,33 @@ function App() {
     setRevisionPreview(null);
     try {
       const revisions = await window.mana.novel.listChapterRevisions(activeNovelId, activeChapter.fileName);
+      if (request !== historyRequestRef.current) return;
       setChapterRevisions(Array.isArray(revisions) ? revisions : []);
       setHistoryStatus(revisions?.length ? '' : '暂无历史记录');
     } catch (err) {
-      setHistoryStatus(err?.message || String(err));
+      if (request === historyRequestRef.current) setHistoryStatus(err?.message || String(err));
     }
   }, [activeChapter?.fileName, activeNovelId]);
 
   const selectChapterRevision = useCallback(async (revision) => {
     if (!activeNovelId || !activeChapter?.fileName || !revision?.id) return;
+    const request = ++historyRequestRef.current;
     setSelectedRevision(revision);
+    setRevisionPreview(null);
     setHistoryStatus('读取版本中...');
     try {
       const detail = await window.mana.novel.readChapterRevision(activeNovelId, activeChapter.fileName, revision.id);
-      setRevisionPreview(detail);
+      if (request !== historyRequestRef.current) return;
+      setRevisionPreview({ ...detail, novelId: activeNovelId, fileName: activeChapter.fileName });
       setHistoryStatus('');
     } catch (err) {
-      setHistoryStatus(err?.message || String(err));
+      if (request === historyRequestRef.current) setHistoryStatus(err?.message || String(err));
     }
   }, [activeChapter?.fileName, activeNovelId]);
 
   const restoreSelectedRevision = useCallback(async () => {
-    if (!activeNovelId || !activeChapterId || !activeChapter?.fileName || !selectedRevision?.id) return;
+    if (!activeNovelId || !activeChapterId || !activeChapter?.fileName || !selectedRevision?.id || !revisionPreview?.previewHash || revisionPreview.entry?.id !== selectedRevision.id || revisionPreview.novelId !== activeNovelId || revisionPreview.fileName !== activeChapter.fileName) return;
+    const restoreRequest = historyRequestRef.current;
     setHistoryStatus('恢复中...');
     const novelId = activeNovelId;
     const chapterId = activeChapterId;
@@ -1942,25 +2044,35 @@ function App() {
     clearTimeout(chapterSaveTimersRef.current.get(key));
     chapterSaveTimersRef.current.delete(key);
     try {
-      await chapterSaveQueueRef.current(key, async () => {
-        const restored = await window.mana.novel.restoreChapterRevision(novelId, fileName, selectedRevision.id);
+      await chapterSaveQueueRef.current(key, async (previousSavedContent) => {
+        const current = currentNovelRef.current.volumes.flatMap(v => v.sections.flatMap(s => s.chapters)).find(ch => ch.id === chapterId);
+        const restored = await window.mana.novel.restoreChapterRevision(novelId, fileName, selectedRevision.id, {
+          previewHash: revisionPreview.previewHash,
+          targetHash: revisionPreview.targetHash,
+          targetGeneration: revisionPreview.targetGeneration,
+          baseContent: previousSavedContent ?? current?.lastSavedContent ?? activeChapter.lastSavedContent ?? '',
+        });
         applySavedChapterSnapshot(chapterId, restored, {
           content: restored.content || '', expectedContent, novelId,
           isContentLoaded: true, isDirty: false,
         });
         return { snapshot: restored, content: restored.content || '' };
       });
-      if (currentProjectRef.current !== novelId) return;
+      if (currentProjectRef.current !== novelId || historyIdentityRef.current !== JSON.stringify([novelId, chapterId]) || historyRequestRef.current !== restoreRequest) return;
       setHistoryStatus('已恢复并保存');
       showSaveToast('success', '已恢复历史版本');
       await openChapterHistory();
     } catch (err) {
-      setHistoryStatus(err?.message || String(err));
+      if (historyIdentityRef.current === JSON.stringify([novelId, chapterId]) && historyRequestRef.current === restoreRequest) setHistoryStatus(err?.message || String(err));
     }
-  }, [activeChapter?.fileName, activeChapterId, activeNovelId, applySavedChapterSnapshot, openChapterHistory, selectedRevision?.id, showSaveToast]);
+  }, [activeChapter?.fileName, activeChapterId, activeNovelId, applySavedChapterSnapshot, openChapterHistory, selectedRevision?.id, revisionPreview, activeChapter?.lastSavedContent, showSaveToast]);
 
   const useDiskConflictVersion = useCallback(() => {
     if (!saveConflict) return;
+    if (saveConflict.deleted) {
+      deletedChapterDraftsRef.current.delete(JSON.stringify([saveConflict.novelId, saveConflict.name]));
+      setSaveConflict(null); setSaveStatus(null); showSaveToast('success', '已放弃被删除章节的本地草稿'); return;
+    }
     const diskContent = saveConflict.diskContent || '';
     setNovel((n) => ({
       ...n,
@@ -1970,7 +2082,7 @@ function App() {
           ...s,
           chapters: s.chapters.map((c) =>
             c.id === saveConflict.chapterId
-              ? { ...c, content: diskContent, lastSavedContent: diskContent, isContentLoaded: true, isDirty: false }
+              ? { ...c, content: diskContent, lastSavedContent: diskContent, generation: saveConflict.generation || 'initial', isContentLoaded: true, isDirty: false }
               : c
           ),
         })),
@@ -1985,10 +2097,37 @@ function App() {
     if (!saveConflict) return;
     setSaveStatus('saving');
     try {
+      if (saveConflict.deleted) {
+        if (currentProjectRef.current !== saveConflict.novelId) throw new Error('请返回草稿所属项目恢复');
+        const restored = await window.mana.novel.saveChapter(saveConflict.novelId, saveConflict.name, saveConflict.localContent || '', {}, {
+          expectedExists: false, baseContent: '', createRevision: true, source: 'manual', revisionLabel: '明确恢复已删除章节草稿',
+        });
+        const ownerId = saveConflict.novelId;
+        const key = JSON.stringify([ownerId, saveConflict.name]);
+        await syncNovelTreeFromDisk(await window.mana.novel.active());
+        // The save notification may start a newer full-tree read. Its applied
+        // result, rather than the superseded caller, completes the UI readback.
+        let pending;
+        let refreshed;
+        do {
+          pending = treeRefreshPendingRef.current;
+          refreshed = await pending;
+        } while (pending !== treeRefreshPendingRef.current && currentProjectRef.current === ownerId);
+        const version = chapterRefreshVersionsRef.current.get(key);
+        const snapshot = await window.mana.novel.readChapterSnapshot(ownerId, saveConflict.name);
+        const present = currentProjectRef.current === ownerId && currentNovelRef.current.volumes.some(v => v.sections.some(section => section.chapters.some(ch => ch.fileName === saveConflict.name)));
+        if (!refreshed || !present || chapterRefreshVersionsRef.current.get(key) !== version || !snapshot.exists || snapshot.generation !== restored.generation || snapshot.content !== (saveConflict.localContent || '')) {
+          throw new Error('恢复后的章节再次变化或目录尚未同步，草稿已保留，请核对后重试');
+        }
+        deletedChapterDraftsRef.current.delete(key);
+        setSaveConflict(current => current === saveConflict ? null : current);
+        setSaveStatus('saved'); showSaveToast('success', '草稿已明确恢复为未分组章节'); return;
+      }
       await saveChapterContentToDisk(saveConflict.chapterId, saveConflict.localContent || '', {
         source: 'manual',
         revisionLabel: '冲突后保留本地版本',
         baseContent: saveConflict.diskContent || '',
+        generation: saveConflict.generation || 'initial',
       });
       setSaveConflict(null);
       setSaveStatus('saved');
@@ -2038,6 +2177,8 @@ function App() {
 
   return (
     <div
+      inert={deletingStructure ? true : undefined}
+      aria-busy={deletingStructure}
       className="flex w-screen bg-vscode-bg text-vscode-text overflow-hidden"
       style={{
         height: 'var(--mana-app-height, 100dvh)',
@@ -2150,7 +2291,7 @@ function App() {
                     <button
                       type="button"
                       className="text-blue-400 hover:text-blue-300 underline text-[10px]"
-                      onClick={() => { loadExistingNovels(); setShowImportPanel(true); }}
+                      onClick={() => { setInitialChapterScan(null); loadExistingNovels(); setShowImportPanel(true); }}
                     >
                       点击导入外部小说添加章节
                     </button>
@@ -2287,14 +2428,17 @@ function App() {
               {activeSidebarItem === 'search' && (
                 <SearchPanel
                   novelId={activeNovelId}
-                  onOpenChapter={(fileName, jump) => {
+                  onOpenChapter={(fileName, jump, ownerId) => {
+                    if (ownerId !== currentProjectRef.current) return;
                     const id = fileNameToChapterId[fileName];
                     if (id) {
                       openChapterInEditor(id, jump || null);
                     }
                   }}
-                  onOpenCharacter={(id) => openDataInEditor('character', id)}
-                  onOpenAsset={() => openDataInEditor('assets')}
+                  onOpenCharacter={(id, ownerId) => openDataInEditor('characters', id, ownerId)}
+                  onOpenAsset={(id, ownerId) => openDataInEditor('assets', id, ownerId)}
+                  onOpenWorld={(ownerId) => openDataInEditor('world', null, ownerId)}
+                  onOpenTimeline={(ownerId) => openDataInEditor('timeline', null, ownerId)}
                   onSwitchSidebar={() => setActiveSidebarItem('explorer')}
                 />
               )}
@@ -2323,7 +2467,7 @@ function App() {
                 tabId={tab.id}
                 title={tab.title}
                 active={tab.id === activeEditorTab}
-                onClick={() => setActiveEditorTab(tab.id)}
+                onClick={() => activateEditorTab(tab.id)}
                 onClose={() => closeEditorTab(tab.id)}
                 tabRef={(node) => {
                   if (node) editorTabRefs.current.set(tab.id, node);
@@ -2340,7 +2484,7 @@ function App() {
           <div className="flex shrink-0 border-l border-vscode-panel-border bg-vscode-sidebar" data-testid="editor-fixed-actions">
             <div className="px-2 flex items-center gap-3 text-xs shrink-0">
               <div className="shrink-0">
-                <WorkspaceSwitcher onBeforeActiveNovelChange={() => flushProjectSavesRef.current()} onImportExternal={() => { loadExistingNovels(); setShowImportPanel(true); }} onActiveNovelChanged={refreshActiveNovelState} />
+                <WorkspaceSwitcher onBeforeActiveNovelChange={() => flushProjectSavesRef.current()} onImportExternal={() => { setInitialChapterScan(null); loadExistingNovels(); setShowImportPanel(true); }} onActiveNovelChanged={refreshActiveNovelState} />
               </div>
               <div className="shrink-0 whitespace-nowrap">
                 <RuntimeStatusIndicator />
@@ -2469,6 +2613,15 @@ function App() {
                   <div className="flex-1" />
                   <button
                     type="button"
+                    data-testid="supplement-chapter-data"
+                    onClick={supplementActiveChapter}
+                    disabled={preparingChapterScan || !activeChapter?.isContentLoaded || !activeChapter?.fileName}
+                    className="text-[10px] text-gray-400 hover:text-gray-200 underline disabled:opacity-40"
+                  >
+                    {preparingChapterScan ? '准备中…' : '本章补充资料'}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => openChapterHistory()}
                     className="text-[10px] text-gray-400 hover:text-gray-200 underline"
                   >
@@ -2481,7 +2634,7 @@ function App() {
             ) : activeEditorTab.startsWith(SETTINGS_PREFIX) && activeSettingsId ? (
               <SettingsTabContent settingsId={activeSettingsId} />
             ) : activeEditorTab.startsWith(DATA_PREFIX) ? (
-              <DataTabContent dataType={activeEditorTab.slice(DATA_PREFIX.length)} novelId={activeNovelId} />
+              <DataTabContent dataType={activeEditorTab.slice(DATA_PREFIX.length)} novelId={activeNovelId} focusTarget={dataFocus} />
             ) : (
               <div className="flex flex-col items-center justify-center h-full text-gray-500">
                 {!activeNovelId ? (
@@ -2617,8 +2770,8 @@ function App() {
             </div>
             <div className="flex items-center justify-end gap-2 border-t border-vscode-panel-border px-4 py-3">
               <button type="button" className="rounded border border-vscode-panel-border px-3 py-1 text-xs text-gray-300 hover:bg-vscode-active-item" onClick={() => navigator.clipboard?.writeText(saveConflict.localContent || '')}>复制本地文本</button>
-              <button type="button" className="rounded border border-vscode-panel-border px-3 py-1 text-xs text-gray-300 hover:bg-vscode-active-item" onClick={useDiskConflictVersion}>使用磁盘版本</button>
-              <button type="button" className="rounded bg-blue-600 px-4 py-1 text-xs text-white hover:bg-blue-500" onClick={keepLocalConflictVersion}>保留我的版本并保存</button>
+              <button type="button" className="rounded border border-vscode-panel-border px-3 py-1 text-xs text-gray-300 hover:bg-vscode-active-item" disabled={saveStatus === 'saving'} onClick={useDiskConflictVersion}>{saveConflict.deleted ? '放弃本地草稿' : '使用磁盘版本'}</button>
+              <button type="button" className="rounded bg-blue-600 px-4 py-1 text-xs text-white hover:bg-blue-500" disabled={saveStatus === 'saving'} onClick={keepLocalConflictVersion}>{saveConflict.deleted ? '恢复已删除章节' : '保留我的版本并保存'}</button>
             </div>
           </div>
         </div>
@@ -2632,7 +2785,7 @@ function App() {
                 <div className="text-sm font-semibold text-gray-100">章节历史</div>
                 <div className="text-[11px] text-gray-500">{activeChapter?.displayName || activeChapter?.fileName}</div>
               </div>
-              <button type="button" className="text-gray-400 hover:text-white" onClick={() => setHistoryOpen(false)}>×</button>
+              <button type="button" className="text-gray-400 hover:text-white" onClick={() => { historyRequestRef.current++; setHistoryOpen(false); }}>×</button>
             </div>
             <div className="flex min-h-0 flex-1">
               <div className="w-64 shrink-0 overflow-y-auto border-r border-vscode-panel-border p-2 text-xs">
@@ -2671,8 +2824,8 @@ function App() {
               </div>
             </div>
             <div className="flex items-center justify-end gap-2 border-t border-vscode-panel-border px-4 py-3">
-              <button type="button" className="rounded border border-vscode-panel-border px-3 py-1 text-xs text-gray-300 hover:bg-vscode-active-item" onClick={() => setHistoryOpen(false)}>关闭</button>
-              <button type="button" className="rounded bg-blue-600 px-4 py-1 text-xs text-white hover:bg-blue-500 disabled:opacity-40" onClick={restoreSelectedRevision} disabled={!selectedRevision}>恢复此版本</button>
+              <button type="button" className="rounded border border-vscode-panel-border px-3 py-1 text-xs text-gray-300 hover:bg-vscode-active-item" onClick={() => { historyRequestRef.current++; setHistoryOpen(false); }}>关闭</button>
+              <button type="button" className="rounded bg-blue-600 px-4 py-1 text-xs text-white hover:bg-blue-500 disabled:opacity-40" onClick={restoreSelectedRevision} disabled={!selectedRevision || !revisionPreview || historyStatus === '恢复中...'}>恢复此版本</button>
             </div>
           </div>
         </div>
@@ -2688,9 +2841,10 @@ function App() {
       {showImportPanel && (
         <ImportNovelPanel
           isOpen={showImportPanel}
-          onClose={() => setShowImportPanel(false)}
+          onClose={() => { setShowImportPanel(false); setInitialChapterScan(null); }}
           existingNovels={existingNovels}
-          activeNovelId={''}
+          activeNovelId={activeNovelId}
+          initialScan={initialChapterScan}
           onImportComplete={async (result) => {
             console.log('[App] import complete', result);
             if (result?.id) {

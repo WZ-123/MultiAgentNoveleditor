@@ -1,0 +1,100 @@
+'use strict';
+const fs = require('node:fs/promises'), path = require('node:path'), assert = require('node:assert/strict');
+const output = path.join(__dirname, '../artifacts/data-import-safety-audit/import-completion');
+async function runStructureSearchUi(win) {
+  const data = require('../src/main/store/novelData'), novels = require('../src/main/store/novels');
+  const { ImportSagaService } = require('../src/main/import/importSaga');
+  const { scanExistingChapters } = require('../src/main/import/existingChapterScan');
+  const merge = require('../src/main/import/mergeEngine');
+  const semantic = require('../src/main/import/semanticEvidence'), detector = require('../src/main/import/conflictDetector');
+  const originalAssess = semantic.assess, originalDetect = detector.detectConflicts;
+  const events = [], off = require('../src/main/events/clientEvents').subscribe(event => { if (event.channel === 'mana:codex:event' && event.payload.source === 'import') events.push(event.payload); });
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const js = async (fn, ...args) => { const result = await win.webContents.executeJavaScript(`(async()=>{try{return {value:await (${fn.toString()})(...${JSON.stringify(args)})}}catch(error){return {error:error.stack}}})()`); if(result.error) throw Error(result.error); return result.value; };
+  const wait = async (fn, label) => { const end = Date.now() + 20000; while (Date.now() < end) { if (await fn()) return; await sleep(60); } throw Error(label); };
+  const click = async selector => { await wait(() => js(s => !!document.querySelector(s), selector), 'missing ' + selector); await js(s => document.querySelector(s).click(), selector); };
+  const shot = async name => { await sleep(700); await win.capturePage(); await sleep(100); await fs.writeFile(path.join(output, name + '.png'), (await win.capturePage()).toPNG()); };
+  try {
+    await fs.mkdir(output, { recursive: true }); assert.equal(win.isVisible(), false); assert.equal(win.webContents.isAudioMuted(), true);
+    const novel = await novels.createNovel({ title: '导入提交资料刷新', dir: path.join(process.env.MANA_USER_DATA_ROOT, 'completion-fixture') });
+    await data.writeCharacter(novel.dir, { id: 'benjamin', name: '本杰明', background: '旧资料。' });
+    await data.writeChapter(novel.dir, 'chapter-001.md', '本杰明看见院门开了。');
+    const service = new ImportSagaService({ analyzer: { startAnalyses: async () => ({runIds:[],taskIds:[]}), finalizeAnalyses: async () => ({status:'complete'}) } });
+    const prepare = async background => {
+      const run = await scanExistingChapters(novel.id, {}, service); await service.resume(run.runId); await service.resume(run.runId);
+      const staging = path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging', run.importId);
+      await data.writeCharacter(staging, {id:'benjamin',name:'本杰明',background});
+      const session = await service.createMerge(run.runId, novel.id);
+      for (const item of session.items) await merge.resolveConflict(session.sessionId, item.id, 'left');
+      return { run, session };
+    };
+    await new Promise(resolve => { win.webContents.once('did-finish-load', resolve); win.webContents.reload(); });
+    await click('[data-testid="workspace-switcher-trigger"]'); await click(`[data-novel-id="${novel.id}"] [data-testid="switch-novel"]`);
+    await click('button[title="在编辑器中打开角色卡"]');
+    await wait(() => js(() => document.querySelector('[data-resource-id="benjamin"]')?.innerText.includes('旧资料。')), 'initial formal card');
+    const first = await prepare('正常提交后新增资料。');
+    const receipt = await service.finalizeSession(first.session.sessionId);
+    const expected = (await data.readCharacter(novel.dir,'benjamin')).background;
+    assert.ok(receipt.resources.some(r=>r.path==='characters/benjamin.json' && r.changed===true));
+    await wait(() => js(text => document.querySelector('[data-resource-id="benjamin"]')?.innerText.includes(text), expected), 'saved card did not refresh without reload');
+    assert.equal(events.at(-1).novelId, novel.id); assert.ok(events.at(-1).committedResources.some(r=>r.resourceRef==='character:benjamin'));
+    await shot('normal-import-card-refreshed'); console.log('TEST_PASS actual merge receipt refreshes open formal card without reload');
+    await click('[data-testid="data-tab-edit"]');
+    await wait(()=>js(()=>!!document.querySelector('[data-testid="data-tab-editor-textarea"]')), 'draft editor');
+    const draft = await js(()=>document.querySelector('[data-testid="data-tab-editor-textarea"]').value);
+    const second = await prepare('检查点恢复后的资料。');
+    const command = service._command.bind(service); let interrupt = true;
+    service._command = async (...args) => { if(args[1]==='completed' && interrupt) { interrupt=false; throw Error('fixture lost acknowledgement after formal commit'); } return command(...args); };
+    await assert.rejects(service.finalizeSession(second.session.sessionId));
+    assert.ok(['failed','interrupted'].includes((await service.get(second.run.runId)).state));
+    const resumed = await service.resume(second.run.runId); assert.equal(resumed.state,'completed');
+    await wait(()=>js(()=>document.body.innerText.includes('本地草稿已保留')), 'draft external change warning missing');
+    assert.equal(await js(()=>document.querySelector('[data-testid="data-tab-editor-textarea"]').value), draft);
+    await shot('recovered-import-preserves-draft');
+    const count=events.length; await service.resume(second.run.runId); assert.equal(events.length,count+1);
+    assert.equal(events.at(-1).novelId,novel.id); assert.ok(events.at(-1).committedResources.some(r=>r.resourceRef==='character:benjamin'));
+    console.log('TEST_PASS recovered and already-completed imports project same receipt while open draft remains unchanged');
+    // Reuse the actual Peter cards already produced by this round's real model
+    // acceptance. Only the semantic opinion transport is explicitly unverified.
+    const peterRoot = path.join(__dirname, '../artifacts/data-import-safety-audit/native-chain-2026-10-23/existing-scan-live/write');
+    const oldCards = JSON.parse(await fs.readFile(path.join(peterRoot, 'before-cards.json'), 'utf8'));
+    const importedCards = JSON.parse(await fs.readFile(path.join(peterRoot, 'formal-readback.json'), 'utf8')).cards;
+    assert.equal(oldCards.length, 12); assert.equal(importedCards.length, 12);
+    const previewNovel = await novels.createNovel({ title: '真实彼得兔十二卡冲突预览', dir: path.join(process.env.MANA_USER_DATA_ROOT, 'peter-conflict-preview') });
+    for (const card of oldCards) await data.writeCharacter(previewNovel.dir, card);
+    await fs.writeFile(path.join(previewNovel.dir, 'characters/ignored.memory.json'), JSON.stringify({ id: oldCards[0].id, name: oldCards[0].name, background: '记忆文件不是角色卡' }));
+    const previewRun = await service.start({ parsed: { chapters: [{content:'本测试仅回放已正式验收的十二张卡，不调用模型。'}], metadata:{title:'彼得兔卡片回放'} }, targetNovelId: previewNovel.id });
+    await service.resume(previewRun.runId); await service.resume(previewRun.runId);
+    const previewStaging = path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging', previewRun.importId);
+    for (const card of importedCards) await data.writeCharacter(previewStaging, card);
+    let previewResult, opinionCalls = 0;
+    semantic.assess = async () => { opinionCalls++; return {status:'unverified',reason:'仅验证实际冲突报告入口；未运行语义模型'}; };
+    detector.detectConflicts = async (...args) => { previewResult = await originalDetect(...args); return previewResult; };
+    // Reload only to discover the newly seeded isolated project, before entering import.
+    await new Promise(resolve => { win.webContents.once('did-finish-load', resolve); win.webContents.reload(); });
+    await click('[data-testid="workspace-switcher-trigger"]'); await click(`[data-novel-id="${previewNovel.id}"] [data-testid="switch-novel"]`);
+    await wait(async () => (await require('../src/main/store/appConfig').load()).lastNovelId === previewNovel.id, 'preview project not active');
+    await sleep(350);
+    await click('[data-testid="workspace-switcher-trigger"]');
+    await js(() => [...document.querySelectorAll('button')].find(button => button.textContent.trim() === '导入外部小说文件').click());
+    await click(`[data-testid="import-restore-${previewRun.runId}"]`);
+    await wait(() => js(() => [...document.querySelectorAll('button')].some(button => button.textContent.trim() === '继续 → 冲突检测与合并模式' && !button.disabled)), 'actual import continue entry not ready');
+    await js(() => [...document.querySelectorAll('button')].find(button => button.textContent.trim() === '继续 → 冲突检测与合并模式').click());
+    await wait(() => js(() => document.body.innerText.includes('角色冲突') && document.body.innerText.includes('检测到 12 项冲突')), '12-card report not displayed');
+    const characterConflicts = previewResult.conflicts.filter(conflict => conflict.type === 'character');
+    assert.equal(characterConflicts.length, 12); assert.equal(previewResult.summary.total, 12);
+    assert.deepEqual(characterConflicts.map(conflict => conflict.importedTarget).sort(), importedCards.map(card => card.name).sort());
+    assert.ok(characterConflicts.every(conflict => conflict.semanticStatus === 'unverified'));
+    const differenceButtons = await js(() => [...document.querySelectorAll('button')].filter(button => button.innerText.includes('同 ID 角色内容字节不同')).length);
+    assert.equal(differenceButtons, 12);
+    await js(() => [...document.querySelectorAll('button')].find(button => button.innerText.includes('同 ID 角色内容字节不同')).click());
+    await wait(() => js(() => document.body.innerText.includes('涉及:') && document.body.innerText.includes('现有:') && document.body.innerText.includes('导入:')), 'expanded card comparison missing');
+    await shot('twelve-real-peter-card-conflicts');
+    await fs.writeFile(path.join(output,'twelve-card-conflict-preview.json'), JSON.stringify({source:'native-chain-2026-10-23/existing-scan-live/write',modelCalls:0,semanticOpinions:'unverified fixture only',opinionCalls,characterCount:12,previewResult},null,2));
+    console.log('TEST_PASS actual import continue shows twelve real Peter card differences with local disk cards and no memory-file duplication');
+    await fs.writeFile(path.join(output,'ui-results.json'),JSON.stringify({passed:3,modelCalls:0,twelveCardConflictPreview:true,events,normalReceipt:receipt,recovered:resumed.result?.receipt},null,2));
+    console.log('TEST_SUMMARY 3/3 passed, 0 failed'); console.log('TEST_DONE'); return {failed:0};
+  } catch(error) { await shot('failure').catch(()=>{}); throw error; }
+  finally { off(); semantic.assess = originalAssess; detector.detectConflicts = originalDetect; }
+}
+module.exports={runStructureSearchUi};

@@ -71,7 +71,7 @@ async function assessReview(entry, context) {
   if(!auditTargets.size && context.taskConstraints?.reviewScope==='observed_resources')for(const ref of observedReadRefs(items))auditTargets.add(ref);
   const auditRequired=context.taskConstraints?.narrativeAuditRequired===true&&[...auditTargets].some(ref=>ref.startsWith('chapter:'));
   const narrativeAudit=auditRequired ? require('./narrativeAudit').assessNarrativeReview(parsed,{
-    targets:[...auditTargets],aspects:context.taskConstraints?.intentBinding?.reviewAspects||[],
+    targets:[...auditTargets],aspects:[...new Set([...(context.taskConstraints?.intentBinding?.reviewAspects||[]), ...(context.taskConstraints?.requiresCompleteEnding ? ['ending'] : [])])],
   }) : null;
   const rawIssues=declaredIssues;
   const issues=rawIssues.map(stableIssue).filter(Boolean);
@@ -142,11 +142,29 @@ async function assessReview(entry, context) {
   const observed = observedReadRefs(phaseItems);
   const coverageHashes = [...resources].map(([resourceRef, resource]) => ({ resourceRef, hash: resource?.sourceHash || null }));
   const versionCurrent = !context.expectedCoverageHashes || context.expectedCoverageHashes.every(item => resources.get(item.resourceRef)?.sourceHash === item.hash);
+  let ending = null;
+  if (context.taskConstraints?.requiresCompleteEnding) {
+    const assessment = parsed?.ending;
+    const endingTargets=[...auditTargets].filter(ref=>ref.startsWith('chapter:'));
+    const endingCoverage=require('./narrativeAudit').assessNarrativeReview({...parsed,reviews:Array.isArray(parsed?.reviews)?parsed.reviews.filter(row=>endingTargets.includes(row?.resourceRef)):undefined},{targets:endingTargets,aspects:['ending']});
+    const evidence = Array.isArray(assessment?.evidence) ? assessment.evidence.map(item => locateEndingEvidence(item)) : [];
+    function locateEndingEvidence(item) {
+      const located = require('./narrativeAudit').locateEvidence(item, resources, items);
+      return located && { ...located, verified: fullyRead.has(located.resourceRef) };
+    }
+    const valid = context.resolutionAuthority === 'independent_review' && ['passed', 'failed', 'unknown'].includes(assessment?.status)
+      && !!assessment?.rationale?.trim() && evidence.length > 0 && evidence.every(item => item?.verified)
+      && endingTargets.length > 0 && endingCoverage.status === 'reported';
+    ending = { status: valid ? assessment.status : 'required_not_evaluated', rationale: assessment?.rationale || '', evidence,
+      assessmentComplete: endingTargets.length > 0 && endingCoverage.status === 'reported',
+      origin: context.resolutionAuthority === 'independent_review' ? 'host_readonly_analysis' : 'unattested', versionCurrent,
+      coverageHashes, assessedAt: new Date().toISOString() };
+  }
   const row = {
     type: 'review_recorded', taskId: context.taskId, attemptId: context.attemptId,
     runId: context.runId, reportSha256: crypto.createHash('sha256').update(String(context.text || '')).digest('hex'),
     parsed: !!parsed, coverageClaimed, coverageObserved: [...observed], coverageHashes, versionCurrent,
-    narrativeAudit,
+    narrativeAudit, ending,
     invalidatedIssueIds:(context.reviewFindings||[]).filter(issue=>issue.status==='closed'&&issue.evidence.some(item=>resources.get(item.resourceRef)?.sourceHash!==item.hash)).map(issue=>issue.issueId),
     coverageVerified: versionCurrent && !!parsed && coverageClaimed.length > 0 && coverageClaimed.every(resourceRef => fullyRead.has(resourceRef)),
     evidenceVerified: versionCurrent && !!parsed && issues.length === rawIssues.length && new Set(issues.map(issue => issue.issueId)).size === issues.length

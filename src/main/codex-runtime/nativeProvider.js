@@ -15,10 +15,16 @@ async function createNativeCodexProvider(_routing = {}, defaults = {}) {
       async sendMessage(request = {}) {
         const result = await getCodexSessionService().runOneShot({
           text: [request.system ? `system:\n${request.system}` : '', messageText(request.messages)].filter(Boolean).join('\n\n'),
-          skillName: defaults.skillName,
+          // Import producers return candidates to host review; they never need
+          // project tools, child agents or a skill that can suggest file writes.
+          readOnly: true,
+          purpose: 'import_extraction',
           outputSchema: request.outputSchema,
-          novelId: defaults.novelId,
+          inspectResult: request.inspectResult,
+          sourceDocuments: request.sourceDocuments,
+          maxTurns: request.maxTurns,
           abortSignal: request.abortSignal,
+          onActivity: request.onActivity,
         });
         return { content: [{ type: 'text', text: result.text }], stopReason: 'end_turn', model: 'codex-native', usage: {} };
       },

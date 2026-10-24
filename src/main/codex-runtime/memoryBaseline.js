@@ -13,4 +13,15 @@ function assertMemoryBaseline(baseline,after) {
     if(!isDeepStrictEqual(after?.[key],baseline[key])) {const error=new Error(`不得改写原始角色记忆字段：${key}`);error.code='original_memory_changed';throw error;}
   }
 }
-module.exports={MEMORY_KEYS,assertMemoryBaseline};
+// Baselines are historical evidence. Only explicit task preservation protects bytes.
+function protectedMemoryBaseline(run, ref) {
+  return run?.taskConstraints?.preserveOriginalMemories === true ? run.memoryBaselines?.[ref] : undefined;
+}
+// An empty captured snapshot is valid. An absent snapshot is not historical evidence.
+function hasMemoryBaselineSnapshot(run) {
+  const snapshot=run?.memoryBaselines;
+  if (!snapshot || typeof snapshot!=='object' || Array.isArray(snapshot)) return false;
+  if (typeof run?.memoryBaselinesAvailable === 'boolean') return run.memoryBaselinesAvailable;
+  return Object.keys(snapshot).length>0 || run?.taskConstraints?.preserveOriginalMemories===true || run?.taskConstraints?.narrativeAuditRequired===true;
+}
+module.exports={MEMORY_KEYS,assertMemoryBaseline,protectedMemoryBaseline,hasMemoryBaselineSnapshot};

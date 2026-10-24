@@ -36,11 +36,13 @@ async function run() {
   ];
   let authorRequests=0;
   const fake = await createFakeResponsesServer({
-    respond(_body, requests) {
-      const scene = scenes[authorRequests++];
-      return scene
-        ? { customToolName: 'apply_patch', input: addChapterPatch(scene.fileName, scene.content) }
-        : { text: '三个完整场景均已在同一回合中逐章保存。' };
+    respond(body) {
+      const prepared=require('./fixtures/roleplay-provider').jsonObjects(body.input).filter(value=>value.preparedOnly&&value.patch).at(-1);
+      const scene=scenes[authorRequests];
+      if(!scene)return {text:'三个完整场景均已在同一回合中逐章保存。'};
+      if(prepared&&prepared.resources?.some(resource=>resource.resourceRef==='chapter:'+scene.fileName)){authorRequests++;return {customToolName:'apply_patch',input:prepared.patch};}
+      return {namespace:'mcp__novel_tools',toolName:'prepare_novel_patch',arguments:{changes:[{resourceRef:'chapter:'+scene.fileName,content:scene.content}]}};
+
     },
   });
   const modelConfig = require('../src/main/modelConfig');
@@ -63,6 +65,8 @@ async function run() {
       templateId: 'deepseek', auth: { mode: 'bearer' }, discovery: { status: 'ok' },
       models: [{ id: 'deepseek-v4-flash', name: 'Continuous fixture model', verification: { responses: 'ok', tools: 'ok' } }],
     });
+    const fixtureCredentialRevision=(await modelConfig.credentialSecret('continuous-key')).revision;
+    for(const mode of ['responses','tools'])await modelConfig.updateModelVerification({connectionId:'continuous',modelId:'deepseek-v4-flash',reasoningEffort:null,mode,ok:true,credentialRevision:fixtureCredentialRevision});
     await modelConfig.setActive({ connectionId: 'continuous', modelId: 'deepseek-v4-flash', reasoningEffort: null });
     await service.setWritingAuthorization({ novelId: novel.id, mode: 'append-prose' });
     const thread = await chatHistory.createThread({ title: '连续写三章', novelId: novel.id });
@@ -80,8 +84,12 @@ async function run() {
     const completed = await terminal;
 
     const intentRequests=fake.requests.filter(request=>JSON.stringify(request.body.input).includes('解析用户本次任务的范围'));
-    assert.equal(intentRequests.length,1);
-    assert.equal(fake.requests.length-intentRequests.length, 4, 'one author turn must continue after each of three saves without writer retries');
+    assert.equal(intentRequests.length,0,'the dialogue must not run a separate intent parser');
+    const candidateReviews=fake.requests.filter(request=>request.body.text?.format?.schema?.properties?.decision);
+    assert.equal(candidateReviews.length,3,'each chapter candidate must be independently reviewed before saving');
+    assert.equal(fake.requests.filter(r=>r.body.text?.format?.schema?.properties?.changes).length,3,'each chapter gets one complete-draft revision');
+    assert.equal(fake.requests.filter(r=>r.body.text?.format?.schema?.properties?.reviews&&!r.body.text.format.schema.properties.decision).length,6,'each chapter gets initial review and re-review');
+    assert.equal(fake.requests.filter(r=>!r.body.text?.format?.schema?.properties?.reviews&&!r.body.text?.format?.schema?.properties?.changes).length,7,'one parent author prepares, applies and continues after each chapter');
     assert.equal(events.filter((event) => event.type === 'confirmation_requested').length, 0, 'authorized new chapters should not pause for repeated approval');
     const committed = events.filter((event) => event.type === 'item_completed' && event.committedResources?.length);
     assert.equal(committed.length, 3, 'each complete scene must be committed and read back before the next one');

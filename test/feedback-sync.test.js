@@ -126,20 +126,12 @@ test('FS4_recoverStuckSyncing_resets_to_pending', async () => {
 });
 
 test('FS5_computeNextRetryAt_exponential_backoff', () => {
-  const t0 = computeNextRetryAt(0);
-  const t1 = computeNextRetryAt(1);
-  const t5 = computeNextRetryAt(5);
-  const t10 = computeNextRetryAt(10);
-
-  const d0 = new Date(t0).getTime() - Date.now();
-  const d1 = new Date(t1).getTime() - Date.now();
-  const d5 = new Date(t5).getTime() - Date.now();
-  const d10 = new Date(t10).getTime() - Date.now();
-
-  assert.ok(d0 >= 30_000 && d0 <= 30_500, `Backoff 0 should be ~30s, got ${d0}`);
-  assert.ok(d1 >= 60_000 && d1 <= 60_500, `Backoff 1 should be ~60s, got ${d1}`);
-  assert.ok(d5 >= 960_000 && d5 <= 960_500, `Backoff 5 should be ~960s, got ${d5}`);
-  assert.ok(d10 >= 3_600_000 && d10 <= 3_600_500, `Backoff 10 should cap at 1h, got ${d10}`);
+  for (const [attempt,delay] of [[0,30_000],[1,60_000],[5,960_000],[10,3_600_000]]) {
+    const before=Date.now();
+    const actual=new Date(computeNextRetryAt(attempt)).getTime();
+    const after=Date.now();
+    assert.ok(actual>=before+delay&&actual<=after+delay,`Backoff ${attempt} must be ${delay}ms within the observed clock interval`);
+  }
 });
 
 test('FS6_classifyError_network_errors', () => {

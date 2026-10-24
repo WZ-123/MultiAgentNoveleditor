@@ -30,16 +30,18 @@ class JsonRpcClient extends EventEmitter {
   }
 
   _consume(chunk) {
+    if (this.closed) return;
     this.buffer += chunk;
-    if (Buffer.byteLength(this.buffer, 'utf8') > this.maxFrameBytes) {
-      this.close(contractError('Codex App Server JSONL frame exceeds the configured limit'));
-      return;
-    }
     while (true) {
       const newline = this.buffer.indexOf('\n');
       if (newline < 0) break;
-      const line = this.buffer.slice(0, newline).trim();
+      const frame = this.buffer.slice(0, newline);
       this.buffer = this.buffer.slice(newline + 1);
+      if (Buffer.byteLength(frame, 'utf8') > this.maxFrameBytes) {
+        this.close(contractError('Codex App Server JSONL frame exceeds the configured limit'));
+        return;
+      }
+      const line = frame.trim();
       if (!line) continue;
       let message;
       try { message = JSON.parse(line); }
@@ -48,7 +50,9 @@ class JsonRpcClient extends EventEmitter {
         return;
       }
       this._dispatch(message);
+      if (this.closed) return;
     }
+    if (Buffer.byteLength(this.buffer, 'utf8') > this.maxFrameBytes) this.close(contractError('Codex App Server JSONL frame exceeds the configured limit'));
   }
 
   _dispatch(message) {

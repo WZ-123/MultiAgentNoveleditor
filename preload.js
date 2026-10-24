@@ -58,12 +58,15 @@ const novel = {
   remove: (id) => invoke('mana:novel:remove', { id }),
   listChapters: (id) => invoke('mana:novel:listChapters', { id }),
   listChapterMetas: (id) => invoke('mana:novel:listChapterMetas', { id }),
+  importLegacy: (request) => invoke('mana:novel:importLegacy', request),
   readChapter: (id, name) => invoke('mana:novel:readChapter', { id, name }),
+  readChapterSnapshot: (id, name) => invoke('mana:novel:readChapterSnapshot', { id, name }),
   saveChapter: (id, name, content, metadata, options) => invoke('mana:novel:saveChapter', { id, name, content, metadata, options }),
   deleteChapter: (id, name, options) => invoke('mana:novel:deleteChapter', { id, name, options }),
+  deleteStructure: (id, request) => invoke('mana:novel:deleteStructure', { id, request }),
   listChapterRevisions: (id, name) => invoke('mana:novel:listChapterRevisions', { id, name }),
   readChapterRevision: (id, name, revisionId) => invoke('mana:novel:readChapterRevision', { id, name, revisionId }),
-  restoreChapterRevision: (id, name, revisionId) => invoke('mana:novel:restoreChapterRevision', { id, name, revisionId }),
+  restoreChapterRevision: (id, name, revisionId, options) => invoke('mana:novel:restoreChapterRevision', { id, name, revisionId, options }),
   readChapterMeta: (id, name) => invoke('mana:novel:readChapterMeta', { id, name }),
   computeChapterDisplayName: (id, seq, title) => invoke('mana:novel:computeChapterDisplayName', { id, seq, title }),
   computeNextInsertName: (id, afterFileName) => invoke('mana:novel:computeNextInsertName', { id, afterFileName }),
@@ -82,7 +85,7 @@ const novel = {
   },
   listCharacters: (id) => invoke('mana:novel:listCharacters', { id }),
   readCharacter: (id, charId) => invoke('mana:novel:readCharacter', { id, charId }),
-  writeCharacter: (id, character) => invoke('mana:novel:writeCharacter', { id, character }),
+  writeCharacter: (id, character, options) => invoke('mana:novel:writeCharacter', { id, character, options }),
   deleteCharacter: (id, charId) => invoke('mana:novel:deleteCharacter', { id, charId }),
   listAssets: (id) => invoke('mana:novel:listAssets', { id }),
   readAsset: (id, assetId) => invoke('mana:novel:readAsset', { id, assetId }),
@@ -94,6 +97,7 @@ const novel = {
   auditAssets: (id) => invoke('mana:novel:auditAssets', { id }),
   listTimeline: (id) => invoke('mana:novel:listTimeline', { id }),
   appendTimeline: (id, event) => invoke('mana:novel:appendTimeline', { id, event }),
+  commitManualDraft: (id, draft) => invoke('mana:novel:commitManualDraft', { id, draft }),
   replaceTimeline: (id, events) => invoke('mana:novel:replaceTimeline', { id, events }),
   readWorld: (id) => invoke('mana:novel:readWorld', { id }),
   writeWorld: (id, world) => invoke('mana:novel:writeWorld', { id, world }),
@@ -105,6 +109,14 @@ const novel = {
   getReview: (id, reviewId) => invoke('mana:novel:getReview', { id, reviewId }),
   decideReview: (id, reviewId, decisions) => invoke('mana:novel:decideReview', { id, reviewId, decisions }),
   finishReview: (id, reviewId, approved) => invoke('mana:novel:finishReview', { id, reviewId, approved }),
+  styleRegenerationState: (id) => invoke('mana:novel:styleRegenerationState', { id }),
+  onStyleRegeneration: (callback) => {
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on('mana:novel:styleRegeneration', handler);
+    return () => ipcRenderer.removeListener('mana:novel:styleRegeneration', handler);
+  },
+  styleSamplePreview: (id, options = {}) => invoke('mana:novel:styleSamplePreview', { id, options }),
+  regenerateStyle: (id, options = {}) => invoke('mana:novel:regenerateStyle', { id, options }),
   regenerateCharacters: (id, confirmed, review = {}) => invoke('mana:novel:regenerateCharacters', { id, confirmed, ...review }),
   search: (id, query, options) => invoke('mana:novel:search', { id, query, options }),
 };
@@ -127,6 +139,7 @@ const modelConfig = {
   previewConnection: (payload) => invoke('mana:modelConfig:previewConnection', payload),
   discoverConnection: (payload) => invoke('mana:modelConfig:discoverConnection', payload),
   saveConnection: (connection, expectedRevision) => invoke('mana:modelConfig:saveConnection', { connection, expectedRevision }),
+    saveRoleplaySettings: (payload) => invoke('mana:modelConfig:saveRoleplaySettings', payload),
   deleteConnection: (id, expectedRevision) => invoke('mana:modelConfig:deleteConnection', { id, expectedRevision }),
   verifyModel: (payload) => invoke('mana:modelConfig:verifyModel', payload),
   setActive: (connectionId, modelId, reasoningEffort, expectedRevision, interruptActive = false) => invoke('mana:modelConfig:setActive', { connectionId, modelId, reasoningEffort, expectedRevision, interruptActive }),
@@ -148,6 +161,8 @@ const codex = {
   startTurn: (payload) => invoke('mana:codex:startTurn', payload || {}),
     getConversationState: (payload) => invoke('mana:codex:getConversationState', payload || {}),
     getRunState: (payload) => invoke('mana:codex:getRunState', payload || {}),
+    getRoleplayRecord: payload => invoke('mana:codex:getRoleplayRecord', payload || {}),
+    setExecutionMode: payload => invoke('mana:codex:setExecutionMode', payload || {}),
     getResourceContext: (payload) => invoke('mana:codex:getResourceContext', payload || {}),
   interrupt: (payload) => invoke('mana:codex:interrupt', payload || {}),
   resolveConfirmation: (payload) => invoke('mana:codex:resolveConfirmation', payload || {}),
@@ -164,13 +179,21 @@ const codex = {
 
 
 const chatHistory = {
+  onChanged: (handler) => {
+    const listener = (_event, value) => handler(value);
+    ipcRenderer.on('chatHistory:changed', listener);
+    return () => ipcRenderer.removeListener('chatHistory:changed', listener);
+  },
   listThreads: (novelId) => invoke("mana:chatHistory:listThreads", { novelId }),
   createThread: (payload) => invoke("mana:chatHistory:createThread", payload || {}),
   getThread: (threadId) => invoke("mana:chatHistory:getThread", { threadId }),
   deleteThread: (threadId) => invoke("mana:chatHistory:deleteThread", { threadId }),
   renameThread: (threadId, title) => invoke("mana:chatHistory:renameThread", { threadId, title }),
   appendMessage: (threadId, message) => invoke("mana:chatHistory:appendMessage", { threadId, message }),
-  editMessage: (threadId, messageId, text) => invoke("mana:chatHistory:editMessage", { threadId, messageId, text }),
+  editMessage: (threadId, messageId, text, options) => invoke("mana:chatHistory:editMessage", { threadId, messageId, text, options }),
+  selectBranch: (threadId, messageId, options) => invoke("mana:chatHistory:selectBranch", { threadId, messageId, options }),
+  deleteReply: (threadId, messageId, scope, options) => invoke("mana:chatHistory:deleteReply", { threadId, messageId, scope, options }),
+  undoDelete: (threadId, operationId, options) => invoke("mana:chatHistory:undoDelete", { threadId, operationId, options }),
   revertToNode: (threadId, messageId) => invoke("mana:chatHistory:revertToNode", { threadId, messageId }),
   getStorageStats: () => invoke("mana:chatHistory:getStorageStats"),
   enforceQuota: (maxBytes) => invoke("mana:chatHistory:enforceQuota", { maxBytes }),
@@ -254,6 +277,7 @@ const prompt = {
 };
 
 const importBridge = {
+  scanExisting: (novelId, options = {}) => invoke('mana:import:scanExisting', { novelId, options }),
   start: (payload) => invoke('mana:import:start', payload || {}),
   get: (runId) => invoke('mana:import:get', { runId }),
   listRuns: () => invoke('mana:import:listRuns'),
@@ -269,7 +293,7 @@ const importBridge = {
   discardStaging: (importId) => invoke("mana:import:discardStaging", { importId }),
   promoteToNovel: (importId, title, dir) => invoke("mana:import:promoteToNovel", { importId, title, dir }),
   cleanup: () => invoke("mana:import:cleanup"),
-  analyze: (importId) => invoke("mana:import:analyze", { importId }),
+  analyze: (importId, options) => invoke("mana:import:analyze", { importId, retry: options?.retry === true }),
   finalizeAnalysis: (importId) => invoke("mana:import:finalizeAnalysis", { importId }),
   checkAnalysis: (importId) => invoke("mana:import:checkAnalysis", { importId }),
   detectConflicts: (importId, novelId) => invoke("mana:import:detectConflicts", { importId, novelId }),

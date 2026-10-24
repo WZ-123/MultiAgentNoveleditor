@@ -15,8 +15,8 @@ async function runResponsesConfigV6UiE2E(win) {
   const shot = async (name, selector) => {
     if (selector) await evaluate(`document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({block:'start'})`);
     await delay(180);
-    const file = path.join(root, 'qa-screenshots', name);
-    await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, (await win.webContents.capturePage()).toPNG()); result.screenshots.push(file);
+    const file = path.join(process.env.MANA_MODEL_CONFIG_UI_EVIDENCE_DIR || path.join(root, 'qa-screenshots'), name);
+    await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, (await win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG()); result.screenshots.push(file);
   };
   let account = null;
   let refreshCount = 0;
@@ -35,7 +35,7 @@ async function runResponsesConfigV6UiE2E(win) {
     win.webContents.send('mana:modelConfig:changed', { action: 'fixture-subscription' });
     return { state, account };
   });
-  win.setMinimumSize(760, 700); win.setSize(1280, 900); win.webContents.setAudioMuted(true); win.show();
+  win.setMinimumSize(760, 700); win.setSize(1280, 900); win.webContents.setAudioMuted(true);
   try {
     await evaluate(`window.qa = {
       sleep: ms => new Promise(r => setTimeout(r, ms)),
@@ -48,7 +48,28 @@ async function runResponsesConfigV6UiE2E(win) {
     assert(await evaluate(`document.querySelector('[data-testid="active-model-summary"]').innerText.includes('尚未选择模型')`), 'empty state');
     await shot('model-config-v8-empty.png', '[data-testid="responses-config-v8"]');
     await evaluate(`qa.click('添加模型服务');`);
-    await evaluate(`qa.set('模型服务','auto');`);
+    await evaluate(`qa.set('模型服务','kimi-coding');`);
+    assert(await evaluate(`document.querySelector('[aria-label="供应商 URL"]').value==='https://api.kimi.com/coding/v1'`), 'Coding preset fills the Coding service URL');
+    await evaluate(`qa.wait(()=>document.querySelector('[data-testid="discovery-preview"]')?.innerText.includes('https://api.kimi.com/coding/v1/models'))`);
+    assert(await evaluate(`!document.querySelector('[data-testid="discovery-preview"]').innerText.includes('moonshot.cn')`), 'Coding preview does not offer the open platform');
+    await shot('model-config-kimi-coding.png', '[data-testid="setup-editor"]');
+    await evaluate(`qa.set('模型服务','kimi');`);
+    assert(await evaluate(`document.querySelector('[aria-label="供应商 URL"]').value==='https://api.moonshot.cn/v1'`), 'open platform preset keeps its separate URL');
+    await evaluate(`qa.set('模型服务','glm-coding');`);
+    assert(await evaluate(`document.querySelector('[aria-label="供应商 URL"]').value==='https://open.bigmodel.cn/api/v1'`), 'GLM Coding selects the Responses base instead of the Chat Completions base');
+    await evaluate(`qa.wait(()=>document.querySelector('[data-testid="discovery-preview"]')?.innerText.includes('https://open.bigmodel.cn/api/v1/responses'))`);
+    await shot('model-config-glm-coding-responses.png', '[data-testid="setup-editor"]');
+    await evaluate(`qa.set('模型服务','qwen-coding');`);
+    await evaluate(`qa.wait(()=>document.querySelector('[data-testid="provider-protocol-warning"]')?.innerText.includes('Chat Completions'))`);
+    assert(await evaluate(`document.querySelector('[aria-label="供应商 URL"]').value==='https://coding.dashscope.aliyuncs.com/v1' && [...document.querySelectorAll('button')].find(item=>item.textContent.trim()==='检测模型').disabled`), 'Chat-only Coding plan explains the protocol limit before transmitting a key');
+    assert(await evaluate(`document.querySelector('[data-testid="discovery-preview"]').innerText.includes('https://coding.dashscope.aliyuncs.com/v1/chat/completions') && !document.querySelector('[data-testid="discovery-preview"]').innerText.includes('https://coding.dashscope.aliyuncs.com/v1/responses')`), 'Chat-only plan never previews a fabricated Responses endpoint');
+    await shot('model-config-qwen-coding-protocol.png', '[data-testid="setup-editor"]');
+    await evaluate(`qa.set('模型服务','ark-coding');`);
+    await evaluate(`qa.wait(()=>document.querySelector('[data-testid="discovery-preview"]')?.innerText.includes('https://ark.cn-beijing.volces.com/api/coding/v3/responses'))`);
+    assert(await evaluate(`!document.querySelector('[data-testid="discovery-preview"]').innerText.includes('https://ark.cn-beijing.volces.com/api/v3/')`), 'Ark Coding has no ordinary billing fallback');
+    await evaluate(`qa.set('模型服务','minimax-coding-cn');`);
+    assert(await evaluate(`document.querySelector('[aria-label="供应商 URL"]').value==='https://api.minimax.cn/v1'`), 'MiniMax domestic subscription uses the domestic Responses base');
+    await evaluate(`qa.set('模型服务','glm-coding');`);
     await evaluate(`qa.set('供应商 URL',${JSON.stringify(process.env.MANA_RESPONSES_UI_ORIGIN)}); qa.set('API Key','ui-secret');`);
     await evaluate(`(async()=>{await qa.wait(()=>document.querySelector('[data-testid="discovery-preview"]'));qa.click('检测模型');await qa.op('awaiting_model');await qa.wait(()=>document.querySelector('[data-testid="setup-editor"] [data-testid="model-list"]'));})()`);
     assert(await evaluate(`document.querySelector('[data-testid="setup-editor"] [data-testid="model-list"]').querySelectorAll('[data-testid^="select-model-"]').length===20`), '500 models paginated to 20');
@@ -78,14 +99,16 @@ async function runResponsesConfigV6UiE2E(win) {
     await evaluate(`qa.wait(()=>document.querySelector('[data-testid="active-model-summary"]').innerText.includes('仅聊天'))`);
     assert((await config.load()).credentials.length === 1, 'retries reuse one credential');
     assert((await config.load()).connections.length === 1, 'retries reuse one connection');
+    assert((await config.load()).connections[0].templateId === 'glm-coding' && (await config.load()).connections[0].apiProtocol === 'responses', 'new Coding preset survives discovery, text/tool retries and activation');
     await evaluate(`document.querySelector('[aria-label="关闭配置"]').click()`);
     await shot('model-config-v8-chat-only.png', '[data-testid="responses-config-v8"]');
     await evaluate(`(async()=>{const summary=[...document.querySelectorAll('summary')].find(item=>item.textContent.includes('500 个模型'));summary.click();await qa.sleep(100);document.querySelector('[data-testid="select-model-a-fixture-model"]').click();await qa.op('awaiting_model');})()`);
     await evaluate(`qa.wait(()=>document.querySelector('[data-testid="setup-editor"] [data-testid="model-list"]'))`);
+    await evaluate(`qa.wait(()=>[...document.querySelectorAll('button')].some(item=>item.textContent.trim()==='验证并使用' && !item.disabled))`);
     await evaluate(`qa.set('搜索模型','a-fixture-model',document.querySelector('[data-testid="setup-editor"]'));qa.click('验证并使用');`);
     await evaluate(`qa.wait(async()=>(await mana.modelConfig.querySetup()).filter(item=>item.status==='complete').length===2)`);
     assert((await config.activeRoute()).model.verification.tools === 'ok', 'retry only tools and enable novel operations');
-    await evaluate(`qa.wait(()=>[...document.querySelectorAll('button')].some(item=>item.textContent.trim()==='修改模型 / 参数'));qa.click('修改模型 / 参数');`);
+    await evaluate(`(async()=>{await qa.wait(()=>[...document.querySelectorAll('button')].some(item=>item.textContent.trim()==='修改模型 / 参数'));qa.click('修改模型 / 参数');})()`);
     await evaluate(`qa.wait(()=>{const field=document.querySelector('[aria-label="上下文窗口"]');return field && !field.matches(':disabled');})`);
     await evaluate(`document.querySelector('[aria-label="上下文窗口"]').closest('details').open=true;qa.set('上下文窗口','131072');`);
     await evaluate(`qa.set('最大输出 Tokens','8192');`);
@@ -161,6 +184,16 @@ async function runResponsesConfigV6UiE2E(win) {
     assert(JSON.stringify((await config.load()).activeSelection) === JSON.stringify(selectionBeforeDiscard), 'discarding attempt keeps active model');
     assert(JSON.stringify((await config.load()).connections) === JSON.stringify(connectionsBeforeDiscard), 'discarding attempt keeps saved connections');
     await shot('model-config-v8-discarded-attempt.png', '[data-testid="responses-config-v8"]');
+    await evaluate(`(async()=>{
+      const state=await mana.modelConfig.snapshot();
+      await mana.modelConfig.saveConnection({id:'legacy-glm-preset',name:'旧 GLM 地址检查',credentialId:state.credentials[0].id,templateId:'glm',baseUrl:'https://open.bigmodel.cn/api/paas/v4',models:[{id:'legacy-fixture'}]},state.revision);
+      await qa.wait(()=>[...document.querySelectorAll('details')].some(item=>item.innerText.includes('旧 GLM 地址检查')));
+      [...document.querySelectorAll('details')].find(item=>item.innerText.includes('旧 GLM 地址检查')).open=true;
+    })()`);
+    assert(await evaluate(`(()=>{const card=[...document.querySelectorAll('details')].find(item=>item.innerText.includes('旧 GLM 地址检查'));return card.innerText.includes('https://open.bigmodel.cn/api/v1') && card.innerText.includes('Chat Completions');})()`), 'legacy saved GLM shows the precise Responses correction without making a request');
+    await evaluate(`(()=>{const card=[...document.querySelectorAll('details')].find(item=>item.innerText.includes('旧 GLM 地址检查'));card.scrollIntoView({block:'start'});})()`);
+    await shot('model-config-legacy-glm-warning.png');
+    await evaluate(`document.querySelector('[data-testid="responses-config-v8"]').scrollTop=0`);
     win.setSize(900, 760); await delay(600);
     await shot('model-config-v8-narrow.png', '[data-testid="responses-config-v8"]');
     assert(await evaluate(`(()=>{const panel=document.querySelector('[data-testid="responses-config-v8"]');return panel.scrollWidth<=panel.clientWidth+1;})()`), 'narrow settings have no horizontal overflow');
@@ -168,6 +201,7 @@ async function runResponsesConfigV6UiE2E(win) {
     assert(!JSON.stringify(await config.publicSnapshot()).includes('ui-secret'), 'public snapshot redacts key');
     assert(errors.length === 0, `no renderer errors ${errors.join(';')}`);
     console.log(`responses-config-v8-ui: ok (${result.passed} checks)`);
+    if(process.env.MANA_MODEL_CONFIG_UI_EVIDENCE_DIR)await fs.writeFile(path.join(process.env.MANA_MODEL_CONFIG_UI_EVIDENCE_DIR,'result.json'),JSON.stringify({...result,passedAll:true},null,2));
     return result;
   } finally { service.accountStatus = priorAccountStatus; }
 }

@@ -3,6 +3,8 @@
 const { sha256 } = require('./relay-core.cjs');
 
 const FEISHU_API_HOST = 'https://open.feishu.cn';
+const TOKEN_EXPIRY_SKEW_MS = 60 * 1000;
+const DEVICE_REGISTER_ATTEMPTS = 3;
 
 function normalizeFeishuError(statusCode, data) {
   const code = data?.code ?? -1;
@@ -34,7 +36,7 @@ async function feishuRequest(fetchImpl, path, method, token, body) {
   return { statusCode: response.status, data };
 }
 
-async function tenantAccessToken(env, fetchImpl) {
+async function fetchTenantAccessToken(env, fetchImpl) {
   const { statusCode, data } = await feishuRequest(
     fetchImpl,
     '/open-apis/auth/v3/tenant_access_token/internal',
@@ -43,7 +45,20 @@ async function tenantAccessToken(env, fetchImpl) {
     { app_id: env.FEISHU_APP_ID, app_secret: env.FEISHU_APP_SECRET },
   );
   if (data.code !== 0 || !data.tenant_access_token) throw upstreamError(statusCode, data);
-  return data.tenant_access_token;
+  return { token: data.tenant_access_token, expireSeconds: Number(data.expire) || 7200 };
+}
+
+function createTokenProvider(env, fetchImpl) {
+  const cache = new Map();
+  return async () => {
+    const appId = String(env.FEISHU_APP_ID || '');
+    const nowMs = Date.now();
+    const cached = cache.get(appId);
+    if (cached && cached.expiresAtMs - TOKEN_EXPIRY_SKEW_MS > nowMs) return cached.token;
+    const { token, expireSeconds } = await fetchTenantAccessToken(env, fetchImpl);
+    cache.set(appId, { token, expiresAtMs: nowMs + expireSeconds * 1000 });
+    return token;
+  };
 }
 
 async function uploadAttachment(env, fetchImpl, file, token) {
@@ -62,6 +77,21 @@ async function uploadAttachment(env, fetchImpl, file, token) {
   const data = await response.json().catch(() => ({}));
   if (data.code !== 0 || !data.data?.file_token) throw upstreamError(response.status, data);
   return data.data.file_token;
+}
+
+async function deleteAttachment(fetchImpl, fileToken, token) {
+  for (const type of ['bitable_image', 'bitable_file']) {
+    try {
+      const response = await fetchImpl(
+        `${FEISHU_API_HOST}/open-apis/drive/v1/files/${encodeURIComponent(fileToken)}?type=${type}`,
+        { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } },
+      );
+      const data = await response.json().catch(() => ({}));
+      if (data.code === 0) return;
+    } catch {
+      // Best-effort cleanup of orphaned uploads; failures are ignored.
+    }
+  }
 }
 
 async function createRecord(env, fetchImpl, token, fields) {
@@ -87,6 +117,35 @@ async function updateRecord(env, fetchImpl, tableId, recordId, token, fields) {
   if (data.code !== 0) throw upstreamError(statusCode, data);
 }
 
+async function getRecord(env, fetchImpl, tableId, recordId, token) {
+  const { statusCode, data } = await feishuRequest(
+    fetchImpl,
+    `/open-apis/bitable/v1/apps/${env.FEISHU_APP_TOKEN}/tables/${tableId}/records/${recordId}`,
+    'GET',
+    token,
+  );
+  if (data.code !== 0 || !data.data?.record) throw upstreamError(statusCode, data);
+  return data.data.record;
+}
+
+async function searchRecords(env, fetchImpl, tableId, token, fieldName, value) {
+  const { statusCode, data } = await feishuRequest(
+    fetchImpl,
+    `/open-apis/bitable/v1/apps/${env.FEISHU_APP_TOKEN}/tables/${tableId}/records/search`,
+    'POST',
+    token,
+    {
+      filter: {
+        conjunction: 'and',
+        conditions: [{ field_name: fieldName, operator: 'is', value: [String(value)] }],
+      },
+      page_size: 20,
+    },
+  );
+  if (data.code !== 0 || !Array.isArray(data.data?.items)) throw upstreamError(statusCode, data);
+  return data.data.items;
+}
+
 async function listRecords(env, fetchImpl, tableId, token) {
   const items = [];
   let pageToken = '';
@@ -107,6 +166,15 @@ async function listRecords(env, fetchImpl, tableId, token) {
   throw Object.assign(new Error('Feishu record pagination exceeded the safety limit'), { code: 'upstream_incomplete' });
 }
 
+// Bitable text fields may be returned as segment arrays; join the segments.
+function textField(value) {
+  if (Array.isArray(value)) {
+    return value.map((segment) => (segment && typeof segment === 'object' ? String(segment.text ?? '') : String(segment ?? ''))).join('');
+  }
+  if (value == null) return '';
+  return String(value);
+}
+
 function parseDevices(value) {
   if (!value) return [];
   if (Array.isArray(value)) return value.map(String).filter(Boolean);
@@ -119,14 +187,43 @@ function parseDevices(value) {
   return String(value).split('\n').map((item) => item.trim()).filter(Boolean);
 }
 
-async function exchangeLicense(input, env, fetchImpl) {
+function jitter() {
+  return new Promise((resolve) => setTimeout(resolve, 50 + Math.floor(Math.random() * 100)));
+}
+
+// Read-merge-write with bounded retries. Bitable has no transactions, so each
+// attempt re-reads the record and re-checks the device cap before writing.
+async function registerDevice(env, fetchImpl, token, recordId, installationIdHash, maxDevices) {
+  for (let attempt = 0; attempt < DEVICE_REGISTER_ATTEMPTS; attempt += 1) {
+    const fresh = await getRecord(env, fetchImpl, env.FEISHU_AUTH_TABLE_ID, recordId, token);
+    const devices = parseDevices(fresh.fields?.['设备标识符']);
+    if (devices.includes(installationIdHash)) return devices;
+    if (devices.length >= maxDevices) {
+      throw Object.assign(new Error('device limit reached'), {
+        code: 'device_limit_reached', deviceCount: devices.length, maxDevices,
+      });
+    }
+    try {
+      await updateRecord(env, fetchImpl, env.FEISHU_AUTH_TABLE_ID, recordId, token, {
+        '设备标识符': JSON.stringify([...devices, installationIdHash]),
+      });
+      return [...devices, installationIdHash];
+    } catch (error) {
+      if (attempt === DEVICE_REGISTER_ATTEMPTS - 1) throw error;
+      await jitter();
+    }
+  }
+  throw new Error('unreachable');
+}
+
+async function exchangeLicense(input, env, fetchImpl, getToken) {
   if (!env.FEISHU_AUTH_TABLE_ID) return { valid: false, reason: 'license_unavailable' };
-  const token = await tenantAccessToken(env, fetchImpl);
+  const token = await getToken();
   const records = await listRecords(env, fetchImpl, env.FEISHU_AUTH_TABLE_ID, token);
-  const record = records.find((item) => String(item.fields?.['授权码'] || '') === input.authCode);
+  const record = records.find((item) => textField(item.fields?.['授权码']) === input.authCode);
   if (!record) return { valid: false, reason: 'invalid_code' };
   const fields = record.fields || {};
-  const status = String(fields['状态'] || '').trim().toLowerCase();
+  const status = textField(fields['状态']).trim().toLowerCase();
   if (fields['已吊销'] === true || ['revoked', 'disabled', '已吊销', '禁用'].includes(status)) {
     return { valid: false, reason: 'license_revoked' };
   }
@@ -140,19 +237,21 @@ async function exchangeLicense(input, env, fetchImpl) {
   }
   const devices = parseDevices(fields['设备标识符']);
   const maxDevices = Math.max(1, Math.min(100, Number(fields['最大设备数']) || 5));
-  if (!devices.includes(input.installationIdHash) && devices.length >= maxDevices) {
-    return { valid: false, reason: 'device_limit_reached', deviceCount: devices.length, maxDevices };
-  }
   if (!devices.includes(input.installationIdHash)) {
-    devices.push(input.installationIdHash);
-    await updateRecord(env, fetchImpl, env.FEISHU_AUTH_TABLE_ID, record.record_id, token, {
-      '设备标识符': JSON.stringify(devices),
-    });
+    try {
+      const merged = await registerDevice(env, fetchImpl, token, record.record_id, input.installationIdHash, maxDevices);
+      return { valid: true, deviceCount: merged.length, maxDevices, expiresAt };
+    } catch (error) {
+      if (error?.code === 'device_limit_reached') {
+        return { valid: false, reason: 'device_limit_reached', deviceCount: error.deviceCount, maxDevices };
+      }
+      throw error;
+    }
   }
   return { valid: true, deviceCount: devices.length, maxDevices, expiresAt };
 }
 
-async function uploadFeedback(input, env, fetchImpl) {
+async function uploadFeedback(input, env, fetchImpl, getToken) {
   let formData;
   try {
     formData = await new Response(input.request.body, {
@@ -165,37 +264,44 @@ async function uploadFeedback(input, env, fetchImpl) {
   if (!file || typeof file === 'string') throw Object.assign(new Error('attachment file is missing'), { code: 'invalid_request' });
   const actualHash = await sha256(new Uint8Array(await file.arrayBuffer()));
   if (actualHash !== input.attachmentHash) throw Object.assign(new Error('attachment hash does not match'), { code: 'invalid_request' });
-  const token = await tenantAccessToken(env, fetchImpl);
+  const token = await getToken();
   const fileToken = await uploadAttachment(env, fetchImpl, file, token);
   return { fileToken, fileName: file.name };
 }
 
-async function submitFeedback(input, env, fetchImpl) {
+async function submitFeedback(input, env, fetchImpl, getToken) {
   const { feedbackId, fields, fileTokens, remoteRecordId } = input.data || {};
   const bitableFields = { ...fields };
   const tokens = Array.isArray(fileTokens) ? fileTokens : [];
   if (tokens.length) bitableFields.screenshot = tokens.map((fileToken) => ({ file_token: fileToken }));
-  const token = await tenantAccessToken(env, fetchImpl);
+  bitableFields.feedbackId = String(feedbackId);
+  const token = await getToken();
   let targetRecordId = remoteRecordId;
   if (!targetRecordId) {
-    const records = await listRecords(env, fetchImpl, env.FEISHU_TABLE_ID, token);
-    targetRecordId = records.find((item) => String(item.fields?.feedbackId || '') === String(feedbackId || ''))?.record_id || '';
+    const matches = await searchRecords(env, fetchImpl, env.FEISHU_TABLE_ID, token, 'feedbackId', feedbackId);
+    targetRecordId = matches.find((item) => textField(item.fields?.feedbackId) === String(feedbackId || ''))?.record_id || '';
   }
-  if (targetRecordId) {
-    await updateRecord(env, fetchImpl, env.FEISHU_TABLE_ID, targetRecordId, token, bitableFields);
-    return { recordId: targetRecordId, status: remoteRecordId ? 'updated' : 'deduplicated' };
+  try {
+    if (targetRecordId) {
+      await updateRecord(env, fetchImpl, env.FEISHU_TABLE_ID, targetRecordId, token, bitableFields);
+      return { recordId: targetRecordId, status: remoteRecordId ? 'updated' : 'deduplicated' };
+    }
+    const result = await createRecord(env, fetchImpl, token, bitableFields);
+    return { recordId: result.recordId, status: 'created' };
+  } catch (error) {
+    await Promise.all(tokens.map((fileToken) => deleteAttachment(fetchImpl, String(fileToken), token).catch(() => {})));
+    throw error;
   }
-  const result = await createRecord(env, fetchImpl, token, bitableFields);
-  return { recordId: result.recordId, status: 'created' };
 }
 
 function createFeishuRelayHandlers(env, options = {}) {
   const fetchImpl = options.fetchImpl || globalThis.fetch;
   if (typeof fetchImpl !== 'function') throw new Error('Relay upstream fetch is unavailable');
+  const getToken = createTokenProvider(env, fetchImpl);
   return {
-    exchangeLicense: (input) => exchangeLicense(input, env, fetchImpl),
-    uploadFeedback: (input) => uploadFeedback(input, env, fetchImpl),
-    submitFeedback: (input) => submitFeedback(input, env, fetchImpl),
+    exchangeLicense: (input) => exchangeLicense(input, env, fetchImpl, getToken),
+    uploadFeedback: (input) => uploadFeedback(input, env, fetchImpl, getToken),
+    submitFeedback: (input) => submitFeedback(input, env, fetchImpl, getToken),
   };
 }
 
@@ -203,4 +309,5 @@ module.exports = {
   createFeishuRelayHandlers,
   normalizeFeishuError,
   parseDevices,
+  textField,
 };

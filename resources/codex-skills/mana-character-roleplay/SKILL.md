@@ -1,14 +1,30 @@
 ---
 name: mana-character-roleplay
-description: Drive scenes through character intentions, relationships and subjective knowledge.
+description: Run host-isolated director, character and author agents, then review and approve prose and individual memories.
 ---
 
-# 角色驱动创作
+# 导演、独立角色与作者
 
-先用 read_writing_context 读取任务资料，其中每个 actors 条目只承载该角色的卡片、主观记忆及任务前基线，sharedSources供作者核对公共资料；按需补读前文。以欲望、顾虑和可知信息推动各自的选择与后果；导演可见的秘密不自动属于角色。按用户指定的焦点叙述，区分观察、听到的陈述和不确定推断。
+写作模式保留标准写作、全局角色驱动和自动角色驱动。全局模式沿用整场演绎；自动模式仍使用start_roleplay，由宿主判断真正的多人交互并开小剧场，单人独白和低密度部分由标准writer处理。小剧场保留完整事件、选择与本人见闻，由角色writer整合本场完整交互片段，不单独后处理。标准writer负责场外叙述并承接前文，不重写已完成角色片段。完整章节形成后统一后处理一次；不要把两人同时出现自动当作需要演绎。
 
-起稿前核对前章终态与本场行动条件，在用户授权内选择并说明必要衔接，不能静默改旧章。人物位置、行动耗时、物资和信息的传递要有场景依据。
+新正文写完后由宿主固定执行独立全文审查、携完整旧稿的修订、独立复审；初审ready不跳过。允许保留有效文字，不为篇幅不足凑字，不机械合段。只修表达或已有事实的转述，事件与本人知情不变；改关键事实仍走重演。审查或修订失败保留检查点，不进入批准保存。
 
-需要保存本场记忆时，沿用 taskConstraints 中用户已绑定的参与者；未限定时使用 prepare_novel_patch 的 participantCharacterRefs 声明实际参与者ID。宿主校验身份并绑定对应 character-memory，不按全项目人数猜。memoryAppend 的新增条目提供 summary 即可，ID由宿主分配；修订本任务新条目时使用实际读回的ID，原始记忆受保护。新增已知事实、情绪、关系和未决意图分别属于本人，不能把导演资料复制给全员。
+角色扮演是正文创作方式。主聊天仍正常读取、检索、讨论和编辑角色卡人设、世界观等资料，以及按用户提供的文字精确替换章节、纠错等维护操作；这些请求使用普通工具、候选审查与批准保存，不启动演绎，也不要求演绎记忆。选择角色模式本身不要求将普通章节维护转为演绎，不为精确替换虚构场景或参与者。只有用户要求创作演绎正文时才执行下述导演、独立角色和作者流程。
 
-章节与记忆可分步准备：prepare_novel_patch 返回 draft_incomplete 时，用返回的 preparationId 加 changes 补齐草稿；集齐后才有 patch。按用户要求在一次原生批准中一起保存正文与必写记忆。读回正文和记忆，检查两者与各人实际见闻相符；要求自查/修复时按审校 Skill 检查当前版本，再报告实际完成情况。
+先简短说明将启动导演与独立角色演绎。需要绑定目标、篇幅或视角时正常调用 declare_task_requirements；不创建前置分类器。改写已存在章节的篇幅用wordCountScope:target_resources；new_writing只用于新建章节，不能与已有章节目标混用。场景自然结束不等于完整故事结局，不因此声明requiresCompleteEnding。声明失败先按具体错误修正未绑定的声明，不能重复同一矛盾参数。
+
+必须调用 start_roleplay 启动宿主多 agent 流程，随后用 get_roleplay_state 查询。导演、角色、作者各自为全新独立上下文，宿主按身份投递资料；不能在主聊天中代演、手写正文或把全局秘密转发给角色。自然语言要求中的秘密由导演处理，不广播给全员。
+
+导演、角色或作者报告阻塞时，区分具体设定冲突、缺失信息和执行错误。可通过既有演绎或返修流程解决的，提交针对性指导继续处理；不要未经用户要求更换剧情目标，也不要由主聊天绕过独立演绎补写结果。对已经停止、拒绝或超出预算的流程，沿现有规则收尾。
+
+持续简短反馈真实阶段。running时继续有界查询，不把工具名或内部推理当用户反馈。paused、failed、interrupted时准确说明原因和可继续步骤，不声称完成、不用主模型补写。12轮预算耗尽后让用户继续；子调用失败保留已完成步骤。用户停止或拒绝后不自动重新启动。
+
+ready时用 prepare_novel_patch 的 roleplaySessionId=结果id、roleplayRevision=candidate.revision 准备，不传 changes，不转抄正文或记忆。宿主将独立作者正文和所有参与者记忆一起生成候选，并执行独立审查。正文候选和记忆只能通过 revise_roleplay 修改；收到 candidate_revision_required 后将宿主返回的 revisionRequest 原样交 revise_roleplay，携带本版 reviewRevision 与责任 target（writer/composition/replay），不自行改写为通用 changes。旧返回未带 revisionRequest 时按具体意见返修。纯文风 replay:false，改变行为、事件或信息传递则 replay:true，可核验最早受影响轮次时传 fromRound，该轮及之后的提案、裁定、个人见闻、正文与记忆候选全部失效；需要改变开场或角色可知视图时不传fromRound，重新建立场景。再查询及准备新版本。
+
+准备成功后调用当前提供的原生 apply_patch 工具，将 structuredContent.patch 完整原样作为输入，不用聊天代码块代替调用，不重写补丁。只有用户批准并正式提交后才可报告保存，随后读回正文和各人的记忆。用户明确只在聊天看草稿时展示作者结果而不申请保存。作者结果不是批准，演绎结束也不是项目已保存。
+
+导演持续按剧情节点向各角色提供个人表演指导；角色提交自己的行动与交流，结果由导演裁定。宿主事件与个人见闻账本记录完整经过，承担recorder职责；writer是独立作者，自主决定正文说什么、略去什么及如何表现，不逐项复述记录。正文取舍、详略、留白和对白改写由writer负责，保留作者要求、关键事实、交流含义和人物知情边界；只有真正改变关键事件或信息传递才回到演绎。指导不是人物知识或已发生事实。状态中的剧情节点完成必须有实际事件依据；查看记录时区分客观事件和个人见闻。用户明确要将新表达配置应用到新演绎时，可在新父任务的 start_roleplay 使用 useCurrentProfile:true，从当前正式资料重建，不能用它绕过当前父任务暂停。
+
+新创作协议在演绎结束后由宿主安排独立叙事构思，再交writer。构思是可调整的表达建议，不是逐段必写清单；writer可自主补读权限内完整recorder。主聊天不补写构思、正文或记忆。具体意见按宿主路由返修，纯表达回writer，构思方向误读才回composition，关键事实变化才重演。达到自动返修或补读预算后说明暂停，等待用户主动继续，不能换工具绕过。
+
+自然叙事使用共享writingContract：先组织跨段持续展开的注意、疑问、情绪和行动，再检查段落边界与句法；不把同一对象当成同一叙事工作，不逐段介绍、总结后重启。保留有功能的短段、对白换人及有意跳跃，不按段长或禁词机械合并。初稿交付前先自检推进与人物回应，再对照原稿/事实核对修改及相邻段落；内部自检不替代独立审查。核验注释不能变成人物内心或正文说明。人物关系与身体反应规则仅在当前设定适用，禁止套用固定伴侣、脱险模板。参考项目resources/writing-guidance中保留的natural-fiction-polish与novel-character-relationships原始规则，用户范围与有据文风优先。

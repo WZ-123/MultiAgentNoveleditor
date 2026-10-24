@@ -65,6 +65,12 @@ async function main() {
     assert.ok(!saved.credentials.some(item => ['setup-key-desktop', 'setup-key-lan'].includes(item.id)));
     assert.ok((await config.credentialSecret('shared')).value);
     for (const id of ['desktop', 'lan']) await assert.rejects(config.credentialSecret(`setup-key-${id}`));
+    const profileSave = await handlers.get('mana:modelConfig:saveRoleplaySettings')({}, {connectionId:'saved',modelId:'saved-model',settings:{profileId:'qwen',overrides:{style:'桌面覆盖'}},expectedRevision:saved.revision});
+    assert.equal(profileSave.ok,true);assert.equal(profileSave.value.connections.find(c=>c.id==='saved').models[0].roleplay.profileId,'qwen');
+    const profilePayload={channel:'mana:modelConfig:saveRoleplaySettings',payload:{connectionId:'saved',settings:{profileId:'kimi',overrides:{direction:'LAN指导呈现'}},provider:'kimi',expectedRevision:profileSave.value.revision}};
+    const deniedProfile=await fetch(origin+'/api/rpc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(profilePayload)});assert.equal(deniedProfile.status,401);
+    const profileResponse=await fetch(origin+'/api/rpc',{method:'POST',headers:{Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify(profilePayload)});const profileResult=await profileResponse.json();assert.equal(profileResult.ok,true);assert.equal(profileResult.value.connections.find(c=>c.id==='saved').roleplay.profileId,'kimi');assert.deepEqual(profileResult.value.activeSelection,original.activeSelection);assert.ok(script.includes('saveRoleplaySettings'));
+    assert.ok(events.some(e=>e.name==='mana:modelConfig:changed'&&e.payload.action==='roleplay_settings_saved'));
     console.log('model-config-discard-ipc: ok (desktop notifications, authorized LAN, key cleanup and active selection)');
   } finally { Module._load = originalLoad; await remote.stop(); await fs.rm(root, { recursive: true, force: true }); }
 }

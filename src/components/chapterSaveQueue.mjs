@@ -2,7 +2,7 @@
 // uses the last successful write as its base, not its debounce-time snapshot.
 export function createChapterSaveQueue() {
   const queues = new Map();
-  return function enqueue(key, operation) {
+  function enqueue(key, operation) {
     let queue = queues.get(key);
     if (!queue) {
       queue = { tail: Promise.resolve(), hasSaved: false, content: undefined };
@@ -21,5 +21,9 @@ export function createChapterSaveQueue() {
       if (queue.tail === tail) queues.delete(key);
     });
     return task;
+  }
+  enqueue.drain = async (novelId) => {
+    await Promise.all([...queues].filter(([key]) => JSON.parse(key)[0] === novelId).map(([, queue]) => queue.tail));
   };
+  return enqueue;
 }

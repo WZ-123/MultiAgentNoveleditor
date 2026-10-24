@@ -1,3 +1,4 @@
+import { styleEdit } from '../domain/styleEnvelope.mjs';
 function normalizeText(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
@@ -16,14 +17,14 @@ function ensureArray(value, label) {
   return value;
 }
 
-function buildCharacterDrafts(parsed, generateCharacterId) {
+function buildCharacterDrafts(parsed) {
   const items = ensureArray(parsed, '角色数据');
   const seen = new Set();
   return items.map((item, index) => {
     ensurePlainObject(item, `第 ${index + 1} 个角色`);
     const next = { ...item };
-    const id = normalizeText(next.id) || normalizeText(next.name) || generateCharacterId(index);
-    if (!id) throw new Error(`第 ${index + 1} 个角色缺少 id 和 name，无法保存`);
+    const id = normalizeText(next.id);
+    if (!id) throw new Error(`第 ${index + 1} 个角色缺少固定 id；请为新增角色填写唯一 id`);
     if (seen.has(id)) throw new Error(`角色 ID 重复: ${id}`);
     seen.add(id);
     next.id = id;
@@ -37,81 +38,41 @@ export async function saveDataTabEdit({
   dataType,
   editText,
   outlineCurrentFile,
-  generateCharacterId = (index) => `char-manual-${Date.now().toString(36)}-${index + 1}`,
+  draft,
 }) {
   if (!mana?.novel || !novelId) throw new Error('未打开小说项目，无法保存');
 
-  if (dataType === 'characters') {
-    const parsed = JSON.parse(editText);
-    const drafts = buildCharacterDrafts(parsed, generateCharacterId);
-    const existing = await mana.novel.listCharacters(novelId);
-    const nextIds = new Set(drafts.map((item) => item.id));
+  if (!mana.novel.commitManualDraft || !draft) throw new Error('缺少原始草稿版本，不能覆盖保存');
+  if (draft.novelId !== novelId || draft.dataType !== dataType) throw new Error('草稿身份不匹配');
+  let value = ['style', 'outline'].includes(dataType) ? editText : JSON.parse(editText);
+  if(dataType==='style')value=styleEdit(value,typeof draft.baseline==='string'?draft.baseline:'');
+  if (dataType === 'characters') value = buildCharacterDrafts(value);
+  if (['assets', 'timeline'].includes(dataType)) ensureArray(value, '资料');
+  if (dataType === 'world') ensurePlainObject(value, '世界观');
+  const receipt = await mana.novel.commitManualDraft(novelId, {
+    novelId, dataType, baseline: draft.baseline, value, draftId: draft.id,
+    revision: draft.revision, resourcePath: draft.resourcePath,
+  });
+  if (!receipt?.committed || receipt.draftId !== draft.id || receipt.revision !== draft.revision) throw new Error('保存回执与草稿版本不匹配');
+  return { message: '已保存', refresh: true, receipt };
+}
 
-    for (const draft of drafts) {
-      await mana.novel.writeCharacter(novelId, draft);
-    }
-
-    for (const character of existing || []) {
-      const currentId = normalizeText(character?.id);
-      if (currentId && !nextIds.has(currentId)) {
-        await mana.novel.deleteCharacter(novelId, currentId);
-      }
-    }
-
-    return { message: `已保存 ${drafts.length} 个角色`, refresh: true };
+function stable(value) {
+  if (Array.isArray(value)) return '[' + value.map(stable).join(',') + ']';
+  if (value && typeof value === 'object') return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + stable(value[key])).join(',') + '}';
+  return JSON.stringify(value);
+}
+// Advance only submitted changes. Concurrent neighbors in the receipt were not
+// displayed edits and must not become deletion or replacement permissions.
+export function advanceDraftBaseline(submitted, snapshot) {
+  if (!['characters', 'assets', 'timeline'].includes(submitted.dataType)) return snapshot;
+  const value = JSON.parse(submitted.text);
+  const before = new Map(submitted.baseline.map(item => [item.id, item]));
+  const after = new Map(value.map(item => [item.id, item]));
+  const committed = new Map(snapshot.map(item => [item.id, item]));
+  for (const id of new Set([...before.keys(), ...after.keys()])) {
+    if (stable(before.get(id)) === stable(after.get(id))) continue;
+    if (after.has(id)) before.set(id, committed.get(id)); else before.delete(id);
   }
-
-  if (dataType === 'assets') {
-    const parsed = ensureArray(JSON.parse(editText), '资产数据');
-    const drafts = parsed.map((item, index) => {
-      ensurePlainObject(item, `第 ${index + 1} 个资产`);
-      const id = normalizeText(item.id) || normalizeText(item.name) || `asset-manual-${Date.now().toString(36)}-${index + 1}`;
-      return { ...item, id };
-    });
-    const existing = await mana.novel.listAssets(novelId);
-    const nextIds = new Set(drafts.map((item) => item.id));
-
-    for (const draft of drafts) {
-      await mana.novel.upsertAsset(novelId, draft);
-    }
-
-    for (const asset of existing || []) {
-      const currentId = normalizeText(asset?.id);
-      if (currentId && !nextIds.has(currentId) && mana.novel.deleteAsset) {
-        await mana.novel.deleteAsset(novelId, currentId);
-      }
-    }
-
-    return { message: `已保存 ${drafts.length} 个资产`, refresh: true };
-  }
-
-  if (dataType === 'world') {
-    const parsed = ensurePlainObject(JSON.parse(editText), '世界观数据');
-    await mana.novel.writeWorld(novelId, parsed);
-    return { message: '世界观已保存', refresh: true };
-  }
-
-  if (dataType === 'timeline') {
-    const parsed = ensureArray(JSON.parse(editText), '时间线数据');
-    await mana.novel.replaceTimeline(novelId, parsed);
-    return { message: `已保存 ${parsed.length} 条时间线事件`, refresh: true };
-  }
-
-  if (dataType === 'style') {
-    await mana.novel.writeStyleMemory(novelId, editText);
-    return { message: '文风记录已保存', refresh: true };
-  }
-
-  if (dataType === 'outline') {
-    let targetPath = outlineCurrentFile?.path || '';
-    if (!targetPath) {
-      const active = await mana.novel.active();
-      if (!active?.dir) throw new Error('未找到大纲文件路径');
-      targetPath = `${active.dir}/outlines/outline.md`;
-    }
-    await mana.fs.writeFile(targetPath, editText);
-    return { message: '大纲已保存', refresh: true };
-  }
-
-  throw new Error(`不支持保存的数据类型: ${dataType}`);
+  return value.map(item => before.get(item.id));
 }

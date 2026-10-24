@@ -136,50 +136,21 @@ const SPHERE_INFO = {
 function lookupKnown(fanworkName) {
   if (!fanworkName) return null;
   const lower = fanworkName.toLowerCase().trim();
-  for (const [key, sphere] of KNOWN_IPS) {
-    if (lower.includes(key) || key.includes(lower)) return sphere;
-  }
-  return null;
+  return KNOWN_IPS.get(lower) || null;
 }
 
-/**
- * Search the web to determine which cultural sphere a work belongs to.
- * Uses Wikipedia and DuckDuckGo to find popularity signals.
- * @returns {string} sphere id
- */
-async function detectFromWeb(fanworkName) {
-  // Try Wikipedia first for language coverage
+async function detectFromWeb(fanworkName, options = {}) {
+  const evidence = [];
   try {
-    const wp = SOURCES.wikipedia;
-    const results = await wp.search(fanworkName, 'en');
-    if (results.length > 0) {
-      const extract = await wp.fetchPage(results[0].title, 'en');
-      // Check for language-specific signals in the extract
-      const lowercase = extract.toLowerCase();
-      if (lowercase.includes('japanese') || lowercase.includes('manga') || lowercase.includes('anime')) {
-        return 'east-asian-jp';
-      }
-      if (lowercase.includes('chinese') || lowercase.includes('manhua') || lowercase.includes('donghua')) {
-        return 'east-asian-cn';
-      }
-      if (lowercase.includes('korean') || lowercase.includes('manhwa') || lowercase.includes('webtoon')) {
-        return 'east-asian-kr';
-      }
+    const results = await SOURCES.wikipedia.search(fanworkName, 'en');
+    for (const result of results.slice(0, 3)) {
+      const text = await SOURCES.wikipedia.fetchPage(result.title, 'en');
+      const assessment = await require('./semanticEvidence').assess('识别目标作品的创作来源文化圈，不以改编地/流行地区替代。value限east-asian-cn/east-asian-jp/east-asian-kr/western-en/global', { work: fanworkName }, text, options);
+      evidence.push({ title: result.title, url: result.url, assessment });
+      if (assessment.status === 'supported' && SPHERE_INFO[assessment.value]) return { sphere: assessment.value, source: 'model-opinion', evidence };
     }
-  } catch { /* fallback */ }
-
-  // Try DuckDuckGo as fallback
-  try {
-    const ddg = SOURCES.duckduckgo;
-    const results = await ddg.search(`${fanworkName} origin country wiki`);
-    const text = results.map((r) => r.snippet).join(' ').toLowerCase();
-    if (text.includes('japan') || text.includes('japanese')) return 'east-asian-jp';
-    if (text.includes('china') || text.includes('chinese')) return 'east-asian-cn';
-    if (text.includes('korea') || text.includes('korean')) return 'east-asian-kr';
-    if (text.includes('american') || text.includes('europe')) return 'western-en';
-  } catch { /* fallback */ }
-
-  return 'global';
+  } catch (error) { evidence.push({ error: error.message }); }
+  return { sphere: 'unknown', source: 'unknown', routingPreference: 'global', evidence };
 }
 
 /**
@@ -189,16 +160,16 @@ async function detectFromWeb(fanworkName) {
  * @param {string} fanworkName - the identified original work name
  * @returns {{ sphere: string, source: 'known'|'detected', label: string }}
  */
-async function detectSphere(fanworkName) {
+async function detectSphere(fanworkName, options = {}) {
   // 1. Check known database
   const known = lookupKnown(fanworkName);
   if (known) {
-    return { sphere: known, source: 'known', label: SPHERE_INFO[known]?.label || known };
+    return { sphere: known, source: 'registry', originStatus: 'unverified', routingPreference: known, label: SPHERE_INFO[known]?.label || known };
   }
 
   // 2. Try web detection
-  const detected = await detectFromWeb(fanworkName);
-  return { sphere: detected, source: 'detected', label: SPHERE_INFO[detected]?.label || detected };
+  const detected = await detectFromWeb(fanworkName, options);
+  return { ...detected, label: SPHERE_INFO[detected.sphere]?.label || '未知' };
 }
 
 /**

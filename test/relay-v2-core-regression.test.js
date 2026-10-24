@@ -86,13 +86,23 @@ async function run() {
   assert.equal(json(submit).recordId, 'record-fb-1');
   assert.equal(calls.submit, 1);
 
-  const repeatedSubmit = await route(req('/api/v2/feedback/submit', {
-    body: { feedbackId: 'fb-1', fields: { title: 'changed-but-same-command' } },
+  // Same key + identical body replays the cached result.
+  const replayedSubmit = await route(req('/api/v2/feedback/submit', {
+    body: { feedbackId: 'fb-1', fields: { title: 'ok' } },
     headers: { authorization: `Bearer ${session.accessToken}`, 'idempotency-key': 'fb-1' },
   }));
-  assert.equal(repeatedSubmit.status, 200);
-  assert.equal(json(repeatedSubmit).recordId, 'record-fb-1');
+  assert.equal(replayedSubmit.status, 200);
+  assert.equal(json(replayedSubmit).recordId, 'record-fb-1');
   assert.equal(calls.submit, 1, 'a completed idempotency key must not execute twice');
+
+  // Same key + different body is a contract violation, not a silent replay.
+  const reusedKey = await route(req('/api/v2/feedback/submit', {
+    body: { feedbackId: 'fb-1', fields: { title: 'changed-body' } },
+    headers: { authorization: `Bearer ${session.accessToken}`, 'idempotency-key': 'fb-1' },
+  }));
+  assert.equal(reusedKey.status, 409);
+  assert.equal(json(reusedKey).code, 'idempotency_key_reused');
+  assert.equal(calls.submit, 1);
 
   const badIdempotency = await route(req('/api/v2/feedback/submit', {
     body: { feedbackId: 'fb-2', fields: {} },
@@ -105,6 +115,35 @@ async function run() {
     method: 'POST', path: '/api/v2/session/exchange', headers: { 'content-length': String(17 * 1024) }, body: '', remoteAddress: '127.0.0.2',
   });
   assert.equal(oversized.status, 413);
+
+  const noLengthLargeBody = await route({
+    method: 'POST', path: '/api/v2/session/exchange', headers: {}, body: 'x'.repeat(17 * 1024), remoteAddress: '127.0.0.3',
+  });
+  assert.equal(noLengthLargeBody.status, 413, 'missing content-length must fall back to the actual body size');
+
+  const underDeclared = await route({
+    method: 'POST', path: '/api/v2/session/exchange', headers: { 'content-length': '10' }, body: 'x'.repeat(17 * 1024), remoteAddress: '127.0.0.4',
+  });
+  assert.equal(underDeclared.status, 413, 'declared length smaller than the actual body must still be rejected');
+
+  const terminalRoute = createRelayCore({
+    env,
+    now: () => Date.parse('2026-08-23T00:00:00.000Z'),
+    handlers: {
+      exchangeLicense: async () => ({ valid: false, reason: 'invalid_code' }),
+      uploadFeedback: async () => ({}),
+      submitFeedback: async () => {
+        throw Object.assign(new Error('table missing'), { feishuError: { type: 'terminal', code: 'table_not_found' } });
+      },
+    },
+  });
+  const terminal = await terminalRoute(req('/api/v2/feedback/submit', {
+    body: { feedbackId: 'fb-terminal', fields: { title: 'x' } },
+    headers: { authorization: `Bearer ${session.accessToken}`, 'idempotency-key': 'fb-terminal' },
+  }));
+  assert.equal(terminal.status, 400);
+  assert.equal(json(terminal).code, 'upstream_terminal');
+  assert.equal(json(terminal).details.reason, 'table_not_found');
 
   for (let i = 0; i < 5; i += 1) {
     const limited = await route(req('/api/v2/session/exchange', {

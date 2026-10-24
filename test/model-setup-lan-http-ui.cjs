@@ -21,7 +21,7 @@ app.whenReady().then(async () => {
     const status = await remote.start({ host: '127.0.0.1', port: 0 });
     const origin = `http://mana-lan-test.invalid:${status.port}`;
     assert.equal((await fetch(`http://127.0.0.1:${status.port}/api/lan/status`)).status, 401);
-    win = new BrowserWindow({ width: 1200, height: 850, webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false } });
+    win = new BrowserWindow({ show: false, width: 1200, height: 850, webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false } });
     win.webContents.setAudioMuted(true);
     const evaluate = source => win.webContents.executeJavaScript(source, true);
     const wait = async source => {
@@ -36,6 +36,12 @@ app.whenReady().then(async () => {
     await evaluate(`document.querySelector('[title="模型配置"]').click()`);
     await wait(`!!document.querySelector('[data-testid="responses-config-v8"]')`);
     await evaluate(`window.qa={click(text){const button=[...document.querySelectorAll('button')].find(b=>b.offsetParent!==null&&b.textContent.trim()===text);if(!button||button.disabled)throw new Error('Unavailable '+text);button.click()},set(label,value){const el=document.querySelector('[aria-label="'+label+'"]');Object.getOwnPropertyDescriptor(el.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype,'value').set.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))}};qa.click('添加模型服务')`);
+    await evaluate(`qa.set('模型服务','glm-coding')`);
+    await wait(`document.querySelector('[data-testid="discovery-preview"]')?.innerText.includes('https://open.bigmodel.cn/api/v1/responses')`);
+    assert.equal(await evaluate(`document.querySelector('[aria-label="供应商 URL"]').value`), 'https://open.bigmodel.cn/api/v1');
+    await evaluate(`qa.set('模型服务','qwen-coding')`);
+    await wait(`document.querySelector('[data-testid="provider-protocol-warning"]')?.innerText.includes('Chat Completions')`);
+    assert.equal(await evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='检测模型').disabled`), true);
     await evaluate(`qa.set('模型服务','auto')`);
     await evaluate(`qa.set('供应商 URL',${JSON.stringify(fake.origin)});qa.set('API Key','lan-fixture-key')`);
     await wait(`!!document.querySelector('[data-testid="discovery-preview"]')`);
@@ -63,9 +69,9 @@ app.whenReady().then(async () => {
     assert.equal((await config.load()).credentials.length, 1);
     assert.equal((await config.load()).activeSelection, null);
     await wait(`!!document.querySelector('[data-testid="setup-editor"] [data-testid="model-list"]')`);
-    const shot = path.join(root, 'qa-screenshots/model-setup-lan-http.png');
+    const shot = path.join(process.env.MANA_MODEL_CONFIG_UI_EVIDENCE_DIR || path.join(root, 'qa-screenshots'), 'model-setup-lan-http.png');
     await fs.mkdir(path.dirname(shot), { recursive: true });
-    await fs.writeFile(shot, (await win.webContents.capturePage()).toPNG());
+    await fs.writeFile(shot, (await win.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG());
     console.log('model-setup-lan-http-ui: ok (insecure HTTP; auth 401; add; resume preserves ID; edit renews ID; credential reused; active model unchanged)');
     win.destroy(); await remote.stop(); await fake.close(); app.exit(0);
   } catch(error) {

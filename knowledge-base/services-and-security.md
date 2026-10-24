@@ -24,6 +24,19 @@ Relay 的 Cloudflare / SCF 入口位于 [relay-worker](../relay-worker)，共享
 
 [remoteServer](../src/main/lan/remoteServer.js) 和 [ipcBridge](../src/main/lan/ipcBridge.js) 提供 LAN 访问；bridge 注册了处理器不等于这些处理器可向未认证远端开放。验收需覆盖访问码/会话、允许调用范围、文件访问、事件身份以及桌面和远端同时操作。
 
+2026-10-20 周边安全整改后的当前行为：
+
+- LAN 访问码认证按来源地址计数，连续 5 次失败后指数锁定（1 分钟起、封顶 30 分钟），锁定期间正确访问码同样拒绝；访问码比较使用哈希后的常数时间比较；表单分支请求体上限 64KB。
+- LAN 文件通道在词法前缀检查之外追加符号链接真实路径解析，越出允许根即拒绝；`secrets.json` 与旧 `providers.json` 等凭据文件对 fs IPC 桥（桌面渲染进程与 LAN 一视同仁）整体拒绝读写删，凭据只走专用 secrets/配置通道。
+- 测试逃生门（`MANA_AUTOMATED_TEST`、`--test-*`、`MANA_TEST_RENDERER_ROOT`）仅在未打包运行时生效；打包应用不再因环境变量跳过许可验证或替换渲染目录。
+- `appConfig.save` 的读-改-写经队列串行化，并发保存不再触发 `storage_readback_mismatch` 或丢失补丁。
+- 更新下载校验目标 URL 必须指向 github.com/githubusercontent.com，重定向响应检查状态码并有超时；缓存包仅在大小与发布元数据一致（发布方提供 `<asset>.sha256` 时再校验哈希）时才跳过重新下载；`shell.openExternal` 只放行 http(s) URL。发布流水线当前不产出校验和文件，哈希校验处于"有则验"状态。
+- 离线许可租约额外校验本机时钟未回拨到最近一次成功验证之前（appConfig `license.lastAuthAt`），回拨后必须重新在线验证。
+- Relay 上游（飞书）终态错误以 `upstream_terminal` 返回客户端并直接落 `failed_terminal`，不再按 500 指数退避重试；409 映射为 `request_in_progress` 可重试；同一幂等键携带不同请求体返回 409 `idempotency_key_reused`，不再静默返回缓存结果。
+- `appConfig` 的 `feishuSync` 只保留 enabled/endpointProfile/relayUrl/relayApiKey；旧直连字段（appId/appSecret/appToken/tableId）在保存与加载时剥离，凭据只存 secrets。
+
+回归入口：`node test/perimeter-security-regression.test.js`（已加入主集合）；LAN 合同见 `test/chat-chain-lan.test.js`，relay 客户端映射见 `test/relay-client.test.js`。
+
 ## 安全要求与操作边界
 
 - 密钥只由宿主 secrets 与服务端环境持有；日志、截图、反馈、安装包和模型上下文必须检查敏感内容。

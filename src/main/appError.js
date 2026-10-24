@@ -31,6 +31,8 @@ const DEFINITIONS = Object.freeze({
   relay_response_invalid: ['relay', true, 'retry', '服务返回了无法识别的响应，请稍后重试。'],
   relay_unavailable: ['relay', true, 'retry', '反馈服务暂时不可用，请稍后重试。'],
   relay_rate_limited: ['relay', true, 'retry', '反馈提交过于频繁，请稍后重试。'],
+  upstream_terminal: ['relay', false, 'report', '反馈服务无法处理该记录（远端数据或配置异常），不会再自动重试。'],
+  request_in_progress: ['relay', true, 'retry', '相同请求正在处理中，请稍后重试。'],
   upgrade_required: ['auth', false, 'report', '当前版本已停止服务，请更新应用。'],
   provider_protocol_mismatch: ['provider', false, 'switch_model', '模型返回了不兼容的工具调用格式。'],
   provider_state_lost: ['provider', true, 'resume', '模型续轮状态已丢失，可从检查点继续。'],

@@ -50,16 +50,20 @@ async function appendJsonl(file, line) {
   return require('./projectTransactions').appendFile(file, JSON.stringify(line) + '\n');
 }
 
-async function readJsonl(file) {
+async function readJsonl(file, { onError, validate } = {}) {
   try {
     const text = await fsp.readFile(file, 'utf8');
-    return text
-      .split('\n')
-      .filter((l) => l.trim())
-      .map((l) => {
-        try { return JSON.parse(l); } catch { return null; }
-      })
-      .filter(Boolean);
+    const values = [];
+    for (const [index, line] of text.split('\n').entries()) {
+      if (!line.trim()) continue;
+      let value;
+      try { value = JSON.parse(line); }
+      catch { onError?.({ line: index + 1, code: 'invalid_jsonl', message: `第 ${index + 1} 行 JSON 无法解析` }); continue; }
+      const error = validate?.(value);
+      if (error) { onError?.({ line: index + 1, code: 'invalid_record', message: `第 ${index + 1} 行：${error}` }); continue; }
+      if (value) values.push(value);
+    }
+    return values;
   } catch (err) {
     if (err.code === 'ENOENT') return [];
     throw err;

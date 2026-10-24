@@ -1,0 +1,92 @@
+'use strict';
+const fs=require('node:fs/promises'),path=require('node:path'),assert=require('node:assert/strict');
+const repo=path.resolve(__dirname,'..');
+const output=process.env.MANA_CLOSURE_ARTIFACT_ROOT || path.join(repo,'artifacts/data-import-safety-audit/structure-search-2026-10-20/closure-fix');
+async function runStructureSearchUi(win){
+ const data=require(path.join(repo,'src/main/store/novelData')),novels=require(path.join(repo,'src/main/store/novels')),bridge=require(path.join(repo,'src/main/lan/ipcBridge'));
+ win.webContents.on('console-message',(_e,level,message)=>{if(level>=2)console.log('RENDERER',message);});
+ const originalRead=data.readChapter; const originalSnapshot=data.readChapterWithMeta; const evidence=[];
+ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+ const js=async(fn,...args)=>{const r=await win.webContents.executeJavaScript(`(async()=>{try{return {value:await (${fn.toString()})(...${JSON.stringify(args)})}}catch(e){return {error:e.stack}}})()`);if(r.error)throw Error(r.error);return r.value;};
+ const wait=async(fn,label)=>{const end=Date.now()+18000;while(Date.now()<end){if(await fn())return;await sleep(60);}throw Error(label);};
+ const click=async s=>{await wait(()=>js(s=>!!document.querySelector(s),s),'missing '+s);await js(s=>document.querySelector(s).click(),s);};
+ const text=()=>js(()=>document.body.innerText);
+ const shot=async name=>{for(let i=0;i<3;i++){try{await sleep(250);await fs.writeFile(path.join(output,name+'.png'),(await win.capturePage()).toPNG());return;}catch(e){if(i===2)throw e;}}};
+ const structure={version:2,volumes:[{id:'v1',name:'删除目标卷',sections:[{id:'s1',name:'删除目标节',chapterFiles:['chapter-001.md']}]},{id:'v2',name:'保留卷',sections:[{id:'s2',name:'保留节',chapterFiles:['chapter-002.md']}]},{id:'empty',name:'空卷',sections:[]}]};
+ const root=process.env.MANA_USER_DATA_ROOT;
+ async function fixture(name,body='原始正文'){const n=await novels.createNovel({title:name,dir:path.join(root,name)});await data.writeChapterWithMeta(n.dir,'chapter-001.md',body,{volume:1,section:1});await data.writeChapterWithMeta(n.dir,'chapter-002.md','保留正文',{volume:2,section:1});await novels.saveNovelMeta(n.id,{structure});return n;}
+ const reload=()=>new Promise(r=>{win.webContents.once('did-finish-load',r);win.webContents.reload();});
+ const setInput=(selector,value)=>js((s,v)=>{const el=document.querySelector(s);Object.getOwnPropertyDescriptor(el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set.call(el,v);el.dispatchEvent(new Event('input',{bubbles:true}));},selector,value);
+ async function switchTo(id){await click('[data-testid="workspace-switcher-trigger"]');await click(`[data-novel-id="${id}"] [data-testid="switch-novel"]`);await wait(async()=>(await require(path.join(repo,'src/main/store/appConfig')).load()).lastNovelId===id,'switch incomplete');await wait(()=>js(()=>!!document.querySelector('[data-volume-id="v1"]')),'tree missing');await sleep(250);}
+ async function remoteDelete(n){const r=await bridge.invoke('mana:novel:deleteStructure',{id:n.id,request:{volumeId:'v1',baseStructure:structure,chapterFiles:['chapter-001.md'],confirmed:true,commandId:crypto.randomUUID()}});assert.equal(r.ok,true,JSON.stringify(r));return r.value;}
+ const record=(id,value)=>{evidence.push({id,...value});console.log('TEST_PASS closure '+id);};
+ try{
+  assert.equal(win.webContents.isAudioMuted(),true);
+  const orphan=await fixture('audit-orphan'),race=await fixture('audit-event-race'),empty=await fixture('audit-empty-remote',''),collision=await fixture('closure-restore-collision',''),crossfile=await fixture('closure-crossfile');
+  await data.writeChapterWithMeta(orphan.dir,'chapter-003.md','外部新增',{volume:1,section:1});for(let i=0;i<29;i++)await data.writeCharacter(orphan.dir,{id:`c${String(i).padStart(2,'0')}`,name:`普通角色${i}`,background:'前排角色资料'.repeat(20)});await data.writeCharacter(orphan.dir,{id:'target',name:'精确角色命中',background:'目标角色正文'});
+  await reload();await wait(()=>js(()=>!!document.querySelector('[data-testid="workspace-switcher-trigger"]')),'workspace missing');await switchTo(orphan.id);
+  await js(()=>{window.confirm=()=>true;});await click('[data-volume-id="empty"] button[title="删除卷"]');await wait(()=>js(()=>!document.querySelector('[data-volume-id="empty"]')),'empty volume still present');
+  assert.equal(JSON.parse(await fs.readFile(path.join(orphan.dir,'novel.json'),'utf8')).structure.volumes.some(v=>v.id==='empty'),false);assert.equal(await originalRead(orphan.dir,'chapter-003.md'),'外部新增');await shot('recovered-baseline-delete');record('RA-01-ui',{outcome:'confirmed unrelated deletion persists with external chapter preserved'});
+  await click('button[title="在编辑器中打开角色卡"]');await click('[data-testid="data-tab-edit"]');await wait(()=>js(()=>!!document.querySelector('[data-testid="data-tab-editor-textarea"]')),'draft missing');const draft=await js(()=>document.querySelector('[data-testid="data-tab-editor-textarea"]').value);await setInput('[data-testid="data-tab-editor-textarea"]',draft.replace('普通角色0','普通角色0草稿修改'));
+  await click('[title="搜索"]');await wait(()=>js(()=>!!document.querySelector('#search-input')),'search missing');await setInput('#search-input','精确角色命中');await wait(()=>js(()=>[...document.querySelectorAll('[data-testid="search-result"]')].some(e=>e.innerText.includes('精确角色命中'))),'correct character result absent');const actualSearch=await js(async id=>window.mana.novel.search(id,'精确角色命中',{categories:['characters']}),orphan.id);await js(()=>[...document.querySelectorAll('[data-testid="search-result"]')].find(e=>e.innerText.includes('精确角色命中')).click());await sleep(350);
+  await wait(()=>js(()=>!!document.querySelector('[data-resource-id="target"]')),'target card absent');
+  assert.equal(await js(()=>!!document.querySelector('[data-testid="data-tab-editor"]')),false);assert.equal(await js(()=>{const r=document.querySelector('[data-testid="resume-data-draft"]').getBoundingClientRect();return r.top>=0&&r.bottom<innerHeight;}),true);await shot('character-hit-with-retained-draft');
+  await click('[data-testid="resume-data-draft"]');await wait(()=>js(()=>!!document.querySelector('[data-testid="data-tab-editor-textarea"]')),'draft did not resume');
+  assert.equal(await js(()=>document.querySelector('[data-testid="data-tab-editor-textarea"]').value),draft.replace('普通角色0','普通角色0草稿修改'));
+  await shot('character-original-draft-resumed');assert.equal((await data.listCharacters(orphan.dir)).some(c=>c.name.includes('草稿修改')),false);record('RA-04-ui',{actualSearch,outcome:'exact card shown and original unsaved draft resumed byte-for-byte; formal card unchanged'});
+  await click('[title="资源管理器"]');await switchTo(race.id);
+  let release,started;const entered=new Promise(r=>{started=r});const gate=new Promise(r=>{release=r});let held=false;
+  data.readChapterWithMeta=async(dir,name)=>{const snapshot=await originalSnapshot(dir,name);if(dir===race.dir&&name==='chapter-001.md'&&!held){held=true;started();await gate;}return snapshot;};
+  win.webContents.send('mana:chapter:changed',{novelId:race.id,name:'chapter-001.md',action:'updated'});await entered;
+  await remoteDelete(race);await wait(()=>js(()=>!document.querySelector('[data-volume-id="v1"]')),'remote delete not reflected');
+  release();await sleep(500);data.readChapterWithMeta=originalSnapshot;
+  assert.equal(await js(()=>!!document.querySelector('[data-chapter-file="chapter-001.md"]')),false);
+  assert.equal((await originalSnapshot(race.dir,'chapter-001.md')).exists,false);await shot('late-snapshot-stays-deleted');record('RA-03-ui',{outcome:'snapshot captured before delete cannot republish after structural refresh'});
+  await switchTo(empty.id);await click('[data-chapter-file="chapter-001.md"]');await wait(()=>js(()=>!!window.__manaChapterEditorView),'editor missing');await js(()=>{const v=window.__manaChapterEditorView;v.dispatch({changes:{from:0,to:v.state.doc.length,insert:'另一客户端尚未保存的新正文'}});});
+  await remoteDelete(empty);
+  await wait(async()=>(await text()).includes('恢复已删除章节'),'deleted draft recovery absent');
+  await sleep(2400);assert.equal((await originalSnapshot(empty.dir,'chapter-001.md')).exists,false);
+  assert.equal(await js(()=>!!document.querySelector('[data-chapter-file="chapter-001.md"]')),false);
+  await shot('deleted-draft-awaiting-decision');
+  await js(()=>[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='恢复已删除章节').click());
+  await wait(async()=>(await originalSnapshot(empty.dir,'chapter-001.md')).exists,'explicit restore absent');
+  await wait(()=>js(()=>!!document.querySelector('[data-chapter-file="chapter-001.md"]')),'restored tree missing');
+  assert.equal(await originalRead(empty.dir,'chapter-001.md'),'另一客户端尚未保存的新正文');
+  assert.notEqual(await js(()=>document.querySelector('[data-chapter-file="chapter-001.md"]').closest('[data-volume-id]').dataset.volumeId),'v1');
+  await click('[data-chapter-file="chapter-001.md"]');await wait(()=>js(()=>window.__manaChapterEditorView?.state.doc.toString()==='另一客户端尚未保存的新正文'),'restored editor not formally read back');
+  await shot('explicit-restoration-formal-readback');record('RA-02-ui',{outcome:'debounce stopped; file stays deleted until explicit restoration; restored disk and editor match'});
+  await click('[title="资源管理器"]');await switchTo(collision.id);await click('[data-chapter-file="chapter-001.md"]');
+  await wait(()=>js(()=>!!window.__manaChapterEditorView),'collision editor');await js(()=>{const v=window.__manaChapterEditorView;v.dispatch({changes:{from:0,to:v.state.doc.length,insert:'待恢复本地草稿'}});});
+  await remoteDelete(collision);await wait(async()=>(await text()).includes('恢复已删除章节'),'collision recovery');
+  await data.writeChapterWithMeta(collision.dir,'chapter-001.md','另一客户端已经重建',{}, {expectedExists:false});
+  await js(()=>[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='恢复已删除章节').click());
+  await wait(async()=>(await text()).includes('冲突处理失败'),'restore collision feedback');
+  assert.equal(await originalRead(collision.dir,'chapter-001.md'),'另一客户端已经重建');
+  assert.equal((await text()).includes('待恢复本地草稿'),true);await shot('restore-collision-preserves-both');
+  await js(()=>[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='放弃本地草稿').click());
+  await sleep(2400);assert.equal(await originalRead(collision.dir,'chapter-001.md'),'另一客户端已经重建');
+  win.webContents.send('mana:chapter:changed',{novelId:collision.id,name:'chapter-001.md',action:'updated'});
+  await wait(()=>js(()=>!!document.querySelector('[data-chapter-file="chapter-001.md"]')),'remote recreation tree');await click('[data-chapter-file="chapter-001.md"]');
+  await wait(()=>js(()=>window.__manaChapterEditorView?.state.doc.toString()==='另一客户端已经重建'),'remote recreation readback');
+  record('restore-collision',{outcome:'explicit restore cannot overwrite a concurrent recreation; discard affects local draft only; remote file read back in editor'});
+  await switchTo(crossfile.id);await click('[data-chapter-file="chapter-002.md"]');await wait(()=>js(()=>window.__manaChapterEditorView?.state.doc.toString()==='保留正文'),'crossfile initial readback');
+  await data.writeChapterWithMeta(crossfile.dir,'chapter-002.md','保留章节并发更新',{});let releaseOther,enterOther;const enteredOther=new Promise(r=>{enterOther=r}),otherGate=new Promise(r=>{releaseOther=r});let heldOther=false;
+  data.readChapterWithMeta=async(dir,name)=>{const snapshot=await originalSnapshot(dir,name);if(dir===crossfile.dir&&name==='chapter-002.md'&&!heldOther){heldOther=true;enterOther();await otherGate;}return snapshot;};
+  win.webContents.send('mana:chapter:changed',{novelId:crossfile.id,name:'chapter-002.md',action:'updated'});await enteredOther;
+  const deleted=await bridge.invoke('mana:novel:deleteChapter',{id:crossfile.id,name:'chapter-001.md',options:{confirmed:true,commandId:crypto.randomUUID()}});assert.equal(deleted.ok,true);await wait(()=>js(()=>!document.querySelector('[data-chapter-file="chapter-001.md"]')),'single delete not reflected');releaseOther();
+  await wait(()=>js(()=>window.__manaChapterEditorView?.state.doc.toString()==='保留章节并发更新'),'unrelated deletion discarded pending update');data.readChapterWithMeta=originalSnapshot;
+  assert.equal(await originalRead(crossfile.dir,'chapter-002.md'),'保留章节并发更新');assert.equal((await text()).includes('保存失败'),false);await shot('unrelated-delete-keeps-pending-update');record('crossfile-concurrency',{outcome:'deleting one file does not cancel another chapter snapshot; disk and editor converge'});
+  const timeline=await fixture('closure-timeline');await fs.writeFile(path.join(timeline.dir,'timeline/events.jsonl'),'{"id":"broken","description":"损坏时间线命中"\n');
+  await reload();await wait(()=>js(()=>!!document.querySelector('[data-testid="workspace-switcher-trigger"]')),'reload');await switchTo(timeline.id);
+  await click('[title="搜索"]');await wait(()=>js(()=>!!document.querySelector('#search-input')),'search input mounting');await setInput('#search-input','时间线命中');await js(()=>[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='时间线').click());
+  await wait(()=>js(()=>!!document.querySelector('[data-testid="search-failures"]')),'failed timeline lacks diagnostics');
+  assert.equal(await js(()=>document.body.innerText.includes('未找到匹配结果')),false);await shot('timeline-failure-visible');
+  await fs.appendFile(path.join(timeline.dir,'timeline/events.jsonl'),JSON.stringify({id:'valid',description:'有效时间线命中'})+'\n');
+  await setInput('#search-input','有效时间线命中');await wait(()=>js(()=>!!document.querySelector('[data-testid="search-result"]')),'partial result missing');
+  assert.equal(await js(()=>!!document.querySelector('[data-testid="search-failures"]')),true);await shot('timeline-partial-visible');
+  record('RA-05-ui',{outcome:'failed and partial searches show diagnostics; partial valid hit remains available',response:await js(async id=>window.mana.novel.search(id,'时间线命中',{categories:['timeline']}),timeline.id)});
+  await fs.writeFile(path.join(output,'ui-results.json'),JSON.stringify({muted:win.webContents.isAudioMuted(),evidence},null,2));console.log(`TEST_SUMMARY ${evidence.length}/${evidence.length} passed, 0 failed; real isolated UI and formal readback`);console.log('TEST_DONE');return {failed:0};
+ }catch(e){await fs.writeFile(path.join(output,'ui-failure.txt'),e.stack);await shot('probe-failure').catch(()=>{});throw e;}
+ finally{data.readChapter=originalRead;data.readChapterWithMeta=originalSnapshot;}
+}
+module.exports={runStructureSearchUi};

@@ -395,3 +395,46 @@ textarea::placeholder {
     line-height: 1.72;
   }
 }
+
+/* Keep the scroll box outside fieldset: its intrinsic minimum size can overflow flex dialogs. */
+.character-edit-dialog { container-type: inline-size; }
+.character-edit-scroll { scrollbar-gutter: stable; }
+.character-edit-textarea {
+  field-sizing: content;
+  min-height: 4.5em;
+  max-height: 18rem;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.character-edit-grid { grid-template-columns: minmax(0, 1fr); }
+.character-edit-relationship,
+.character-edit-attribute { grid-template-columns: minmax(0, 1fr) auto; }
+.character-edit-relationship > :first-child,
+.character-edit-attribute > :first-child { grid-column: 1 / -1; }
+@container (min-width: 560px) {
+  .character-edit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .character-edit-relationship { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
+  .character-edit-attribute { grid-template-columns: minmax(0, 0.4fr) minmax(0, 1fr) auto; }
+  .character-edit-relationship > :first-child,
+  .character-edit-attribute > :first-child { grid-column: auto; }
+}
+@container (min-width: 760px) {
+  .character-edit-compact { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@container (max-width: 380px) {
+  .character-edit-footer > button { width: 100%; justify-content: center; }
+  .character-edit-footer > div { width: 100%; justify-content: flex-end; }
+}
+
+/* Reading width follows the document pane, including when the chat panel is open. */
+.character-view { container-type: inline-size; }
+.character-view-grid { grid-template-columns: minmax(0, 1fr); }
+.character-card { container-type: inline-size; }
+.character-card-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.character-card-facts { grid-template-columns: minmax(0, 1fr); }
+@container (min-width: 360px) {
+  .character-card-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (min-width: 1000px) {
+  .character-view-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

@@ -3,6 +3,7 @@
 const { normalizeTaskConstraints } = require('./taskLedger');
 const { bodyChineseCharacterCount, listResourceDescriptors, proseRepetitionEvidence, readResource } = require('../mcp/novelResources');
 const { observedReadRefs } = require('./reviewLedger');
+const { hasMemoryBaselineSnapshot } = require('./memoryBaseline');
 
 const { completeReadRefs, successfulReadItems } = require('./readEvidence');
 
@@ -67,7 +68,7 @@ async function evaluateTaskResult(run, modelTurnCompleted) {
       : ['read', 'review'].includes(constraints.operation) ? [...observed]
       : [...commitByRef.keys()].filter(ref => commitByRef.get(ref).mode !== 'delete');
   }
-  const states = new Map(await Promise.all([...new Set([...refs, ...commitByRef.keys(), ...constraints.requiredWriteResourceRefs])].map(async ref => [ref, await currentResource(run.entry, ref)])));
+  const states = new Map(await Promise.all([...new Set([...refs, ...commitByRef.keys(), ...constraints.requiredWriteResourceRefs,...allCommits.flatMap(c=>(c.nativeBatchVerifiedResources||[]).map(v=>v.resourceRef))])].map(async ref => [ref, await currentResource(run.entry, ref)])));
   const resources = refs.map(ref => states.get(ref).resource);
   const readable = resources.filter(Boolean);
   const currentCommits = [];
@@ -77,6 +78,8 @@ async function evaluateTaskResult(run, modelTurnCompleted) {
     if (commit.mode === 'delete' ? missing : current && commit.newHash && current.sourceHash === commit.newHash) currentCommits.push(commit);
   }
   const currentSaved = new Set(currentCommits.map(resource => resource.resourceRef));
+  const verified=new Set(currentCommits.flatMap(c=>(c.nativeBatchVerifiedResources||[]).filter(v=>states.get(v.resourceRef)?.resource?.sourceHash===v.hash).map(v=>v.resourceRef)));
+  const currentCovered=new Set([...currentSaved,...verified]);
   const fullyRead = completeReadRefs(readItems, readable);
   const requiredReadResources=await Promise.all(constraints.requiredReadResourceRefs.map(async ref=>(await currentResource(run.entry,ref)).resource));
   const sourceReadItems=['write','edit','roleplay'].includes(constraints.operation)?readItems.filter(item=>item.type!=='reviewSourceDelivery'):readItems;
@@ -87,10 +90,10 @@ async function evaluateTaskResult(run, modelTurnCompleted) {
   result.evidence = { wordCountScope: constraints.wordCountScope, targetResourceRefs: refs, readableResources: readable.length,
     bodyChineseCharacterCount: countResources.reduce((sum, resource) => sum + bodyChineseCharacterCount(resource.content), 0),
     hashes: readable.map(resource => ({ resourceRef: resource.resourceRef, hash: resource.sourceHash })),
-    currentSavedResourceRefs: [...currentSaved], observedReadResourceRefs: [...observed], fullyReadResourceRefs: [...fullyRead] };
+    currentSavedResourceRefs: [...currentSaved], verifiedUnchangedResourceRefs:[...verified], observedReadResourceRefs: [...observed], fullyReadResourceRefs: [...fullyRead] };
   result.checks = { wordCount: wordCountCheck(result.evidence.bodyChineseCharacterCount, constraints) };
   if(constraints.memoryUpdateRequired)result.checks.memoryScope={status:constraints.memoryScopeBound?'bound':'unbound',participantCharacterRefs:constraints.participantCharacterRefs};
-  if(constraints.requiredWriteResourceRefs.length) result.checks.requiredWrites={expectedResourceRefs:constraints.requiredWriteResourceRefs,missingResourceRefs:constraints.requiredWriteResourceRefs.filter(ref=>!currentSaved.has(ref))};
+  if(constraints.requiredWriteResourceRefs.length) result.checks.requiredWrites={expectedResourceRefs:constraints.requiredWriteResourceRefs,missingResourceRefs:constraints.requiredWriteResourceRefs.filter(ref=>!currentCovered.has(ref))};
   if (constraints.atomicMemoryWithChapter) {
     const batches = new Map();
     for (const commit of allCommits) if (commit.nativeItemId && commit.mode !== 'delete') {
@@ -109,6 +112,15 @@ async function evaluateTaskResult(run, modelTurnCompleted) {
     result.checks.repetition = { status: 'evidence_only', qualityConclusion: 'not_evaluated', actual: result.evidence.repetition.repeatedOccurrenceRatio };
   }
   const unmet = result.objective.unmet;
+  if(constraints.preserveOriginalMemories) {
+    const available=hasMemoryBaselineSnapshot(run);
+    result.checks.originalMemoryBaseline={status:available?'available':'missing'};
+    if(!available)unmet.push('memory_baseline_unavailable');
+  }
+  if(run.roleplay?.id||constraints.operation==='roleplay') {
+    result.checks.roleplay=run.roleplay||{status:'not_started'};
+    if(run.roleplay?.status!=='ready')unmet.push('roleplay_incomplete');
+  }
   if(run.preparationStage) {
     result.checks.preparationStage={phase:run.preparationStage.phase,candidate:run.preparationStage.candidate,error:run.preparationStage.error||null};
     if(run.preparationStage.phase!=='readback_complete')unmet.push('prepared_candidate_not_committed');
@@ -127,11 +139,11 @@ async function evaluateTaskResult(run, modelTurnCompleted) {
   if (resources.some((resource, index) => !resource && !(commitByRef.get(refs[index])?.mode === 'delete' && currentSaved.has(refs[index])))) unmet.push('target_unreadable');
   if (wordTarget && !refs.length) unmet.push('word_count_target_missing');
   if (wordTarget && result.checks.wordCount.status !== 'met') unmet.push('word_count');
-  const mutationRequested = ['write', 'edit', 'outline'].includes(constraints.operation) || commitByRef.size > 0 || constraints.requiredWriteResourceRefs.length>0 || (constraints.operation === 'unspecified' && wordTarget);
+  const mutationRequested = ['write', 'edit', 'outline', 'roleplay'].includes(constraints.operation) || commitByRef.size > 0 || constraints.requiredWriteResourceRefs.length>0 || (constraints.operation === 'unspecified' && wordTarget);
   const verifiable = mutationRequested || wordTarget || constraints.reviewRequired || ['read', 'review'].includes(constraints.operation);
   if (mutationRequested) {
     if (!currentCommits.length) unmet.push('no_current_commit');
-    if ([...explicitRefs, ...constraints.wordCountResourceRefs].some(ref => !currentSaved.has(ref))) unmet.push('targets_not_saved');
+    if ([...explicitRefs, ...constraints.wordCountResourceRefs].some(ref => !currentCovered.has(ref))) unmet.push('targets_not_saved');
     if(result.checks.requiredWrites?.missingResourceRefs.length) unmet.push('required_writes_missing');
     if (currentCommits.length !== commitByRef.size) unmet.push('saved_version_changed');
   }
@@ -160,15 +172,16 @@ async function evaluateTaskResult(run, modelTurnCompleted) {
     const missing = [...expected].filter(ref => !fullyReviewed.has(ref) || !review?.coverageClaimed?.includes(ref));
     const evidenceCurrent = review?.coverageClaimed?.every(ref => fullyReviewed.has(ref));
     const missingSourceKinds = constraints.reviewSourceKinds.filter(kind => !reviewResources.some(resource => resource?.kind === kind && fullyReviewed.has(resource.resourceRef)));
-    const accepted = expected.size > 0 && !!review?.coverageVerified && evidenceCurrent && !missing.length && !missingSourceKinds.length && review.evidenceVerified !== false && !!String(run.text || '').trim();
+    const accepted = expected.size > 0 && !!review?.coverageVerified && evidenceCurrent && !missing.length && !missingSourceKinds.length && review.evidenceVerified !== false && !!String(run.text || '').trim()
+      && (!constraints.narrativeAuditRequired || ![...expected].some(ref=>ref.startsWith('chapter:')) || review?.narrativeAudit?.status==='reported');
     result.evidence.reviewRecord = review || null;
     if(constraints.narrativeAuditRequired&&[...expected].some(ref=>ref.startsWith('chapter:'))) {
       result.checks.narrativeAudit=review?.narrativeAudit || {status:'missing',errors:['analysis_missing']};
       result.checks.narrativeAudit.origin=run.reviewSubmission?.origin || 'unattested';
       result.checks.narrativeAudit.modelId=run.narrativeReview?.modelId || null;
       if(run.narrativeReview?.status==='failed')Object.assign(result.checks.narrativeAudit,{status:'failed',error:run.narrativeReview.error});
-      if(run.reviewSubmission?.origin!=='host_readonly_analysis')unmet.push(run.narrativeReview?.status==='failed'?'narrative_review_failed':'narrative_review_not_run');
-      if(result.checks.narrativeAudit.status!=='reported')unmet.push('narrative_review_incomplete');
+      if(!constraints.requiresCompleteEnding&&run.reviewSubmission?.origin!=='host_readonly_analysis')unmet.push(run.narrativeReview?.status==='failed'?'narrative_review_failed':'narrative_review_not_run');
+      if(!constraints.requiresCompleteEnding&&result.checks.narrativeAudit.status!=='reported')unmet.push('narrative_review_incomplete');
     }
     result.checks.review = { status: accepted ? 'completed' : 'incomplete', expectedResourceRefs: [...expected], missingResourceRefs: missing,
       evidenceVerified: review?.evidenceVerified === true, qualityConclusion: 'not_evaluated' };
@@ -186,14 +199,52 @@ async function evaluateTaskResult(run, modelTurnCompleted) {
     result.checks.semanticReview={status:!accepted?'unverified':blocking.length?'open_hard_issues':'reported',qualityConclusion:'model_reported',
       repairRequired:constraints.repairRequired,blockingIssues:constraints.repairRequired?blocking:[],reportedIssues:findings};
     if(constraints.repairRequired&&blocking.some(issue=>issue.requestedSeverity==='hard'))unmet.push('hard_issues_unresolved');
-    if (!accepted) unmet.push('review_evidence_missing');
+    if (!accepted && !constraints.requiresCompleteEnding) unmet.push('review_evidence_missing');
+  }
+  if (constraints.requiresCompleteEnding) {
+    const ending = run.reviewRecord?.ending;
+    const expected = result.checks.review?.expectedResourceRefs || [];
+    const snapshots = ending?.coverageHashes || [];
+    const versions = await Promise.all(snapshots.map(async source => (await currentResource(run.entry, source.resourceRef)).resource?.sourceHash === source.hash));
+    const attested = ending?.origin === 'host_readonly_analysis' && run.reviewSubmission?.origin === 'host_readonly_analysis'
+      && run.reviewRecord?.coverageVerified && run.reviewRecord?.evidenceVerified
+      && (ending.assessmentComplete ?? run.reviewRecord?.narrativeAudit?.status === 'reported')
+      && expected.length > 0 && expected.every(ref => run.reviewRecord.coverageClaimed?.includes(ref) && snapshots.some(source => source.resourceRef === ref));
+    result.contentReview.ending = !ending || !attested ? { status: 'required_not_evaluated' }
+      : !versions.every(Boolean) || ending.versionCurrent === false ? { ...ending, status: 'stale' } : ending;
+    if (attested && result.checks.review?.status !== 'completed') unmet.push('review_evidence_missing');
+    // Review provenance/version failure is distinct from a substantive rejection.
+    if (result.contentReview.ending.status === 'failed') unmet.push('ending_review_failed');
   }
   if (!modelTurnCompleted) unmet.push('turn_not_completed');
   result.objective.status = !verifiable ? 'not_evaluated' : unmet.length ? 'incomplete' : 'met';
-  result.goalStatus = result.objective.status === 'met' ? (constraints.requiresCompleteEnding ? 'awaiting-review' : 'completed')
+  result.goalStatus = result.objective.status === 'met' ? (constraints.requiresCompleteEnding && result.contentReview.ending.status !== 'passed' ? 'awaiting-review' : 'completed')
     : result.objective.status === 'incomplete' ? 'incomplete' : 'unverified';
   result.goalVerified = result.goalStatus === 'completed';
   return result;
 }
 
-module.exports = { evaluateTaskResult, wordCountCheck };
+// A completed turn is historical; its ending opinion is current only while its
+// source hashes still match. Reuse the host's persisted attestation, never a
+// model's newly supplied "passed" claim, and do not run inference on refresh.
+async function refreshPersistedEnding(record) {
+  const previous = record?.taskResult;
+  const review = previous?.evidence?.reviewRecord;
+  const ending = review?.ending;
+  if (!['completed', 'failed', 'interrupted'].includes(record?.status)
+    || !previous?.constraints?.requiresCompleteEnding || !ending?.coverageHashes?.length
+    || ending.origin !== 'host_readonly_analysis' || record.reviewSubmission?.origin !== 'host_readonly_analysis') return false;
+  const entry = await require('../store/novels').getNovelById(record.novelId);
+  const current = await Promise.all(ending.coverageHashes.map(async source =>
+    (await currentResource(entry, source.resourceRef)).resource?.sourceHash === source.hash));
+  if (current.every(Boolean) && previous.contentReview?.ending?.status !== 'stale') return false;
+  const result = await evaluateTaskResult({ ...record, entry,
+    taskConstraints: previous.constraints, committedResources: record.savedResources || previous.savedResources || [],
+    reviewRecord: review }, record.status === 'completed');
+  result.execution.status = record.status;
+  if (JSON.stringify(result) === JSON.stringify(previous)) return false;
+  record.taskResult = result;
+  return true;
+}
+
+module.exports = { evaluateTaskResult, wordCountCheck, refreshPersistedEnding };

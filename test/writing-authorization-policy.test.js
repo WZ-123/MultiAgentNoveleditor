@@ -38,6 +38,7 @@ async function run() {
     await fsp.mkdir(path.join(workspace.root, 'chapters'), { recursive: true });
     await fsp.writeFile(path.join(workspace.root, 'chapters', 'chapter-001.md'), '雨落在门外。\n');
     const service = new CodexSessionService();
+  require('./fixtures/candidate-reviewer')(service);
     const events = [];
     service.on('event', (event) => events.push(event));
     const active = {
@@ -83,6 +84,9 @@ async function run() {
     await waitPending(service, 'authorized-run:native:replace');
     await service.resolveConfirmation({ confirmationId: 'authorized-run:native:replace', accept: false });
     assert.deepEqual(await pending, { decision: 'decline' });
+    assert.equal(service.activeRuns.has(active.runId),false,'user denial must end the run without provider completion');
+    const next={...active,runId:'authorized-next',userRejection:null,interruptionRequested:false};
+    service.activeRuns.set(next.runId,next);
 
     const selection = { resourceRef: 'chapter:chapter-001.md', content: before, range: { start: 0, end: 1 } };
     const inside = evidenceForNativeChanges(workspace, [{ ...replace[0], diff: '@@ -1,1 +1,1 @@\n-雨落在门外。\n+雪落在门外。\n' }])[0];
@@ -102,7 +106,7 @@ async function run() {
 
     await fsp.rm(revokedFile, { force: true });
     const mismatchRun = {
-      ...active, runId: 'mismatch-run', threadId: 'mismatch-thread', turnId: 'mismatch-turn', progress: null,
+      ...next, runId: 'mismatch-run', threadId: 'mismatch-thread', turnId: 'mismatch-turn', progress: null,
       nativeFileItems: new Map(), approvedFileItems: new Map(), userRejectedFileItems: new Set(), completedFileItems: new Set(), committedResources: [],
     };
     service.activeRuns.set(mismatchRun.runId, mismatchRun);

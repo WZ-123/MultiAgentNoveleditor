@@ -101,7 +101,11 @@ async function main() {
   assert.equal(mergeRunState(newer, { runId: 'old', startedAt: '2026-09-21', version: 99 }), newer);
   assert.deepEqual(committedSections([{ resourceRef: 'character:a' }, { resourceRef: 'world:lore' }]), ['characters', 'world']);
   const editedHistoryMessage = (await history.getThread(t.id)).messages.find(m => m.runtimeTaskRunId === 'plain');
+  await history.updateCodexBinding(t.id, { schemaVersion: 1, threadId: 'stale-native-thread' });
   await history.editMessage(t.id, editedHistoryMessage.id, '用户事后修正的历史文字');
+  const editedThread = await history.getThread(t.id);
+  assert.equal(editedThread.codexBinding, null, 'editing must durably invalidate immutable native history');
+  assert.deepEqual(editedThread.messages.find(m => m.id === editedHistoryMessage.id).execution, editedHistoryMessage.execution, 'editing text must preserve host execution evidence');
   await service.dispose();
   const journal = require('../src/main/store/chatRuns');
   await journal.save({ schemaVersion: 1, runId: 'crashed', conversationId: t.id, novelId: a.id, persistence: 'chat',

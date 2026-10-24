@@ -1,0 +1,22 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
+async function main(){
+ const temp=await fs.mkdtemp(path.join(os.tmpdir(),'mana-roleplay-profiles-'));process.env.MANA_USER_DATA_ROOT=path.join(temp,'data');
+ const profiles=require('../src/domain/roleplayProfiles.mjs'),config=require('../src/main/modelConfig'),{TEMPLATES}=require('../src/main/modelConfig/providerTemplates');let count=0;
+ function pass(name){count++;console.log('PASS roleplay-profiles '+name);}
+ try{
+ const ids=['openai','anthropic','kimi','xai','deepseek','qwen','glm','minimax','google'];
+ for(const templateId of ['kimi-international','kimi-coding','kimi-coding-international']) assert.equal(profiles.resolveRoleplayProfile({templateId,baseUrl:'https://proxy.invalid/v1'}).id,'kimi');
+ for(const id of ids){assert.ok(TEMPLATES.find(t=>t.id===id)?.documentedBases[0]);const p=profiles.resolveRoleplayProfile({templateId:id},{id:'some-model'});assert.equal(p.id,id);assert.equal(p.specialApiEnabled,false);assert.equal(p.transport,'responses');assert.ok(p.source.startsWith('https://'));}assert.equal(profiles.ROLEPLAY_PROFILES.length,10);pass('nine providers and generic have sourced profiles and references, not extra API fields');
+ assert.equal(profiles.resolveRoleplayProfile({baseUrl:'https://proxy.invalid',roleplayProvider:'kimi'}).id,'kimi');assert.equal(profiles.resolveRoleplayProfile({baseUrl:'https://api.kimi.com.evil.invalid'}).id,'generic');pass('custom relay explicit binding and exact known hosts');
+ const c={templateId:'deepseek',roleplay:{profileId:'kimi',overrides:{style:'连接风格',direction:'连接指导'}}},m={id:'one',roleplay:{profileId:'anthropic',overrides:{style:'模型风格'}}};let p=profiles.resolveRoleplayProfile(c,m);assert.equal(p.id,'anthropic');assert.equal(p.modules.style,'模型风格');assert.equal(p.modules.direction,'连接指导');assert.equal(p.selectionSource,'model');pass('model, connection, provider precedence and per-module inheritance');
+ assert.throws(()=>profiles.normalizeRoleplaySettings({profileId:'unsupported'}));assert.throws(()=>profiles.normalizeRoleplaySettings({overrides:{partial:true}}));pass('unsupported transport settings cannot enter the prompt configuration');
+ await config.saveCredential({id:'key',apiKey:'fixture-secret'});await config.saveConnection({id:'conn',credentialId:'key',templateId:'deepseek',baseUrl:'https://proxy.invalid/v1',models:[{id:'one',capabilities:{reasoningEfforts:['high']},verification:{responses:'ok',tools:'ok',verifiedEfforts:['high']}}]});let state=await config.load();const before=JSON.stringify(state.connections[0].models[0].verification);
+ await config.saveRoleplaySettings({connectionId:'conn',settings:{profileId:'kimi',overrides:{style:'连接风格'}},provider:'kimi'},state.revision);state=await config.load();await config.saveRoleplaySettings({connectionId:'conn',modelId:'one',settings:{profileId:'auto',overrides:{style:'模型风格'}}},state.revision);state=await config.load();assert.equal(state.schemaVersion,9);assert.equal(config.resolveRoleplayProfile(state.connections[0],state.connections[0].models[0]).modules.style,'模型风格');assert.equal(JSON.stringify(state.connections[0].models[0].verification),before);assert.deepEqual(state.connections[0].models[0].capabilities.reasoningEfforts,['high']);assert.ok(!JSON.stringify(state).includes('fixture-secret'));pass('settings persist without changing credentials, verification or effort');
+ await assert.rejects(config.saveRoleplaySettings({connectionId:'conn',settings:{profileId:'generic'}},0),{code:'model_config_stale'});pass('stale settings cannot overwrite newer configuration');
+ const snapshot=profiles.resolveRoleplayProfile(state.connections[0],state.connections[0].models[0]);await config.saveRoleplaySettings({connectionId:'conn',modelId:'one',settings:{profileId:'openai',overrides:{}}},state.revision);assert.equal(snapshot.id,'kimi');assert.equal(snapshot.modules.style,'模型风格');pass('resolved run snapshot is independent of later settings changes');
+ const migrated=config.validateState({...state,schemaVersion:8});assert.equal(migrated.schemaVersion,9);assert.equal(migrated.connections[0].credentialId,'key');assert.equal(migrated.connections[0].models[0].id,'one');pass('old configurations gain defaults and retain identities');
+ console.log('roleplay-profiles: '+count+' checks passed');
+ }finally{await fs.rm(temp,{recursive:true,force:true});}
+}
+main().catch(e=>{console.error(e);process.exitCode=1;});

@@ -17,6 +17,7 @@ async function run() {
   const entry = { id: novel.id, dir: novel.dir };
   const workspace = await syncNativeNovelWorkspace(entry, path.join(tmp, 'workspaces'));
   const service = new CodexSessionService();
+  require('./fixtures/candidate-reviewer')(service);
   const notifications = [];
   service.on('event', event => notifications.push(event));
   const active = {

@@ -1,0 +1,14 @@
+'use strict';
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict');
+const source=fs.readFileSync(process.env.MANA_TEST_APP_SOURCE || path.join(__dirname,'../src/App.jsx'),'utf8');
+const between=(a,b)=>source.slice(source.indexOf(a),source.indexOf(b,source.indexOf(a)));
+function harness(){const waits=new Map(),tree={volumes:[{sections:[{chapters:[{id:'one'},{id:'two'}]}]}]};const ctx={activeNovelId:'A',currentProjectRef:{current:'A'},currentNovelRef:{current:tree},chapterMap:new Map([['one',{}],['two',{}]]),editorNavigationVersionRef:{current:0},TAB_PREFIX:'chapter:',SETTINGS_PREFIX:'settings:',DATA_PREFIX:'data:',setPendingEditorJump:value=>{ctx.jump=value;},setEditorJumpStatus:()=>{},setTimeout:()=>{},setOpenChapterIds:()=>{},setOpenSettingsIds:()=>{},setDataFocus:value=>{ctx.focus=value;},setActiveEditorTab:value=>{ctx.active=value;},ensureChapterContentLoaded:id=>new Promise(resolve=>waits.set(id,resolve))};vm.createContext(ctx);
+const activate=between('  const activateEditorTab =','  const activeRefreshVersionRef');
+const open=between('  const openChapterInEditor =','  const ensureMarkdownFileName');
+vm.runInContext(activate+'\n'+open+'\nthis.open=openChapterInEditor;this.settings=openSettingsInEditor;this.data=openDataInEditor;this.activate=activateEditorTab;',ctx);return {ctx,finish:(id)=>waits.get(id)('正文')};}
+(async()=>{let count=0;const test=async(name,fn)=>{await fn();count++;console.log('TEST_PASS',name);};
+await test('two distinct chapter opens honor the last click even when responses reverse',async()=>{const h=harness(),one=h.ctx.open('one',{startOffset:1}),two=h.ctx.open('two',{startOffset:2});h.finish('two');await two;h.finish('one');await one;assert.equal(h.ctx.active,'chapter:two');assert.equal(h.ctx.jump.start,2);});
+for(const [name,action] of [['data page',h=>h.ctx.data('characters','target','A')],['settings page',h=>h.ctx.settings('models')],['existing tab',h=>h.ctx.activate('chapter:two')]])await test(name+' navigation supersedes a pending chapter read',async()=>{const h=harness(),one=h.ctx.open('one',{startOffset:1});action(h);const chosen=h.ctx.active;h.finish('one');await one;assert.equal(h.ctx.active,chosen);assert.equal(h.ctx.jump,null);});
+await test('project change prevents a late chapter activation',async()=>{const h=harness(),one=h.ctx.open('one');h.ctx.currentProjectRef.current='B';h.finish('one');await one;assert.equal(h.ctx.active,undefined);});
+await test('a valid single open still activates and selects its search hit',async()=>{const h=harness(),one=h.ctx.open('one',{startOffset:5,endOffset:8});h.finish('one');await one;assert.equal(h.ctx.active,'chapter:one');assert.equal(h.ctx.jump.start,5);assert.equal(h.ctx.jump.end,8);});
+console.log(`TEST_SUMMARY ${count}/${count} passed, 0 failed`);})().catch(e=>{console.error(e);process.exitCode=1;});

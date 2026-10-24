@@ -26,7 +26,7 @@ async function run() {
   });
   try {
     await new Promise((resolve, reject) => {
-      const child = spawn(electronBinary(), ['.', '--test-responses-config-v6'], { cwd: root, env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, NODE_ENV: 'production', MANA_AUTOMATED_TEST: '1', MANA_USER_DATA_ROOT: userDataRoot, MANA_RESPONSES_UI_ORIGIN: fake.origin }, stdio: 'inherit' });
+      const child = spawn(electronBinary(), ['.', '--test-responses-config-v6', '--mute-audio'], { cwd: root, env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, NODE_ENV: 'production', MANA_AUTOMATED_TEST: '1', MANA_USER_DATA_ROOT: userDataRoot, MANA_RESPONSES_UI_ORIGIN: fake.origin }, stdio: 'inherit' });
       child.once('error', reject); child.once('exit', (code) => code === 0 ? resolve() : reject(new Error(`responses config UI exited ${code}`)));
     });
     if (fake.modelRequests.length !== 1) throw new Error(`expected one confirmed model discovery request, got ${fake.modelRequests.length}`);

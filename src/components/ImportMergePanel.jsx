@@ -1,3 +1,4 @@
+import { styleBody } from '../domain/styleEnvelope.mjs';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { X, RotateCcw, Save, AlertTriangle } from 'lucide-react';
 import { MergeFileTree } from './MergeFileTree.jsx';
@@ -9,14 +10,22 @@ export function ImportMergePanel({ importId, novelId, onClose }) {
 
   const [sessionId, setSessionId] = useState(null);
   const [items, setItems] = useState([]);
+  const [identityChoices, setIdentityChoices] = useState({});
   const [summary, setSummary] = useState(null);
   const [activeItemId, setActiveItemId] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [pendingChoices, setPendingChoices] = useState(0);
+  const pendingChoicesRef = useRef(0);
+  const committingRef = useRef(false);
+  const beginChoice = () => { pendingChoicesRef.current++; setPendingChoices(pendingChoicesRef.current); };
+  const endChoice = () => { pendingChoicesRef.current--; setPendingChoices(pendingChoicesRef.current); };
   const [cancelling, setCancelling] = useState(false);
   const [outcome, setOutcome] = useState(null);
   const cancelRequested = useRef(false);
+  const aiRequest = useRef(0);
+  useEffect(() => () => { aiRequest.current++; }, []);
   const [aiMerging, setAiMerging] = useState(false);
 
   // Create merge session on mount
@@ -41,10 +50,14 @@ export function ImportMergePanel({ importId, novelId, onClose }) {
   }, []);
 
   const handleResolve = useCallback(async (itemId, decision, content) => {
-    if (!mana?.import?.resolveConflict || !sessionId) return;
+    if (!mana?.import?.resolveConflict || !sessionId || committingRef.current) return;
+    beginChoice();
+    aiRequest.current++;
+    setError('');
     try {
       const updated = await mana.import.resolveConflict(sessionId, itemId, decision, {
         resolvedContent: content,
+        ...(Object.hasOwn(identityChoices, itemId) ? { matchCharacterId: identityChoices[itemId] || null } : {}),
         userNote: items.find((i) => i.id === itemId)?.userNote || '',
       });
       setItems((prev) => prev.map((i) => i.id === itemId ? { ...i, ...updated } : i));
@@ -52,11 +65,14 @@ export function ImportMergePanel({ importId, novelId, onClose }) {
       setSummary(s);
     } catch (err) {
       setError(err?.message || String(err));
-    }
-  }, [sessionId, mana, items]);
+    } finally { endChoice(); }
+  }, [sessionId, mana, items, identityChoices]);
 
   const handleReset = useCallback(async (itemId) => {
-    if (!mana?.import?.resetMerge || !sessionId) return;
+    if (!mana?.import?.resetMerge || !sessionId || committingRef.current) return;
+    beginChoice();
+    aiRequest.current++;
+    setError('');
     try {
       await mana.import.resetMerge(sessionId);
       setItems((prev) => prev.map((i) => ({ ...i, resolution: null, resolvedContent: null, userNote: '', status: 'pending' })));
@@ -64,12 +80,12 @@ export function ImportMergePanel({ importId, novelId, onClose }) {
       setSummary(s);
     } catch (err) {
       setError(err?.message || String(err));
-    }
+    } finally { endChoice(); }
   }, [sessionId, mana]);
 
   const handleSaveExit = useCallback(async () => {
-    if (!mana?.import?.finalizeMerge || !sessionId) return;
-    setSaving(true);
+    if (!mana?.import?.finalizeMerge || !sessionId || pendingChoicesRef.current || committingRef.current || aiMerging) return;
+    committingRef.current = true; setSaving(true);
     try {
       await mana.import.finalizeMerge(sessionId);
       if (cancelRequested.current) setOutcome(await mana.import.get(importId));
@@ -82,11 +98,11 @@ export function ImportMergePanel({ importId, novelId, onClose }) {
       setError(err?.message || String(err));
       const current = await mana.import.getMerge(sessionId);
       if (current) { setItems(current.items); setSummary(await mana.import.getMergeSummary(sessionId)); }
-    }
-    setSaving(false);
-  }, [sessionId, mana, onClose, importId]);
+    } finally { committingRef.current = false; setSaving(false); }
+  }, [sessionId, mana, onClose, importId, aiMerging]);
 
   const handleCancel = useCallback(async () => {
+    aiRequest.current++;
     cancelRequested.current = true; setCancelling(true); setError('');
     try {
       const current = await mana.import.cancel(importId);
@@ -98,25 +114,30 @@ export function ImportMergePanel({ importId, novelId, onClose }) {
 
   const handleAiMerge = useCallback(async (itemId, userNote) => {
     if (!mana?.import?.resolveConflict || !mana?.import?.aiMerge || !sessionId) return;
+    const requestId = ++aiRequest.current;
     setAiMerging(true);
+    setError('');
     try {
       const item = items.find((i) => i.id === itemId);
       if (!item) return;
 
-      const merged = await mana.import.aiMerge(item.leftContent, item.rightContent, item.type, userNote);
+      const selectedTarget = Object.hasOwn(identityChoices, itemId) ? item.identityCandidates?.find((candidate) => candidate.id === identityChoices[itemId]) : null;
+      const merged = await mana.import.aiMerge(item.type==='style'?styleBody(item.leftContent):item.leftContent, selectedTarget ? JSON.stringify(selectedTarget.card, null, 2) : item.type==='style'?styleBody(item.rightContent):item.rightContent, item.type, userNote);
 
+      if (requestId !== aiRequest.current || cancelRequested.current) return;
+      if (typeof merged !== 'string' || !merged.trim()) throw new Error('AI 合并没有有效内容，冲突仍待解决');
       const updated = await mana.import.resolveConflict(sessionId, itemId, 'ai_merged', {
-        resolvedContent: merged || item.leftContent,
+        resolvedContent: merged,
+        ...(Object.hasOwn(identityChoices, itemId) ? { matchCharacterId: identityChoices[itemId] || null } : {}),
         userNote,
       });
       setItems((prev) => prev.map((i) => i.id === itemId ? { ...i, ...updated } : i));
       const s = await mana.import.getMergeSummary(sessionId);
       setSummary(s);
     } catch (err) {
-      setError(err?.message || String(err));
-    }
-    setAiMerging(false);
-  }, [sessionId, mana, items]);
+      if (requestId === aiRequest.current && !cancelRequested.current) setError(err?.message || String(err));
+    } finally { setAiMerging(false); }
+  }, [sessionId, mana, items, identityChoices]);
 
   if (loading) {
     return (
@@ -140,6 +161,7 @@ export function ImportMergePanel({ importId, novelId, onClose }) {
       <div className="h-10 border-b border-vscode-panel-border flex items-center px-3 shrink-0 bg-vscode-sidebar">
         <div className="flex items-center gap-2 text-sm text-gray-200 font-semibold flex-1">
           <span>合并模式</span>
+          {pendingChoices > 0 && <span role="status" className="text-xs text-amber-300">正在保存审阅选择…</span>}
           {summary && (
             <span className="text-xs font-normal text-gray-500">
               已解决 {summary.resolved}/{summary.total} · 争议 {summary.disputed}
@@ -162,7 +184,7 @@ export function ImportMergePanel({ importId, novelId, onClose }) {
           <button
             type="button"
             onClick={handleSaveExit}
-            disabled={saving}
+            disabled={saving || cancelling || pendingChoices > 0 || aiMerging}
             className="px-3 py-1 bg-blue-700 text-white rounded hover:bg-blue-600 disabled:opacity-40 text-xs flex items-center gap-1"
           >
             {saving ? '保存中...' : <><Save size={12} /> 保存并退出</>}
@@ -193,17 +215,28 @@ export function ImportMergePanel({ importId, novelId, onClose }) {
         <div className="flex-1 flex flex-col min-w-0">
           {activeItem ? (
             <div className="flex-1 flex flex-col min-h-0">
+              {activeItem.type === 'character' && activeItem.identityCandidates && (
+                <label className="p-2 text-sm">身份匹配（同名不代表同人，选择后需提交本项取舍）
+                  <select aria-label="角色身份匹配" value={identityChoices[activeItem.id] ?? activeItem.identityTarget ?? ''}
+                    onChange={(event) => { aiRequest.current++; setIdentityChoices((prior) => ({ ...prior, [activeItem.id]: event.target.value })); }}>
+                    <option value="">保留为独立角色</option>
+                    {activeItem.identityCandidates.map((candidate) => <option key={candidate.id} value={candidate.id}>确认同一人：{candidate.name} ({candidate.id})</option>)}
+                  </select>
+                  <p>目标原卡及导入卡均保留在审阅材料中。字段差异仍需审阅。</p>
+                  {identityChoices[activeItem.id] && <pre className="max-h-32 overflow-auto">{JSON.stringify(activeItem.identityCandidates.find((c) => c.id === identityChoices[activeItem.id])?.card, null, 2)}</pre>}
+                </label>
+              )}
               {/* Diff view */}
               <div className="flex-1 p-2 overflow-hidden">
                 <MergeDiffView
-                  leftContent={activeItem.resolvedContent || activeItem.leftContent}
-                  rightContent={activeItem.rightContent}
+                  leftContent={activeItem.type==='style'?styleBody(activeItem.resolvedContent || activeItem.leftContent):activeItem.resolvedContent || activeItem.leftContent}
+                  rightContent={activeItem.type==='style'?styleBody(activeItem.rightContent):activeItem.rightContent}
                   leftLabel={activeItem.resolution ? '合并结果' : '导入版本'}
                   rightLabel="现有版本"
                 />
               </div>
               {/* Conflict operations */}
-              <div className="h-48 border-t border-vscode-panel-border shrink-0 relative">
+              <fieldset disabled={saving || cancelling} className="h-48 border-t border-vscode-panel-border shrink-0 relative">
                 <MergeConflictItem
                   item={activeItem}
                   onResolve={(decision, content) => handleResolve(activeItem.id, decision, content)}
@@ -211,7 +244,7 @@ export function ImportMergePanel({ importId, novelId, onClose }) {
                   onAiMerge={handleAiMerge}
                   aiMerging={aiMerging}
                 />
-              </div>
+              </fieldset>
             </div>
           ) : (
             <div className="flex items-center justify-center h-full text-gray-500 text-sm">

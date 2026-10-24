@@ -1,0 +1,55 @@
+'use strict';
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const os=require('node:os');
+const path=require('node:path');
+
+async function main(){
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'mana-scoped-resource-'));
+ process.env.MANA_USER_DATA_ROOT=path.join(root,'data');
+ const novel=await require('../src/main/store/novels').createNovel({title:'Scoped resources',dir:path.join(root,'novel')});
+ const data=require('../src/main/store/novelData'),{getToolByName}=require('../src/main/mcp/tools');
+ const ctx={novel,novelDir:novel.dir};let passed=0;
+ const call=async(name,args)=>(await getToolByName(name).handler(args,ctx)).structuredContent;
+ const test=async(name,fn)=>{await fn();passed++;console.log('PASS scoped-resource '+name);};
+ try{
+  await data.writeChapterWithMeta(novel.dir,'chapter-001.md','甲留下了铜钥匙。',{}, {baseContent:''});
+  await data.writeWorld(novel.dir,{lore:'铜钥匙属于旧城。',places:[]});
+  await data.writeCharacter(novel.dir,{id:'a',name:'甲',personality:'谨慎'});
+  const broken=path.join(novel.dir,'characters','a.json'),original=await fs.readFile(broken,'utf8');
+  await fs.writeFile(broken,'{broken character');
+  await test('chapter list ignores a corrupt unrelated character and preserves pagination',async()=>{
+   const result=await call('list_novel_resources',{kinds:['chapter'],limit:1});
+   assert.deepEqual(result.data.map(item=>item.resourceRef),['chapter:chapter-001.md']);assert.equal(result.total,1);assert.equal(result.hasMore,false);
+  });
+  await test('chapter search ignores a corrupt unrelated character and returns the exact target',async()=>{
+   const result=await call('search_novel_resources',{kinds:['chapter'],query:'铜钥匙'});
+   assert.equal(result.total,1);assert.equal(result.data[0].resourceRef,'chapter:chapter-001.md');
+  });
+  await test('world queries also remain usable without silently accepting corrupt character data',async()=>{
+   assert.equal((await call('list_novel_resources',{kinds:['world']})).total,2);
+   assert.equal((await call('search_novel_resources',{kinds:['world'],query:'铜钥匙'})).data[0].resourceRef,'world:lore');
+   await assert.rejects(call('list_novel_resources',{kinds:['character']}),SyntaxError);
+   await assert.rejects(call('list_novel_resources',{}),SyntaxError);
+   await assert.rejects(call('search_novel_resources',{query:'铜钥匙'}),SyntaxError);
+  });
+  await fs.writeFile(broken,original);
+  await test('unfiltered queries still include the complete resource set once the bad resource is repaired',async()=>{
+   const result=await call('list_novel_resources',{});assert.ok(result.data.some(item=>item.resourceRef==='character:a'));
+   const found=await call('search_novel_resources',{query:'甲'});assert.ok(found.data.some(item=>item.resourceRef==='character:a'));assert.ok(found.data.some(item=>item.resourceRef==='chapter:chapter-001.md'));
+  });
+  await test('exact world lore reads do not depend on the places JSON, while affected and full reads still fail',async()=>{
+   const places=path.join(novel.dir,'world','places.json'),before=await fs.readFile(places,'utf8');
+   await fs.writeFile(places,'{broken places');
+   try{
+    const lore=await call('read_novel_resource',{resourceRef:'world:lore'});assert.equal(lore.content,'铜钥匙属于旧城。');assert.ok(lore.hash);
+    assert.deepEqual(await data.readWorld(novel.dir,{fields:['lore']}),{lore:'铜钥匙属于旧城。'});
+    await assert.rejects(call('read_novel_resource',{resourceRef:'world:places'}),SyntaxError);
+    await assert.rejects(data.readWorld(novel.dir),SyntaxError);
+   }finally{await fs.writeFile(places,before);}
+   assert.deepEqual(await data.readWorld(novel.dir),{lore:'铜钥匙属于旧城。',places:[]});
+  });
+  console.log('mcp-scoped-resource-queries: '+passed+' scenarios passed');
+ }finally{await fs.rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
+}
+main().catch(error=>{console.error(error);process.exitCode=1;});

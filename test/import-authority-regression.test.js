@@ -39,11 +39,12 @@ async function ready(saga, target = {}) {
       const old = { lore: '原世界', places: [{ name: '古城', description: '用户旧说明', custom: '必须保留' }] };
       await fs.writeFile(path.join(root, 'world/meta.json'), JSON.stringify(old));
       await fs.writeFile(path.join(root, 'world/places.json'), JSON.stringify({ places: old.places }));
-      // Real chunk merger groups spelling/whitespace variants into one entity.
-      const world = merger.mergeWorld([
-        { chunkIndex: 0, world: { places: [{ name: '古城', description: '候选说明甲' }] } },
-        { chunkIndex: 1, world: { places: [{ name: '古 城', description: '候选说明乙' }] } },
-      ]);
+      // The user can review alternative spellings for an already bound entity.
+      // Explicit alternative assertions exercise the ID-less review binding.
+      // The chunk merger no longer invents a shared identity from similar names.
+      const world = { lore: old.lore, places: [{ name: '古城', description: null,
+        _analysisCandidates: { name: [{ value: '古城' }, { value: '古 城' }],
+          description: [{ value: '候选说明甲' }, { value: '候选说明乙' }] } }] };
       const changes = [
         { ...await plans.snapshot(root, 'world/meta.json'), after: JSON.stringify(world) },
         { ...await plans.snapshot(root, 'world/places.json'), after: JSON.stringify({ places: world.places }) },
@@ -207,7 +208,7 @@ async function ready(saga, target = {}) {
     await check('AUTH-11', 'A failed authority save rolls back reviewed domain bytes and the review terminal', async () => {
       const saga = new ImportSagaService({ analyzer }); const run = await ready(saga);
       const root = path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging', run.importId);
-      const changes = [{ ...await plans.snapshot(root, 'world/meta.json'), after: JSON.stringify({ lore: '候选世界', _analysisCandidates: { lore: [{ value: '候选世界' }] } }) }];
+      const changes = [{ ...await plans.snapshot(root, 'world/lore.md'), after: '候选世界' }, { ...await plans.snapshot(root, 'world/meta.json'), after: JSON.stringify({ lore: '候选世界', _analysisCandidates: { lore: [{ value: '候选世界' }] } }) }];
       const review = await reviews.create(root, { kind: 'analysis', fields: reviews.fieldsForChanges(changes), plan: { changes } });
       await reviews.decide(root, review.id, Object.fromEntries(review.fields.map((f) => [f.id, 0])));
       const before = await fs.readFile(path.join(root, 'world/meta.json'), 'utf8').catch((e) => { if (e.code === 'ENOENT') return null; throw e; });
@@ -292,7 +293,7 @@ async function ready(saga, target = {}) {
       await fs.writeFile(path.join(root, 'world/meta.json'), JSON.stringify(world));
       await fs.writeFile(path.join(root, 'world/places.json'), JSON.stringify({ places: world.places }));
       await fs.writeFile(path.join(root, 'world/lore.md'), markdown);
-      const candidate = merger.mergeWorld([{ chunkIndex: 0, world: { places: [{ name: '城镇', description: '' }] } }]);
+      const candidate = { places: [{ name: '城镇', description: '', _analysisCandidates: { name: [{ value: '城镇' }] } }] }; // explicitly bound existing entity; omissions do not authorize deletion
       const changes = [{ ...await plans.snapshot(root, 'world/meta.json'), after: JSON.stringify(candidate) }, { ...await plans.snapshot(root, 'world/places.json'), after: JSON.stringify({ places: candidate.places }) }, { ...await plans.snapshot(root, 'world/lore.md'), after: '' }];
       const review = await reviews.create(root, { kind: 'analysis', fields: reviews.fieldsForChanges(changes), plan: { changes } });
       await reviews.decide(root, review.id, Object.fromEntries(review.fields.map((f) => [f.id, 0]))); await reviews.finish(root, review.id, true);
@@ -302,7 +303,7 @@ async function ready(saga, target = {}) {
     });
   } finally {
     await fs.rm(temp, { recursive: true, force: true });
-    await fs.writeFile(path.join(__dirname, '../artifacts/data-import-safety-audit/authority-regression-results.json'), JSON.stringify(results, null, 2) + '\n');
+    await fs.writeFile(process.env.MANA_IMPORT_AUDIT_OUTPUT || path.join(__dirname, '../artifacts/data-import-safety-audit/authority-regression-results.json'), JSON.stringify(results, null, 2) + '\n');
   }
   process.exitCode = results.cases.some((r) => r.status === 'correctness-assertion-failed') ? 1 : 0;
 })().catch((e) => { console.error(e); process.exitCode = 2; });

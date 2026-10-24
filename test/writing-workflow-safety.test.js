@@ -12,8 +12,9 @@ async function main() {
   const { getToolByName } = require('../src/main/mcp/tools');
   const { recordReview, invalidateForResources } = require('../src/main/codex-runtime/reviewLedger');
   const { evaluateTaskResult } = require('../src/main/codex-runtime/taskCompletion');
-  const { deriveRequirements, bindRequirements } = require('../src/main/codex-runtime/taskRequirements');
-  const { taskConstraintsFor } = await import('../src/components/writingTaskConstraints.mjs');
+  const {bindFixtureRequirements:bindRequirements}=require('./fixtures/semantic-task-fixture');
+  const {deriveFixtureRequirements:deriveRequirements}=require('./fixtures/semantic-task-fixture');
+  const { scriptedConstraints } = require('./fixtures/semantic-task-fixture');
   let passed = 0;
   const test = async (label, fn) => { await fn(); passed++; console.log('PASS writing-safety ' + label); };
   try {
@@ -36,7 +37,8 @@ async function main() {
       assert.equal(payload.skillName, 'mana-consistency-review');
       assert.equal((await review(payload.taskConstraints, [await read(refs[0])], [refs[0]])).goalVerified, false);
       const covered=await review(payload.taskConstraints,await Promise.all(refs.map(read)),refs);
-      assert.equal(covered.checks.review.status,'completed','whole source coverage is independently verified');
+      assert.equal(covered.checks.review.status,'incomplete','requested character sources are absent and must not silently disappear');
+      assert.deepEqual(covered.checks.review.missingSourceKinds,['character']);
       assert.equal(covered.goalVerified,false,'full reading plus an empty writer report is still not a hosted semantic review');
       assert.ok(covered.objective.unmet.includes('narrative_review_not_run'));
     });
@@ -44,19 +46,21 @@ async function main() {
       assert.equal((await review({ operation: 'review' }, await Promise.all(refs.map(read)), [refs[0]])).goalVerified, false);
     });
     await test('whole book reading also requires both chapters', async () => {
-      const result = await evaluateTaskResult({ entry, taskConstraints: taskConstraintsFor('读取全书', '', {}), items: [await read(refs[0])] }, true);
+      const result = await evaluateTaskResult({ entry, taskConstraints: scriptedConstraints('读取全书', '', {}), items: [await read(refs[0])] }, true);
       assert.equal(result.goalVerified, false);
     });
     await test('post writing review is independent of a valid formal save', async () => {
       const commit = { resourceRef: refs[0], mode: 'replace', newHash: one.sourceHash };
-      const constraints = taskConstraintsFor('写下一章，写完自查人物与世界观冲突', '', {});
+      const constraints = scriptedConstraints('写下一章，写完自查人物与世界观冲突', '', {});
       const incomplete = await evaluateTaskResult({ entry, taskConstraints: constraints, committedResources: [commit], items: [] }, true);
       assert.equal(incomplete.persistence.status, 'saved');
       assert.equal(incomplete.goalVerified, false);
       const items = [await read(refs[0])];
       const text = report([refs[0]]);
       const reviewRecord = await recordReview(entry, { text, items });
-      assert.equal((await evaluateTaskResult({ entry, taskConstraints: constraints, committedResources: [commit], items, text, reviewRecord }, true)).goalVerified, true);
+      const missingSources=await evaluateTaskResult({ entry, taskConstraints: constraints, committedResources: [commit], items, text, reviewRecord }, true);
+      assert.equal(missingSources.goalVerified,false);
+      assert.deepEqual(missingSources.checks.review.missingSourceKinds,['character','world']);
       const partialScope = { operation: 'write', reviewRequired: true, reviewScope: 'target_resources', reviewTargetResourceRefs: [refs[1]] };
       const partialItems = [await read(refs[1])];
       const partialText = report([refs[1]]);
@@ -103,12 +107,12 @@ async function main() {
     await test('ordinary editing cannot delete a whole resource as a patch workaround', async () => {
       const {CodexSessionService}=require('../src/main/codex-runtime/codexSessionService');
       const workspaceRoot=path.join(root,'deletion-guard');
-      const run={runId:'delete-guard',conversationId:'delete-conversation',workspace:{root:workspaceRoot},nativeFileItems:new Map(),taskConstraints:taskConstraintsFor('修改当前章节，只清理格式','',{})};
-      const receiver={notificationQueue:Promise.resolve(),_runForProtocolParams:()=>run,ledger:{record:async()=>{}},runRecords:new Map(),_emitEvent:()=>{},_rejectNativeApproval:CodexSessionService.prototype._rejectNativeApproval};
+      const run={runId:'delete-guard',conversationId:'delete-conversation',workspace:{root:workspaceRoot},nativeFileItems:new Map(),taskConstraints:scriptedConstraints('修改当前章节，只清理格式','',{})};
+      const receiver={activeRuns:new Map(),_syncDeclaredRequirements:async()=>{},notificationQueue:Promise.resolve(),_runForProtocolParams:()=>run,ledger:{record:async()=>{}},runRecords:new Map(),_emitEvent:()=>{},_rejectNativeApproval:CodexSessionService.prototype._rejectNativeApproval};
       await assert.rejects(CodexSessionService.prototype._handleServerRequest.call(receiver,'item/fileChange/requestApproval',{itemId:'delete-patch',fileChanges:[{path:path.join(workspaceRoot,'chapters/chapter-001.md'),kind:{type:'delete'},diff:'原文'}]}),e=>e.code==='task_delete_not_requested');
-      assert.equal(taskConstraintsFor('删除当前章节','mana-fiction-writing',{}).allowResourceDeletion,true);
-      assert.equal(taskConstraintsFor('修改当前章节，不要删除章节','',{}).allowResourceDeletion,false);
-      assert.equal(taskConstraintsFor('修改当前章节，不删除章节，也不允许删除角色卡','',{}).allowResourceDeletion,false);
+      assert.equal(scriptedConstraints('删除当前章节','mana-fiction-writing',{}).allowResourceDeletion,true);
+      assert.equal(scriptedConstraints('修改当前章节，不要删除章节','',{}).allowResourceDeletion,false);
+      assert.equal(scriptedConstraints('修改当前章节，不删除章节，也不允许删除角色卡','',{}).allowResourceDeletion,false);
     });
     await test('timeline checks handle canonical boat durations and never assume missing data feasible', async () => {
       const check=args=>getToolByName('check_timeline_feasibility').handler(args).then(r=>r.structuredContent);
@@ -158,13 +162,13 @@ async function main() {
     });
     await test('character form preserves object relationships and extended relationship and skin fields', async () => {
       const source = await fs.readFile(path.join(__dirname, '../src/components/CharacterEditDialog.jsx'), 'utf8');
-      const body = source.slice(source.indexOf('  const [draft'), source.indexOf('\n  return (', source.indexOf('export function CharacterEditDialog')));
-      const split = source.slice(source.indexOf('function splitList'), source.indexOf('\nfunction Field'));
+      const body = source.slice(source.indexOf('  const cacheKey'), source.indexOf('\n  return (', source.indexOf('export function CharacterEditDialog')));
+      const { createCharacterDraft, finishCharacterDraft } = await import('../src/components/characterFormDraft.mjs');
       for (const relationships of [{ su: '相互信任' }, [{ with: '苏绾', type: '信任', evidence: '共同脱险', confidence: 0.9 }]]) {
         const character = { id: 'lin', name: '林岚', relationships, skins: [{ name: '雨衣', custom: '保留字段' }] };
-        await vm.runInNewContext('(async()=>{' + split + '\n' + body + '\nawait submit();})()', { character, GENDER_OPTIONS: [], useState: init => [typeof init === 'function' ? init() : init, () => {}], onSave: value => data.writeCharacter(entry.dir, value) });
+        await vm.runInNewContext('(async()=>{' + body + '\nawait submit();})()', { character, draftIdentity: 'test-' + JSON.stringify(relationships), formDrafts: new Map(), createCharacterDraft, finishCharacterDraft, GENDER_OPTIONS: [], useState: init => [typeof init === 'function' ? init() : init, () => {}], onSave: value => data.writeCharacter(entry.dir, value) });
         const saved = await data.readCharacter(entry.dir, 'lin');
-        assert.equal(saved.relationships.length, 1);
+        assert.deepEqual(saved.relationships, character.relationships);
         assert.equal(saved.skins[0].custom, '保留字段');
         if (Array.isArray(relationships)) assert.equal(saved.relationships[0].evidence, '共同脱险');
       }
@@ -181,23 +185,9 @@ async function main() {
       await data.deleteCharacterMemory(entry.dir, 'legacy_a');
       assert.equal((await data.readCharacterMemory(entry.dir, 'legacy+a')).factsKnown[0].summary, '旧文件');
     });
-    await test('negative review clauses and role driven writing preserve user intent', async () => {
-      assert.equal(taskConstraintsFor('写下一章，不要自查全书', '', {}).reviewRequired, false);
-      assert.equal(taskConstraintsFor('审校本章，不必审校全书', '', { resourceRef: refs[0] }).reviewScope, 'target_resources');
-      const payload = await deriveRequirements({ text: '进入角色驱动模式，继续写下一章' });
-      assert.equal(payload.skillName, 'mana-character-roleplay');
-      assert.equal(payload.taskConstraints.operation, 'write');
-      assert.equal(taskConstraintsFor('进入角色驱动模式，在新对话里接续第二章写下一章', '', {}).operation,'write');
-      assert.equal(taskConstraintsFor('写下一章，不用写完整结局，不要写2000字', '', {}).requiresCompleteEnding, false);
-      assert.equal(taskConstraintsFor('写下一章，不要写2000字', '', {}).minBodyCjk, null);
-      assert.equal(taskConstraintsFor('检查角色性别与世界观一致性', '', {}).reviewRequired, true);
-      assert.equal((await deriveRequirements({ text: '不要角色驱动，写下一章' })).skillName, undefined);
-      assert.equal(taskConstraintsFor('写下一章，写后自我筛查', '', {}).reviewRequired, true);
-      const newChapter = taskConstraintsFor('使用传统写作模式，写1500—2000字，保存为新章节。写后自查人物、世界规则和本章收束', '', {});
-      assert.equal(newChapter.wordCountScope, 'new_writing');
-      assert.equal(newChapter.reviewScope, 'saved_resources');
+    await test('bound review scope preserves explicitly excluded source kinds', async () => {
       await data.writeWorld(entry.dir, { lore: '测试世界观' });
-      const partial = taskConstraintsFor('审校本章，不用检查世界观', '', { resourceRef: refs[0] });
+      const partial = scriptedConstraints('审校本章，不用检查世界观', '', { resourceRef: refs[0] });
       await bindRequirements(entry, partial, '审校本章，不用检查世界观');
       assert.equal(partial.reviewSourceKinds.includes('world'), false);
     });

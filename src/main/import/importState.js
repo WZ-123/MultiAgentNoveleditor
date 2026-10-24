@@ -95,7 +95,7 @@ function apply(current, command, p = {}) {
       if (['unresolved_conflicts', 'stale_import_review'].includes(e.code) && !r.commitDecision) { r.error = { code: e.code, message: e.message, phase }; r.retryable = true; break; }
       if ((e.code === 'cancelled' || e.name === 'AbortError') && !r.commitDecision) return apply(r, 'cancel');
       transition(r, r.commitDecision || e.retryable === true ? 'interrupted' : 'failed');
-      r.error = { code: e.code || 'import_failed', message: e.message, phase }; r.retryable = !!r.commitDecision || e.retryable !== false; break;
+      r.error = { code: e.code || 'import_failed', message: e.message, phase, ...(e.recovery ? { recovery: e.recovery } : {}) }; r.retryable = !!r.commitDecision || e.retryable !== false; break;
     }
     default: throw error(`unknown import command: ${command}`);
   }

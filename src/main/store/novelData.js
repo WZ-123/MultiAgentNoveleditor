@@ -49,7 +49,7 @@ function _cloneStructuredValue(value) {
   if (Array.isArray(value)) return value.map((item) => _cloneStructuredValue(item));
   if (_isPlainObject(value)) {
     const out = {};
-    for (const [key, item] of Object.entries(value)) out[key] = _cloneStructuredValue(item);
+    for (const [key, item] of Object.entries(value)) Object.defineProperty(out, key, { value: _cloneStructuredValue(item), enumerable: true, writable: true, configurable: true });
     return out;
   }
   return value;
@@ -105,22 +105,6 @@ function _parseRawCharacter(value) {
   }
 }
 
-function _mergeStringArrays(...lists) {
-  const out = [];
-  const seen = new Set();
-  for (const list of lists) {
-    for (const item of Array.isArray(list) ? list : []) {
-      const safe = _cleanStr(item);
-      if (!safe) continue;
-      const key = safe.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(safe);
-    }
-  }
-  return out;
-}
-
 function _deepMergePatch(baseValue, patchValue) {
   if (Array.isArray(patchValue)) return patchValue.map((item) => _cloneStructuredValue(item));
   if (!_isPlainObject(patchValue)) return _cloneStructuredValue(patchValue);
@@ -134,131 +118,34 @@ function _deepMergePatch(baseValue, patchValue) {
   for (const [key, value] of Object.entries(patchValue)) {
     if (key === '__delete') continue;
     if (_isPlainObject(value)) {
-      next[key] = _deepMergePatch(next[key], value);
+      Object.defineProperty(next, key, { value: _deepMergePatch(_hasOwn(next, key) ? next[key] : undefined, value), enumerable: true, writable: true, configurable: true });
       continue;
     }
-    next[key] = _cloneStructuredValue(value);
+    Object.defineProperty(next, key, { value: _cloneStructuredValue(value), enumerable: true, writable: true, configurable: true });
   }
 
   return next;
 }
 
-function _pickFirstString(...values) {
-  for (const value of values) {
-    const text = _cleanStr(value);
-    if (text) return text;
-  }
-  return '';
-}
-
-function _pickRicherString(primary, secondary) {
-  const left = _cleanStr(primary);
-  const right = _cleanStr(secondary);
-  if (!left) return right;
-  if (!right) return left;
-  if (right.length > left.length + 20) return right;
-  return left;
-}
-
-function _extractQuotesFromText(text) {
-  const source = _cleanStr(text);
-  if (!source) return '';
-  const matches = [];
-  const patterns = [/[“\"]([^”\"\n]{2,80})[”\"]/g, /「([^」\n]{2,80})」/g, /'([^'\n]{2,80})'/g];
-  for (const pattern of patterns) {
-    let match;
-    while ((match = pattern.exec(source))) {
-      const quote = _cleanStr(match[1]);
-      if (quote && !matches.includes(quote)) matches.push(quote);
-      if (matches.length >= 3) break;
-    }
-    if (matches.length >= 3) break;
-  }
-  return matches.join('；');
-}
-
-function _normalizeAttributesMap(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-  const out = {};
-  for (const [key, raw] of Object.entries(value)) {
-    const safeKey = _cleanStr(key);
-    const safeValue = _cleanStr(raw);
-    if (safeKey && safeValue) out[safeKey] = safeValue;
-  }
-  return out;
-}
-
-function _attributesToSummary(attributes, preferredKeys) {
-  const parts = [];
-  for (const key of preferredKeys) {
-    const value = _cleanStr(attributes[key]);
-    if (!value) continue;
-    parts.push(`${key}：${value}`);
-  }
-  return parts.join('；');
-}
-
-function normalizeCharacter(character) {
-  if (!character || typeof character !== 'object' || Array.isArray(character)) return null;
-
-  const raw = _parseRawCharacter(character.__raw);
+// __raw is an immutable source artifact. Only a legacy card without the
+// normalization marker may project missing fields once; explicit empty values
+// are authoritative. Attribute prose never supplies another semantic field.
+function normalizeCharacter(character, options = {}) {
+  if (!_isPlainObject(character)) return null;
+  const raw = options.migrateLegacy === false || character.normalizationVersion === 2 ? null : _parseRawCharacter(character.__raw);
   const next = { ...(raw || {}), ...character };
-  const rawAttributes = _normalizeAttributesMap(raw?.attributes);
-  const attributes = _normalizeAttributesMap(next.attributes);
-  const mergedAttributes = { ...rawAttributes, ...attributes };
-  const aliasList = _mergeStringArrays(raw?.aliases, next.aliases);
-  const explicitName = _pickFirstString(next.name, raw?.name);
-  const originalName = _pickFirstString(next.originalName, raw?.originalName);
-  const safeId = _pickFirstString(character.id, raw?.id, next.id);
-  const derivedName = explicitName
-    || originalName
-    || aliasList[0]
-    || (!_isGeneratedCharacterId(safeId) ? safeId : '')
-    || '未命名角色';
-
-  next.aliases = aliasList;
-  next.attributes = mergedAttributes;
-  next.name = derivedName;
-  next.id = assertEntityId(safeId || _slugifyCharacterId(derivedName));
-  next.role = _pickFirstString(next.role, raw?.role, mergedAttributes.定位, mergedAttributes.身份, mergedAttributes.职务, next.faction, raw?.faction);
-  next.faction = _pickFirstString(next.faction, raw?.faction);
-  next.gender = _pickFirstString(next.gender, raw?.gender, raw?.sex, mergedAttributes.性别);
-  next.age = _pickFirstString(next.age, raw?.age, mergedAttributes.年龄);
-  next.sourceWork = _pickFirstString(next.sourceWork, raw?.sourceWork);
-  next.originalName = originalName;
-  next.bio = _pickRicherString(next.bio, raw?.bio);
-  next.appearance = _pickFirstString(
-    next.appearance,
-    raw?.appearance,
-    mergedAttributes.外貌,
-    mergedAttributes.外形,
-    mergedAttributes.形象,
-    _attributesToSummary(mergedAttributes, ['年龄', '职业', '籍贯', '驻所'])
-  );
-  next.personality = _pickFirstString(
-    next.personality,
-    raw?.personality,
-    mergedAttributes.性格,
-    mergedAttributes.特点,
-    mergedAttributes.人设,
-    mergedAttributes.战斗风格,
-    mergedAttributes.语言特点
-  );
-  next.background = _pickFirstString(
-    next.background,
-    raw?.background,
-    next.bio,
-    mergedAttributes.生前身份,
-    mergedAttributes.死亡原因,
-    mergedAttributes.现存形态
-  );
-  next.quotes = _pickFirstString(
-    next.quotes,
-    raw?.quotes,
-    mergedAttributes.自称,
-    _extractQuotesFromText(next.bio)
-  );
-
+  const name = _cleanStr(next.name) || _cleanStr(next.originalName)
+    || (!_isGeneratedCharacterId(next.id) ? _cleanStr(next.id) : '') || '未命名角色';
+  next.id = assertEntityId(_cleanStr(next.id) || _slugifyCharacterId(name));
+  next.name = _hasOwn(next, 'name') ? _cleanStr(next.name) : name;
+  for (const key of ['role', 'faction', 'gender', 'age', 'sourceWork', 'originalName', 'bio', 'appearance', 'personality', 'background', 'quotes']) {
+    next[key] = typeof next[key] === 'string' ? next[key] : _cleanStr(next[key]);
+  }
+  next.aliases = _hasOwn(next, 'aliases') ? _cloneStructuredValue(next.aliases) : [];
+  if (!Array.isArray(next.aliases) || next.aliases.some(value => typeof value !== 'string')) throw new Error('character.aliases must be an array of strings');
+  next.attributes = _hasOwn(next, 'attributes') ? _cloneStructuredValue(next.attributes) : {};
+  if (!_isPlainObject(next.attributes)) throw new Error('character.attributes must be an object');
+  next.normalizationVersion = 2;
   return next;
 }
 
@@ -489,26 +376,29 @@ function characterMemoryPath(novelDir, characterId) {
 
 async function storedCharacterMemory(novelDir, characterId) {
   const id = _cleanStr(characterId);
-  const memory = await readJson(characterMemoryPath(novelDir, id), null);
-  if (memory) {
+  const missing = Symbol('missing memory');
+  const memory = await readJson(characterMemoryPath(novelDir, id), missing);
+  if (memory !== missing) {
+    normalizeCharacterMemory(memory, id);
     if (memory.characterId !== id) throw new Error(`角色记忆身份不匹配：${id}`);
     return memory;
   }
   const legacy = path.join(novelPaths(novelDir).characters, `${id.replace(/[^\w.\-\u4e00-\u9fff]/gu, '_')}.memory.json`);
-  const previous = await readJson(legacy, null);
+  const previous = await readJson(legacy, missing);
+  if (previous !== missing && !_isPlainObject(previous)) throw new Error('legacy characterMemory must be an object');
   // Never borrow another character's legacy file, even if the sanitized IDs collide.
   return previous?.characterId === id ? previous : null;
 }
 
 function normalizeCharacterMemory(memory, characterId) {
   const base = emptyCharacterMemory(characterId || memory?.characterId || '');
-  const next = memory && typeof memory === 'object' && !Array.isArray(memory)
-    ? { ...base, ...memory }
-    : base;
+  if (!_isPlainObject(memory)) throw new Error('characterMemory must be an object');
+  if (characterId && _hasOwn(memory, 'characterId') && memory.characterId !== characterId) throw new Error('characterMemory.characterId mismatch');
+  const next = { ...base, ...memory };
   next.schemaVersion = 1;
   next.characterId = _cleanStr(next.characterId) || base.characterId;
   for (const key of ['factsKnown', 'emotionalMemory', 'relationshipDeltas', 'unresolvedIntentions', 'privateMisbeliefs']) {
-    next[key] = Array.isArray(next[key]) ? next[key] : [];
+    if (!Array.isArray(next[key]) || next[key].some(item => !_isPlainObject(item))) throw new Error(`characterMemory.${key} must be an array of objects`);
   }
   next.lastUpdatedChapterRef = _cleanStr(next.lastUpdatedChapterRef);
   return next;
@@ -516,7 +406,7 @@ function normalizeCharacterMemory(memory, characterId) {
 
 async function readCharacterMemory(novelDir, characterId) {
   const memory = await storedCharacterMemory(novelDir, characterId);
-  return normalizeCharacterMemory(memory, characterId);
+  return memory == null ? emptyCharacterMemory(characterId) : normalizeCharacterMemory(memory, characterId);
 }
 
 async function characterMemoryExists(novelDir, characterId) {
@@ -553,6 +443,7 @@ async function writeCharacterMemory(novelDir, memory) {
 }
 
 async function patchCharacterMemory(novelDir, characterId, patch = {}) {
+  normalizeCharacterMemory(patch, characterId); // Validate before any append or write.
   const current = await readCharacterMemory(novelDir, characterId);
   const next = { ...current, ...(patch && typeof patch === 'object' ? patch : {}) };
   next.characterId = current.characterId || _cleanStr(characterId);
@@ -990,17 +881,26 @@ async function auditAssets(novelDir) {
 // ---------------- Timeline ----------------
 
 function normalizeTimelineEvent(event, fallback = {}) {
+  if (!_isPlainObject(event) || !_isPlainObject(fallback)) throw new Error('timeline event must be an object');
+  if (event.schemaVersion != null && ![1, 2].includes(event.schemaVersion)) throw new Error('unsupported timeline schema version');
+  const source = { ...fallback, ...event };
+  const own = (key, legacy) => _hasOwn(source, key) ? source[key] : legacy;
+  const participants = own('participants', source.involvedCharacters ?? []);
+  if (!Array.isArray(participants)) throw new Error('timeline participants must be an array');
+  const description = own('description', source.event ?? source.title ?? '');
+  if (typeof description !== 'string') throw new Error('timeline description must be text');
   return {
-    schemaVersion: 1,
-    id: event?.id || fallback.id || generateId('evt'),
-    chapterRef: event?.chapterRef ?? fallback.chapterRef ?? null,
-    when: event?.when ?? fallback.when ?? null,
-    where: event?.where ?? fallback.where ?? null,
-    participants: Array.isArray(event?.participants) ? event.participants : (Array.isArray(fallback.participants) ? fallback.participants : []),
-    description: event?.description ?? fallback.description ?? '',
-    physical: event?.physical ?? fallback.physical ?? null,
-    communication: event?.communication ?? fallback.communication ?? null,
-    ts: event?.ts || fallback.ts || new Date().toISOString(),
+    ...source,
+    schemaVersion: 2,
+    id: source.id || generateId('evt'),
+    chapterRef: own('chapterRef', source.chapter ?? null),
+    when: own('when', source.timestamp ?? ([source.date, source.time].filter(Boolean).join(' ') || null)),
+    where: own('where', null),
+    participants,
+    description,
+    physical: own('physical', null),
+    communication: own('communication', null),
+    ts: source.ts || new Date().toISOString(),
   };
 }
 
@@ -1029,9 +929,22 @@ function timelineSemanticKey(event) {
   });
 }
 
-async function listTimeline(novelDir) {
+// Search must retain physical-line diagnostics without rewriting legacy events.
+function timelineSearchRecordError(event) {
+  if (!_isPlainObject(event)) return '时间线记录必须是对象';
+  for (const field of ['id', 'title', 'description', 'event']) {
+    if (['title', 'event'].includes(field) && event[field] == null) continue;
+    if (_hasOwn(event, field) && typeof event[field] !== 'string') return `时间线 ${field} 必须是文本`;
+  }
+  if (!['id', 'title', 'description', 'event'].some(field => typeof event[field] === 'string' && event[field].trim())) return '时间线记录缺少身份或事件文本';
+  if (_hasOwn(event, 'participants') && (!Array.isArray(event.participants) || event.participants.some(value => typeof value !== 'string'))) return '时间线 participants 必须是文本数组';
+  return null;
+}
+
+async function listTimeline(novelDir, options = {}) {
   const np = novelPaths(novelDir);
-  return readJsonl(np.timelineEvents);
+  const { validateRecords = false, ...readOptions } = options;
+  return readJsonl(np.timelineEvents, { ...readOptions, ...(validateRecords ? { validate: timelineSearchRecordError } : {}) });
 }
 
 async function appendTimelineEvent(novelDir, event) {
@@ -1064,6 +977,17 @@ async function updateTimelineEvent(novelDir, id, patch) {
     await atomicWriteFile(np.timelineEvents, content ? `${content}\n` : '', 'utf8');
     return next;
   });
+}
+
+async function replaceTimelineEvent(novelDir, id, value) {
+  const np = ensureNovelLayout(novelDir);
+  const events = await readJsonl(np.timelineEvents);
+  if (value !== null && value?.id !== id) throw new Error('timeline identity mismatch');
+  const index = events.findIndex(event => event.id === id);
+  if (value === null) { if (index >= 0) events.splice(index, 1); }
+  else if (index >= 0) events[index] = normalizeTimelineEvent(value);
+  else events.push(normalizeTimelineEvent(value));
+  await atomicWriteFile(np.timelineEvents, events.map(event => JSON.stringify(event)).join('\n') + (events.length ? '\n' : ''), 'utf8');
 }
 
 async function replaceTimeline(novelDir, events) {
@@ -1294,7 +1218,7 @@ async function writeOutlineNodes(novelDir, nodes) {
   // Write structured JSON (for MCP tools like read_outline_nodes)
   await writeJson(np.outlineNodes, { schemaVersion: 1, nodes: nodeList });
 
-  // Also write readable Markdown to main.md for the App UI to display.
+  // The readable master uses the same physical file as the editor and MCP.
   // Nodes with level field: 1=卷, 2=节, 3=章 (default). Generates hierarchical
   // headings so the outline is browsable in the sidebar and DataTabContent.
   let mdLines = [];
@@ -1310,7 +1234,7 @@ async function writeOutlineNodes(novelDir, nodes) {
     mdLines.push(`${heading} ${title}${chars}${setting}${location}${pov}${summary}`);
   }
   const mdContent = `# 总大纲\n\n${mdLines.join('\n\n')}\n`;
-  await atomicWriteFile(np.outlineMain, mdContent, 'utf8');
+  await writeOutlineMaster(novelDir, mdContent);
   return { ok: true };
 }
 
@@ -1554,7 +1478,6 @@ function _pad(n) {
  * - outlines/volume-XXX/section-YYY/outline.md — 节大纲
  * - outlines/volume-XXX/section-YYY/chapter-ZZZ.md — 章大纲（最详细，含场景级 nodes + writingNotes）
  * 同时写回 nodes.json 作为聚合缓存（供 MCP read_outline_nodes 使用）
- * 同时写回 main.md 保持旧 UI 兼容
  * @param {string} novelDir
  * @param {object} hierarchy - HierarchicalOutline
  */
@@ -1564,8 +1487,7 @@ async function writeHierarchicalOutline(novelDir, hierarchy) {
 
   if (!hierarchy || !Array.isArray(hierarchy.volumes)) {
     // Write empty master outline
-    await atomicWriteFile(np.outlineMaster, '# 总大纲\n', 'utf8');
-    await atomicWriteFile(np.outlineMain, '# 总大纲\n', 'utf8');
+    await writeOutlineMaster(novelDir, '# 总大纲\n');
     await writeJson(np.outlineNodes, { schemaVersion: 1, nodes: [] });
     return { ok: true, nodeCount: 0 };
   }
@@ -1629,13 +1551,10 @@ async function writeHierarchicalOutline(novelDir, hierarchy) {
 
   // Write master outline
   const masterMd = _masterToMd(hierarchy.master || []);
-  await atomicWriteFile(np.outlineMaster, masterMd, 'utf8');
+  await writeOutlineMaster(novelDir, masterMd);
 
   // Write aggregated nodes.json (MCP backward compat)
   await writeJson(np.outlineNodes, { schemaVersion: 1, nodes: allNodes });
-
-  // Write main.md (legacy UI compat)
-  await atomicWriteFile(np.outlineMain, masterMd, 'utf8');
 
   return { ok: true, nodeCount: allNodes.length };
 }
@@ -1645,9 +1564,21 @@ async function writeHierarchicalOutline(novelDir, hierarchy) {
  * @param {string} novelDir
  * @returns {Promise<string>}
  */
-async function readOutlineMaster(novelDir) {
+async function resolveOutlineMasterPath(novelDir) {
   const np = novelPaths(novelDir);
-  try { return await fs.readFile(np.outlineMaster, 'utf8'); }
+  for (const file of [np.outlineMaster, np.outlineMain]) {
+    await assertContainedFile(novelDir, file);
+    try { await fs.access(file); return file; }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  return np.outlineMaster;
+}
+async function writeOutlineMaster(novelDir, text) {
+  ensureNovelLayout(novelDir);
+  await atomicWriteFile(await resolveOutlineMasterPath(novelDir), text, 'utf8');
+}
+async function readOutlineMaster(novelDir) {
+  try { return await fs.readFile(await resolveOutlineMasterPath(novelDir), 'utf8'); }
   catch (err) { if (err.code === 'ENOENT') return ''; throw err; }
 }
 
@@ -1769,9 +1700,23 @@ async function readChapterRaw(novelDir, name) {
   }
 }
 
+// Deletion generations live with the existing receipts, including after receipt
+// history is pruned. A recreated filename must not accept its predecessor's draft.
+function chapterDeletionGenerations(ledger) {
+  const generations = {};
+  for (const receipt of ledger.receipts || []) {
+    if (receipt.deleted && receipt.name) generations[receipt.name] = `deleted:${receipt.commandId}`;
+  }
+  return { ...generations, ...ledger.generations };
+}
+async function readChapterGeneration(novelDir, name) {
+  const ledger = await readJson(_chapterDeleteReceiptFile(novelDir), { receipts: [] });
+  return chapterDeletionGenerations(ledger)[name] || 'initial';
+}
+
 /**
  * Read chapter and return both content (body without frontmatter) and metadata.
- * @returns {{ content: string, metadata: object|null }}
+ * @returns {{ content: string, metadata: object|null, exists: boolean }}
  */
 async function readChapterWithMeta(novelDir, name) {
   const np = novelPaths(novelDir);
@@ -1779,9 +1724,9 @@ async function readChapterWithMeta(novelDir, name) {
   try {
     const raw = await fs.readFile(path.join(np.chapters, safeName), 'utf8');
     const { metadata, body } = parseFrontmatter(raw);
-    return { content: metadata ? body : raw, metadata };
+    return { content: metadata ? body : raw, metadata, exists: true, generation: await readChapterGeneration(novelDir, safeName) };
   } catch (err) {
-    if (err.code === 'ENOENT') return { content: '', metadata: null };
+    if (err.code === 'ENOENT') return { content: '', metadata: null, exists: false, generation: await readChapterGeneration(novelDir, safeName) };
     throw err;
   }
 }
@@ -1846,9 +1791,11 @@ async function readChapterMeta(novelDir, name) {
 
 async function listChapterMetas(novelDir) {
   const chapters = await listChapters(novelDir);
+  const generations = chapterDeletionGenerations(await readJson(_chapterDeleteReceiptFile(novelDir), { receipts: [] }));
   const entries = await Promise.all(chapters.map(async (chapter) => {
     const head = await _readChapterHead(chapter.path, 0, 4096);
-    return _extractChapterMetaFromHead(head, chapter.name);
+    const meta = _extractChapterMetaFromHead(head, chapter.name);
+    return meta && { ...meta, generation: generations[chapter.name] || 'initial' };
   }));
   return entries.filter(Boolean).sort((a, b) => a.fileName.localeCompare(b.fileName));
 }
@@ -1881,8 +1828,15 @@ async function writeChapterWithMeta(novelDir, name, content, metadata) {
   let existingRaw = null;
   try { existingRaw = await fs.readFile(file, 'utf8'); }
   catch (error) { if (error?.code !== 'ENOENT') throw error; }
+  const generation = await readChapterGeneration(novelDir, safe);
   if (arguments.length >= 5) {
     const options = arguments[4] || {};
+    if (_hasOwn(options, 'expectedGeneration') && options.expectedGeneration !== generation) {
+      throw Object.assign(new Error('chapter snapshot mismatch: 原章节已被删除并重建，请核对新资源后重新确认'), { code: 'chapter_generation_conflict' });
+    }
+    if (typeof options.expectedExists === 'boolean' && (existingRaw !== null) !== options.expectedExists) {
+      throw Object.assign(new Error('chapter snapshot mismatch: 章节已删除或已被其他操作创建，请重新确认'), { code: 'chapter_existence_conflict' });
+    }
     if (_hasOwn(options, 'verifiedContentHash') && chapterContentHash(sanitizedContent) !== options.verifiedContentHash) {
       throw new Error('chapter verification hash mismatch: content changed after the verified preview was created');
     }
@@ -1896,6 +1850,8 @@ async function writeChapterWithMeta(novelDir, name, content, metadata) {
   }
   let output;
   const existingParsed = existingRaw == null ? null : parseFrontmatter(existingRaw);
+  // Metadata updates are partial; unmentioned extension fields remain owned by the file.
+  if (existingParsed?.metadata) metadata = { ...existingParsed.metadata, ...(metadata || {}) };
   const sameMetadata = existingParsed?.metadata && JSON.stringify(existingParsed.metadata) === JSON.stringify(metadata || {});
   if (sameMetadata) {
     const bodyStart = existingRaw.length - existingParsed.body.length;
@@ -1904,7 +1860,7 @@ async function writeChapterWithMeta(novelDir, name, content, metadata) {
     output = serializeFrontmatter(metadata || {}, sanitizedContent);
   }
   const receipt = await atomicWriteFile(file, output);
-  return { name: safe, path: file, contentHash: receipt.contentHash, bytes: receipt.bytes };
+  return { name: safe, path: file, contentHash: receipt.contentHash, bytes: receipt.bytes, generation };
 }
 
 function _safeChapterRevisionStem(name) {
@@ -1933,25 +1889,8 @@ async function createChapterRevision(novelDir, name, content, metadata = null, o
   const now = new Date();
   const paths = _chapterRevisionPaths(novelDir, safeName);
   await fs.mkdir(paths.snapshots, { recursive: true });
-  const existing = await readJsonl(paths.index);
-  const latest = existing[existing.length - 1] || null;
 
-  if (source === 'autosave' && latest?.source === 'autosave') {
-    const latestTs = Date.parse(latest.updatedAt || latest.createdAt || '');
-    if (Number.isFinite(latestTs) && now.getTime() - latestTs < 5 * 60 * 1000 && latest.snapshotFile) {
-      const updatedEntry = {
-        ...latest,
-        updatedAt: now.toISOString(),
-        contentLength: String(content || '').length,
-        label: _cleanStr(options.revisionLabel) || latest.label || '自动保存',
-        metadata: metadata || null,
-      };
-      await atomicWriteFile(path.join(paths.snapshots, latest.snapshotFile), serializeFrontmatter(metadata || {}, String(content ?? '')));
-      await _writeJsonlFile(paths.index, [...existing.slice(0, -1), updatedEntry]);
-      return updatedEntry;
-    }
-  }
-
+  // Revision IDs identify immutable preview bytes, including autosaves.
   const revisionId = `${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const snapshotFile = `${revisionId}.md`;
   const entry = {
@@ -1991,15 +1930,23 @@ async function readChapterRevision(novelDir, name, revisionId) {
   const { metadata, body } = parseFrontmatter(raw);
   return {
     entry,
+    previewHash: contentHashExact(raw),
+    targetGeneration: await readChapterGeneration(novelDir, safeName),
+    targetHash: require('./projectTransactions').hash(await fs.readFile(chapterPath(novelDir, safeName)).catch(error => { if (error.code === 'ENOENT') return null; throw error; })),
     content: metadata ? body : raw,
     metadata: metadata || entry.metadata || null,
   };
 }
 
-async function restoreChapterRevision(novelDir, name, revisionId) {
+async function restoreChapterRevision(novelDir, name, revisionId, options = {}) {
   const safeName = assertChapterName(name);
   const revision = await readChapterRevision(novelDir, safeName, revisionId);
-  const result = await writeChapterWithMeta(novelDir, safeName, revision.content || '', revision.metadata || null);
+  if (!options.previewHash || revision.previewHash !== options.previewHash || typeof options.baseContent !== 'string') throw new Error('历史预览版本已变化或缺少正文基线，请重新选择');
+  if (!options.targetHash || options.targetHash !== revision.targetHash) throw new Error('chapter snapshot mismatch: 正文或元数据在历史预览后已变化，请重新选择');
+  const result = await writeChapterWithMeta(novelDir, safeName, revision.content || '', revision.metadata || null, {
+    baseContent: options.baseContent, expectedExists: true,
+    ...(typeof options.targetGeneration === 'string' ? { expectedGeneration: options.targetGeneration } : {}),
+  });
   const restoredRevision = await createChapterRevision(novelDir, safeName, revision.content || '', revision.metadata || null, {
     source: 'restore',
     revisionLabel: `恢复 ${revision.entry?.label || revision.entry?.id || ''}`.trim(),
@@ -2022,6 +1969,7 @@ async function deleteChapter(novelDir, name, options = {}) {
   const receiptFile = _chapterDeleteReceiptFile(novelDir);
   return withMutex(receiptFile, async () => {
     const ledger = await readJson(receiptFile, { schemaVersion: 1, receipts: [] });
+    ledger.generations = chapterDeletionGenerations(ledger);
     const previous = (ledger.receipts || []).find((receipt) => receipt.commandId === commandId);
     if (previous) return previous;
 
@@ -2067,10 +2015,62 @@ async function deleteChapter(novelDir, name, options = {}) {
       reason: 'deleted', treeChanged: true, revisionId: revision?.id || null,
       beforeHash, deletedAt: new Date().toISOString(),
     };
+    ledger.generations[safeName] = `deleted:${commandId}`;
     ledger.receipts = [...(ledger.receipts || []), receipt].slice(-500);
     await writeJson(receiptFile, ledger, { mode: 0o600 });
     return receipt;
   });
+}
+
+// Called inside the same project transaction as single-chapter deletion.
+// The confirmed tree and file set are prerequisites, never positional guesses.
+async function deleteStructure(novelDir, request = {}) {
+  const { volumeId, sectionId, baseStructure, chapterFiles, commandId } = request;
+  if (request.confirmed !== true || !commandId || !volumeId || !Array.isArray(chapterFiles)) {
+    throw new Error('删除卷/节需要确认、稳定身份和章节集合');
+  }
+  const receiptFile = path.join(ensureNovelLayout(novelDir).mana, 'structure-delete-receipts.json');
+  const fingerprint = contentHashExact(JSON.stringify({ volumeId, sectionId, baseStructure, chapterFiles }));
+  const ledger = await readJson(receiptFile, { receipts: [] });
+  const previous = ledger.receipts.find(r => r.commandId === commandId);
+  if (previous) {
+    if (previous.fingerprint !== fingerprint) throw new Error('删除命令 commandId 已用于其他目标');
+    return previous;
+  }
+  const metaFile = novelPaths(novelDir).novelMeta;
+  const meta = await readJson(metaFile, null);
+  // Compare the same recovered membership the user saw, for old and v2 projects.
+  // Raw duplicate claims remain an error; recovery must not grant deletion ownership.
+  const rawFiles = (meta?.structure?.volumes || []).flatMap(v => (v.sections || []).flatMap(s => s.chapterFiles || []));
+  if (new Set(rawFiles).size !== rawFiles.length) throw new Error('章节归属冲突，不能删除');
+  const { serializeNovelStructure, restoreNovelStructure } = await import('../../domain/novelStructure.mjs');
+  const currentStructure = meta ? serializeNovelStructure({ volumes: restoreNovelStructure(meta.structure, await listChapterMetas(novelDir)) }) : null;
+  if (!meta || !baseStructure || baseStructure.version !== 2 || JSON.stringify(currentStructure) !== JSON.stringify(baseStructure)) {
+    throw new Error('卷节结构已变化，请重新打开项目后确认删除');
+  }
+  const volumes = currentStructure.volumes;
+  const volume = volumes.find(v => v.id === volumeId);
+  const section = sectionId ? volume?.sections.find(s => s.id === sectionId) : null;
+  if (!volume || (sectionId && !section)) throw new Error('删除目标已不存在');
+  const targetSections = sectionId ? [section] : volume.sections;
+  const files = targetSections.flatMap(s => s.chapterFiles || []);
+  if (new Set(files).size !== files.length || JSON.stringify([...files].sort()) !== JSON.stringify([...chapterFiles].sort())) {
+    throw new Error('删除章节集合已变化，请重新确认');
+  }
+  const elsewhere = volumes.flatMap(v => v.sections.filter(s => !targetSections.includes(s)).flatMap(s => s.chapterFiles || []));
+  if (files.some(f => elsewhere.includes(f))) throw new Error('章节归属冲突，不能删除');
+  const deletedFiles = [];
+  for (const file of files) {
+    const result = await deleteChapter(novelDir, file, { confirmed: true, commandId: `${commandId}:${file}` });
+    if (result.deleted) deletedFiles.push(file);
+  }
+  const structure = { ...currentStructure, volumes: sectionId
+    ? volumes.map(v => v.id === volumeId ? { ...v, sections: v.sections.filter(s => s.id !== sectionId) } : v)
+    : volumes.filter(v => v.id !== volumeId) };
+  await writeJson(metaFile, { ...meta, structure, updatedAt: new Date().toISOString() });
+  const receipt = { commandId, fingerprint, volumeId, sectionId: sectionId || null, structure, deletedFiles, removedFiles: files, committedAt: new Date().toISOString() };
+  await writeJson(receiptFile, { receipts: [...ledger.receipts, receipt].slice(-500) });
+  return receipt;
 }
 
 function _findLiteralRanges(haystack, needle) {
@@ -2393,17 +2393,23 @@ async function computeNextInsertNameForNovel(novelDir, afterFileName) {
 
 // ---------------- World / lore ----------------
 
-async function readWorld(novelDir) {
+async function readWorld(novelDir, { fields = ['lore', 'places'] } = {}) {
   const np = novelPaths(novelDir);
-  let lore = '';
-  try { lore = await fs.readFile(np.worldLore, 'utf8'); }
-  catch (err) { if (err.code !== 'ENOENT') throw err; }
-  let places = [];
-  try {
-    const data = await readJson(np.worldPlaces, null);
-    if (data?.places) places = data.places;
-  } catch (error) { if (error.code !== 'ENOENT') throw error; }
-  return { lore, places };
+  if (!Array.isArray(fields) || fields.some(field => !['lore','places'].includes(field))) throw new TypeError('Unknown world field');
+  const result = {};
+  if (fields.includes('lore')) {
+    result.lore = '';
+    try { result.lore = await fs.readFile(np.worldLore, 'utf8'); }
+    catch (err) { if (err.code !== 'ENOENT') throw err; }
+  }
+  if (fields.includes('places')) {
+    result.places = [];
+    try {
+      const data = await readJson(np.worldPlaces, null);
+      if (data?.places) result.places = data.places;
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  return result;
 }
 
 async function readWorldMeta(novelDir) {
@@ -2652,7 +2658,7 @@ module.exports = {
   // assets
   normalizeAsset, listAssets, readAsset, upsertAsset, deleteAsset, grantAsset, revokeAsset, applyAssetPatch, auditAssets,
   // timeline
-  normalizeTimelineEvent, listTimeline, appendTimelineEvent, updateTimelineEvent, replaceTimeline, dedupeTimeline, queryTimeline, syncTimelineEventsForChapter,
+  normalizeTimelineEvent, listTimeline, appendTimelineEvent, updateTimelineEvent, replaceTimelineEvent, replaceTimeline, dedupeTimeline, queryTimeline, syncTimelineEventsForChapter,
   // summaries
   appendSummary, readSummary,
   // style
@@ -2660,11 +2666,11 @@ module.exports = {
   // chapters
   listChapters, listChapterMetas, readChapter, readChapterRaw, readChapterWithMeta, readChapterMeta, resolveChapterTitle,
   writeChapter, writeChapterWithMeta, replaceChapterText, applyChapterPatch, computeNextInsertNameForNovel,
-  createChapterRevision, listChapterRevisions, readChapterRevision, restoreChapterRevision, deleteChapter,
+  createChapterRevision, listChapterRevisions, readChapterRevision, restoreChapterRevision, deleteChapter, deleteStructure,
   // outlines
   readOutlineNodes, writeOutlineNodes, writeOutlineNodesToHierarchy,
   writeHierarchicalOutline,
-  readOutlineMaster, readOutlineVolume, readOutlineSection, readOutlineChapter,
+  resolveOutlineMasterPath, writeOutlineMaster, readOutlineMaster, readOutlineVolume, readOutlineSection, readOutlineChapter,
   listOutlineHierarchy,
   // chapter naming
   computeChapterDisplayName, computeDisplayNameForNovel, toChineseNum,

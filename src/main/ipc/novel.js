@@ -17,9 +17,9 @@ const clientEvents = require('../events/clientEvents');
 
 const enrichmentRuns = new Map();
 
-function notifyChapterChanged(name, action, title) {
-  if (!name) return;
-  const payload = { name, action, title: title || null };
+function notifyChapterChanged(name, action, title, novelId) {
+  if (!name && action !== 'structure-deleted') return;
+  const payload = { name, action, title: title || null, ...(novelId ? { novelId } : {}) };
   try {
     const { webContents } = require('electron');
     for (const wc of webContents.getAllWebContents()) {
@@ -173,9 +173,21 @@ function registerNovelIpc() {
     }));
   }));
 
+  ipcMain.handle('mana:novel:importLegacy', safeIpc(async (_e, request) => {
+    const receipt = await require('../store/legacyMigration').importLegacy(request);
+    for (let i = 1; i <= receipt.migratedChapters; i++) notifyChapterChanged(`chapter-${String(i).padStart(3, '0')}.md`, 'updated', null, receipt.novelId);
+    if ((await appConfig.load())?.lastNovelId === receipt.novelId) notifyActiveNovelChanged(await novelsStore.getNovelById(receipt.novelId), 'legacy-imported');
+    return receipt;
+  }));
+
   ipcMain.handle('mana:novel:readChapter', safeIpc(async (_e, { id, name }) => {
     const np = await novelsStore.pathsFor(id);
     return novelData.readChapter(np.root, name);
+  }));
+
+  ipcMain.handle('mana:novel:readChapterSnapshot', safeIpc(async (_e, { id, name }) => {
+    const np = await novelsStore.pathsFor(id);
+    return novelData.readChapterWithMeta(np.root, name);
   }));
 
   ipcMain.handle('mana:novel:saveChapter', safeIpc(async (_e, { id, name, content, metadata, options }) => {
@@ -184,6 +196,7 @@ function registerNovelIpc() {
     // Preserve existing frontmatter fields (volume, section) from the file
     const existing = await novelData.readChapterMeta(np.root, name);
     if (existing?.metadata) {
+      finalMeta = { ...existing.metadata, ...finalMeta };
       if (finalMeta.volume == null && existing.metadata.volume != null) finalMeta.volume = existing.metadata.volume;
       if (finalMeta.section == null && existing.metadata.section != null) finalMeta.section = existing.metadata.section;
     }
@@ -198,6 +211,8 @@ function registerNovelIpc() {
       delete finalMeta.title;
     }
     const writeOptions = {};
+    if (typeof options?.expectedExists === 'boolean') writeOptions.expectedExists = options.expectedExists;
+    if (typeof options?.expectedGeneration === 'string') writeOptions.expectedGeneration = options.expectedGeneration;
     if (options && Object.prototype.hasOwnProperty.call(options, 'baseContent')) {
       writeOptions.baseContent = typeof options.baseContent === 'string' ? options.baseContent : '';
     }
@@ -213,7 +228,7 @@ function registerNovelIpc() {
       })
       : null;
     const snapshot = await buildChapterSaveSnapshot(id, np.root, result.name || name, finalMeta);
-    notifyChapterChanged(result.name || name, 'updated', finalMeta.title || existing?.metadata?.title || null);
+    notifyChapterChanged(result.name || name, 'updated', finalMeta.title || existing?.metadata?.title || null, id);
     await maybeLogOffline({ type: 'chapter', action: 'update', targetId: name, targetName: name, payload: { name, content, metadata: finalMeta }, novelId: id });
     return {
       ...result,
@@ -233,11 +248,11 @@ function registerNovelIpc() {
     return novelData.readChapterRevision(np.root, name, revisionId);
   }));
 
-  ipcMain.handle('mana:novel:restoreChapterRevision', safeIpc(async (_e, { id, name, revisionId }) => {
+  ipcMain.handle('mana:novel:restoreChapterRevision', safeIpc(async (_e, { id, name, revisionId, options }) => {
     const np = await novelsStore.pathsFor(id);
-    const result = await novelData.restoreChapterRevision(np.root, name, revisionId);
+    const result = await novelData.restoreChapterRevision(np.root, name, revisionId, options);
     const snapshot = await buildChapterSaveSnapshot(id, np.root, result.name || name, result.metadata || {});
-    notifyChapterChanged(result.name || name, 'updated', result.metadata?.title || null);
+    notifyChapterChanged(result.name || name, 'updated', result.metadata?.title || null, id);
     await maybeLogOffline({ type: 'chapter', action: 'restore', targetId: name, targetName: name, payload: { name, revisionId }, novelId: id });
     return { ...result, ...snapshot };
   }));
@@ -246,10 +261,26 @@ function registerNovelIpc() {
     const np = await novelsStore.pathsFor(id);
     const result = await novelData.deleteChapter(np.root, name, options || {});
     if (result.treeChanged) {
-      notifyChapterChanged(result.name || name, 'deleted', null);
+      notifyChapterChanged(result.name || name, 'deleted', null, id);
       await maybeLogOffline({ type: 'chapter', action: 'delete', targetId: name, targetName: name, payload: { name, commandId: result.commandId }, novelId: id });
     }
     return result;
+  }));
+
+  ipcMain.handle('mana:novel:deleteStructure', safeIpc(async (_e, { id, request }) => {
+    const np = await novelsStore.pathsFor(id);
+    let receipt;
+    try { receipt = await novelData.deleteStructure(np.root, request); }
+    catch (error) {
+      if (error.code === 'recovery_required') {
+        throw Object.assign(new Error(`删除未完成，自动恢复遇到外部修改，请保留现场并重新打开项目检查：${error.recoveryError || error.message}`), { code: error.code });
+      }
+      throw error;
+    }
+    for (const name of receipt.removedFiles) notifyChapterChanged(name, 'delete', null, id);
+    // Also refresh clients for an empty volume/section deletion.
+    notifyChapterChanged(null, 'structure-deleted', null, id);
+    return { ...receipt, novelId: id };
   }));
 
   // ── 章节命名规则 ──
@@ -286,6 +317,13 @@ function registerNovelIpc() {
     return novelData.computeNextInsertNameForNovel(np.root, afterFileName);
   }));
 
+  ipcMain.handle('mana:novel:commitManualDraft', safeIpc(async (_e, { id, draft }) => {
+    const np = await novelsStore.pathsFor(id);
+    if (draft?.novelId !== id) throw new Error('草稿项目身份不匹配');
+    const result = await require('../store/manualDrafts').commitManualDraft(np.root, draft);
+    return { ...result, novelId: id };
+  }));
+
   ipcMain.handle('mana:novel:listCharacters', safeIpc(async (_e, { id }) => {
     const np = await novelsStore.pathsFor(id);
     return novelData.listCharacters(np.root);
@@ -296,9 +334,9 @@ function registerNovelIpc() {
     return novelData.readCharacter(np.root, charId);
   }));
 
-  ipcMain.handle('mana:novel:writeCharacter', safeIpc(async (_e, { id, character }) => {
+  ipcMain.handle('mana:novel:writeCharacter', safeIpc(async (_e, { id, character, options }) => {
     const np = await novelsStore.pathsFor(id);
-    const result = await novelData.writeCharacter(np.root, character);
+    const result = await novelData.writeCharacter(np.root, character, options || {});
     await maybeLogOffline({ type: 'character', action: 'update', targetId: character?.id, targetName: character?.name, payload: character, novelId: id });
     return result;
   }));
@@ -389,6 +427,41 @@ function registerNovelIpc() {
     const result = await novelData.writeWorld(np.root, world);
     await maybeLogOffline({ type: 'world', action: 'update', targetId: 'world', targetName: '世界观', payload: world, novelId: id });
     return result;
+  }));
+
+  ipcMain.handle('mana:novel:styleRegenerationState', safeIpc(async (_e, { id }) => {
+    const np = await novelsStore.pathsFor(id);
+    return require('../import/styleRegeneration').state(np.root);
+  }));
+  ipcMain.handle('mana:novel:styleSamplePreview', safeIpc(async (_e, { id, options = {} }) => {
+    const np = await novelsStore.pathsFor(id);
+    return require('../import/styleRegeneration').preview(np.root, { chapterNames: options.chapterNames });
+  }));
+  ipcMain.handle('mana:novel:regenerateStyle', safeIpc(async (_e, { id, options = {} }) => {
+    const np = await novelsStore.pathsFor(id);
+    const notify = (state) => {
+      const payload = { novelId: id, ...state };
+      for (const wc of require('electron').webContents.getAllWebContents()) {
+        try { wc.send('mana:novel:styleRegeneration', payload); } catch {}
+      }
+      clientEvents.emit('mana:novel:styleRegeneration', payload);
+    };
+    notify({ state: 'running' });
+    try {
+      const result = await require('../import/styleRegeneration').prepare(np.root, {
+        chapterNames: options.chapterNames,
+        onProgress: notify,
+        publishReview: operation => novelsStore.withProjectIdentity(id, async () => {
+          if ((await novelsStore.pathsFor(id)).root !== np.root) throw new Error('总结期间项目位置已变化，请重新打开后总结');
+          return operation();
+        }),
+      });
+      notify({ state: 'review', reviewId: result.reviewId });
+      return result;
+    } catch (error) {
+      if (error.code !== 'style_regeneration_busy') notify({ state: 'failed', error: error.message });
+      throw error;
+    }
   }));
 
   ipcMain.handle('mana:novel:readStyleMemory', safeIpc(async (_e, { id }) => {
@@ -507,10 +580,11 @@ function registerNovelIpc() {
   // ---- Search across novel project ----
   ipcMain.handle('mana:novel:search', safeIpc(async (_e, { id, query, options }) => {
     if (!id) throw new Error('No novel ID provided');
-    if (!query || !query.trim()) return [];
+    if (typeof query !== 'string') throw new Error('Search query must be text');
     const np = await novelsStore.pathsFor(id);
     const searchEngine = require('../search/searchEngine');
-    return searchEngine.searchNovel(np.root, query.trim(), options || {});
+    const response = await searchEngine.searchNovel(np.root, query.trim(), options || {});
+    return { ...response, novelId: id, results: response.results.map(result => ({ ...result, target: { ...result.target, novelId: id } })) };
   }));
 }
 

@@ -217,9 +217,12 @@ function header(headers, name) {
 }
 
 function bodyLength(request) {
-  const declared = Number(header(request.headers, 'content-length'));
-  if (Number.isFinite(declared) && declared >= 0) return declared;
-  return bytes(request.body || '').byteLength;
+  const actual = bytes(request.body || '').byteLength;
+  const declaredRaw = header(request.headers, 'content-length');
+  if (!declaredRaw) return actual;
+  const declared = Number(declaredRaw);
+  if (!Number.isFinite(declared) || declared < 0) return actual;
+  return Math.max(declared, actual);
 }
 
 function parseJsonBody(request) {
@@ -264,18 +267,20 @@ function createMemoryRelayState() {
         idempotency.delete(key);
         return null;
       }
-      return entry.status === 'done' ? entry.value : { pending: true };
+      return entry.status === 'done'
+        ? { done: true, fingerprint: entry.fingerprint, value: entry.value }
+        : { pending: true, fingerprint: entry.fingerprint };
     },
-    async claimIdempotency(key, token, ttlSeconds, nowSeconds) {
+    async claimIdempotency(key, token, fingerprint, ttlSeconds, nowSeconds) {
       const existing = idempotency.get(key);
       if (existing && existing.expiresAt > nowSeconds) return false;
-      idempotency.set(key, { status: 'pending', token, expiresAt: nowSeconds + ttlSeconds });
+      idempotency.set(key, { status: 'pending', token, fingerprint, expiresAt: nowSeconds + ttlSeconds });
       return true;
     },
     async completeIdempotency(key, token, value, ttlSeconds, nowSeconds) {
       const existing = idempotency.get(key);
       if (!existing || existing.status !== 'pending' || existing.token !== token) return false;
-      idempotency.set(key, { status: 'done', value, expiresAt: nowSeconds + ttlSeconds });
+      idempotency.set(key, { status: 'done', fingerprint: existing.fingerprint, value, expiresAt: nowSeconds + ttlSeconds });
       return true;
     },
     async releaseIdempotency(key, token) {
@@ -285,12 +290,19 @@ function createMemoryRelayState() {
   };
 }
 
-async function runIdempotent(env, key, nowSeconds, operation) {
+async function runIdempotent(env, key, fingerprint, nowSeconds, operation) {
   const store = relayState(env);
   const existing = await store.getIdempotency(key, nowSeconds);
-  if (existing && !existing.pending) return existing;
+  if (existing) {
+    // Entries written before fingerprints existed carry an empty fingerprint and
+    // are treated as matching so crash-recovery replays keep working.
+    if (existing.fingerprint && existing.fingerprint !== fingerprint) {
+      throw Object.assign(new Error('idempotency key was reused with a different request'), { code: 'idempotency_key_reused' });
+    }
+    if (!existing.pending) return existing.value;
+  }
   const token = diagnosticId();
-  if (!await store.claimIdempotency(key, token, IDEMPOTENCY_TTL_SECONDS, nowSeconds)) {
+  if (!await store.claimIdempotency(key, token, fingerprint, IDEMPOTENCY_TTL_SECONDS, nowSeconds)) {
     throw Object.assign(new Error('request with this idempotency key is already running'), { code: 'request_in_progress' });
   }
   try {
@@ -315,6 +327,11 @@ function v1Tombstone(path) {
   return path === '/api/v1/auth/verify'
     || path === '/api/v1/feedback/upload'
     || path === '/api/v1/feedback/submit';
+}
+
+async function requestFingerprint(request, method, path) {
+  const bodyHash = await sha256(bytes(request.body || ''));
+  return `${method} ${path}\n${bodyHash}`;
 }
 
 function createRelayCore({ env, handlers, now = () => Date.now() }) {
@@ -370,7 +387,8 @@ function createRelayCore({ env, handlers, now = () => Date.now() }) {
         if (!feedbackId || feedbackId.length > 128 || !/^[a-f0-9]{64}$/u.test(attachmentHash)) return failure(400, 'invalid_request');
         if (idempotencyKey !== `${feedbackId}:${attachmentHash}`) return failure(400, 'idempotency_key_invalid');
         const stateKey = `upload:${claims.sub}:${await sha256(idempotencyKey)}`;
-        return response(200, await runIdempotent(env, stateKey, nowSeconds, () => handlers.uploadFeedback({
+        const fingerprint = await requestFingerprint(request, method, path);
+        return response(200, await runIdempotent(env, stateKey, fingerprint, nowSeconds, () => handlers.uploadFeedback({
           request, claims, idempotencyKey, feedbackId, attachmentHash,
         })));
       }
@@ -384,15 +402,20 @@ function createRelayCore({ env, handlers, now = () => Date.now() }) {
         const idempotencyKey = header(request.headers, 'idempotency-key');
         if (idempotencyKey !== String(data.feedbackId)) return failure(400, 'idempotency_key_invalid');
         const stateKey = `submit:${claims.sub}:${await sha256(idempotencyKey)}`;
-        return response(200, await runIdempotent(env, stateKey, nowSeconds, () => handlers.submitFeedback({ data, claims, idempotencyKey })));
+        const fingerprint = await requestFingerprint(request, method, path);
+        return response(200, await runIdempotent(env, stateKey, fingerprint, nowSeconds, () => handlers.submitFeedback({ data, claims, idempotencyKey })));
       }
 
       return failure(404, 'not_found');
     } catch (error) {
+      if (error?.feishuError?.type === 'terminal') {
+        return failure(400, 'upstream_terminal', { details: { reason: error.feishuError.code } });
+      }
       if (['missing_token', 'invalid_token', 'token_expired'].includes(error?.code)) return failure(401, error.code);
       if (error?.code === 'insufficient_scope') return failure(403, error.code);
       if (error?.code === 'invalid_request') return failure(400, error.code);
       if (error?.code === 'request_in_progress') return failure(409, error.code);
+      if (error?.code === 'idempotency_key_reused') return failure(409, error.code);
       if (error?.code === 'relay_state_unavailable') return failure(503, error.code);
       return failure(500, 'internal_error');
     }
@@ -413,6 +436,8 @@ module.exports = {
   base64UrlEncode,
   createMemoryRelayState,
   createRelayCore,
+  diagnosticId,
+  failure,
   issueSession,
   jwksFromEnv,
   normalizeLicenseExpiry,

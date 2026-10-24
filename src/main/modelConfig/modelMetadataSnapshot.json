@@ -580,6 +580,28 @@
         ],
         "supportsTools": true,
         "supportsStructuredOutput": true
+      },
+      "kimi-k3.1-pro": {
+        "contextWindow": 1048576,
+        "maxOutputTokens": 1048576,
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true
+      },
+      "kimi-k3.1-pro-highspeed": {
+        "contextWindow": 1048576,
+        "maxOutputTokens": 1048576,
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true
       }
     },
     "moonshotai-cn": {
@@ -619,6 +641,28 @@
       "kimi-k2.7-code-highspeed": {
         "contextWindow": 262144,
         "maxOutputTokens": 262144,
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true
+      },
+      "kimi-k3.1-pro": {
+        "contextWindow": 1048576,
+        "maxOutputTokens": 1048576,
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true
+      },
+      "kimi-k3.1-pro-highspeed": {
+        "contextWindow": 1048576,
+        "maxOutputTokens": 1048576,
         "inputModalities": [
           "text",
           "image",

@@ -113,10 +113,14 @@ function proseRepetitionEvidence(values) {
 }
 
 function bodyChineseCharacterCount(value) {
-  const body = String(value || '').split('\n').filter((line) => {
+  const text = String(value || '');
+  const frontmatter = parseFrontmatter(text);
+  const headerLines = text.slice(0, text.length - frontmatter.body.length).trim().split(/\r?\n/u).slice(1, -1);
+  const structured = frontmatter.metadata && Object.keys(frontmatter.metadata).length > 0
+    && headerLines.every(line => !line.trim() || /^\s*[A-Za-z0-9_-]+\s*[:：]/u.test(line));
+  const body = (structured ? frontmatter.body : text).split('\n').filter((line) => {
     const trimmed = line.trim();
     if (!trimmed || /^#{1,6}\s/u.test(trimmed)) return false;
-    if (/^(?:时间|日期|天气|雨情|水情)\s*[：:]/u.test(trimmed)) return false;
     return true;
   }).join('\n');
   return chineseCharacterCount(body);
@@ -130,11 +134,19 @@ function page(items, cursor, requestedLimit) {
   return { data, total: items.length, cursor: next < items.length ? String(next) : null, hasMore: next < items.length };
 }
 
-async function listResourceDescriptors(entry) {
+async function listResourceDescriptors(entry, options = {}) {
+  // A scoped query must not load unrelated stores: a corrupt character cannot
+  // prevent the model from listing or searching otherwise valid chapters.
+  // Unfiltered calls still load every kind and report any canonical read error.
+  const kinds = new Set((options.kinds || []).map(String));
+  const needs = (...candidates) => !kinds.size || candidates.some(kind => kinds.has(kind));
   const [chapters, characters, assets, timeline, summaryFiles, outlineHierarchy] = await Promise.all([
-    novelData.listChapters(entry.dir), novelData.listCharacters(entry.dir), novelData.listAssets(entry.dir), novelData.listTimeline(entry.dir),
-    fsp.readdir(path.join(entry.dir, 'summaries')).catch((error) => error?.code === 'ENOENT' ? [] : Promise.reject(error)),
-    novelData.listOutlineHierarchy(entry.dir),
+    needs('chapter','chapter-summary') ? novelData.listChapters(entry.dir) : [],
+    needs('character','character-memory') ? novelData.listCharacters(entry.dir) : [],
+    needs('asset') ? novelData.listAssets(entry.dir) : [],
+    needs('timeline') ? novelData.listTimeline(entry.dir) : [],
+    needs('chapter-summary') ? fsp.readdir(path.join(entry.dir, 'summaries')).catch((error) => error?.code === 'ENOENT' ? [] : Promise.reject(error)) : [],
+    needs('outline') ? novelData.listOutlineHierarchy(entry.dir) : {chapters:[]},
   ]);
   const existingSummaryFiles = new Set(summaryFiles);
   const descriptors = [
@@ -168,7 +180,7 @@ async function listResourceDescriptors(entry) {
     descriptors.push({ resourceRef: `timeline:event:${id}`, kind: 'timeline', title: item.title || item.summary || id });
   }
   for (const item of outlineHierarchy.chapters || []) descriptors.push({ resourceRef: `outline:chapter:${item.volIdx}:${item.secIdx}:${item.chIdx}`, kind: 'outline', title: `第${item.chIdx}章详纲` });
-  return descriptors.sort((left, right) => left.resourceRef.localeCompare(right.resourceRef, 'zh-CN'));
+  return descriptors.filter(item => !kinds.size || kinds.has(item.kind)).sort((left, right) => left.resourceRef.localeCompare(right.resourceRef, 'zh-CN'));
 }
 
 async function readResource(entry, resourceRef) {
@@ -196,7 +208,7 @@ async function readResource(entry, resourceRef) {
   else if (parsed.kind === 'outline' && parsed.key === 'master') value = await novelData.readOutlineMaster(entry.dir);
   else if (parsed.kind === 'outline' && parsed.key === 'chapter') value = await fsp.readFile(outlineChapterPath(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex), 'utf8');
   else if (parsed.kind === 'world') {
-    const world = await novelData.readWorld(entry.dir);
+    const world = await novelData.readWorld(entry.dir, { fields: [parsed.key] });
     value = parsed.key === 'lore' ? world?.lore || '' : world?.places || [];
   }
   if (value == null) throw contractError(`小说资源不存在：${resourceRef}`, 'context_incomplete', { reason: 'resource_not_found', resourceRef });
@@ -214,7 +226,7 @@ async function readResource(entry, resourceRef) {
 async function listResources(entry, options = {}) {
   const kinds = new Set((options.kinds || []).map(String));
   const allowed = new Set((options.allowedResourceRefs || []).map(String));
-  const all = await listResourceDescriptors(entry);
+  const all = await listResourceDescriptors(entry, options);
   const scoped = allowed.size ? all.filter((item) => allowed.has(item.resourceRef)) : all;
   const filtered = kinds.size ? scoped.filter((item) => kinds.has(item.kind)) : scoped;
   return page(filtered, options.cursor, options.limit);
@@ -225,7 +237,7 @@ async function searchResources(entry, options = {}) {
   if (!query) throw contractError('search query is required', 'tool_scope_denied');
   const kinds = new Set((options.kinds || []).map(String));
   const allowed = new Set((options.allowedResourceRefs || []).map(String));
-  const descriptors = (await listResourceDescriptors(entry)).filter((item) => (!allowed.size || allowed.has(item.resourceRef)) && (!kinds.size || kinds.has(item.kind)));
+  const descriptors = (await listResourceDescriptors(entry, options)).filter((item) => (!allowed.size || allowed.has(item.resourceRef)) && (!kinds.size || kinds.has(item.kind)));
   const indexedMatches = [];
   let skippedMissing = 0;
   let nextIndex = 0;

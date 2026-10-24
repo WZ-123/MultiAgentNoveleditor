@@ -20,7 +20,7 @@ async function run() {
     const restored = await data.readCharacter(novel.dir, 'long-character');
     assert.equal(restored.background.length, background.length);
     assert.equal(restored.background.endsWith(marker), true);
-    const hits = await searchNovel(novel.dir, marker, { categories: ['characters'] });
+    const { results: hits } = await searchNovel(novel.dir, marker, { categories: ['characters'] });
     assert.equal(hits.length, 1);
     assert.equal(hits[0].target.characterId, 'long-character');
     assert.equal(hits[0].snippet.includes(marker), true);

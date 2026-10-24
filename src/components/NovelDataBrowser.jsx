@@ -1,3 +1,4 @@
+import { styleBody } from '../domain/styleEnvelope.mjs';
 import { committedSections } from './chatRunState.mjs';
 import React, { useCallback, useEffect, useState } from 'react';
 import { User, Globe, Book, Pen, Calendar, ChevronRight, ChevronDown, Package } from 'lucide-react';
@@ -70,7 +71,7 @@ export function NovelDataBrowser({ onOpenTab }) {
       } else if (key === 'style') {
         let text = '';
         try { text = await mana.novel.readStyleMemory(nid); } catch { text = '(无文风记录)'; }
-        setSectionData((prev) => ({ ...prev, style: typeof text === 'string' ? text : String(text ?? '') }));
+        setSectionData((prev) => ({ ...prev, style: typeof text === 'string' ? styleBody(text) : String(text ?? '') }));
       }
     } catch (err) {
       console.error(`[NovelDataBrowser] load ${key} failed:`, err);
@@ -134,11 +135,11 @@ export function NovelDataBrowser({ onOpenTab }) {
       return (
         <div className="px-4 pb-1 max-h-48 overflow-y-auto">
           {data.map((ch, i) => (
-            <div key={ch.id || i} className="py-0.5 text-[11px] border-b border-vscode-panel-border/30 last:border-0">
+            <div key={ch.id || i} data-character-preview={ch.id || i} className="character-card-text min-w-0 py-1 text-[11px] border-b border-vscode-panel-border/30 last:border-0">
               <span className="text-gray-200">{s(ch.name || ch.id || '?')}</span>
               {ch.role && <span className="text-gray-500 ml-1 text-[10px]">— {s(ch.role)}</span>}
               {ch.gender && <span className="text-gray-600 ml-1 text-[10px]">({s(ch.gender)})</span>}
-              {ch.personality && <div className="text-gray-500 text-[10px] truncate">{s(ch.personality)}</div>}
+              {ch.personality && <div className="text-gray-500 text-[10px] whitespace-pre-wrap">{s(ch.personality)}</div>}
             </div>
           ))}
         </div>

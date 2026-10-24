@@ -14,11 +14,17 @@ function safeIpc(handler) {
   };
 }
 
-function registerUpdaterIpc() {
-  if (ipcMain.eventNames().includes('mana:updater:checkNow')) return;
+let registered = false;
 
-  ipcMain.handle('mana:updater:checkNow', safeIpc(async () => {
-    return await checkForUpdates({ silent: false, force: true });
+function registerUpdaterIpc() {
+  // ipcMain.handle() channels never appear in eventNames(); use a module flag.
+  if (registered) return;
+  registered = true;
+
+  ipcMain.handle('mana:updater:checkNow', safeIpc(async (event) => {
+    // LAN remote invocations (event.sender === null, lanRemote) must not pop
+    // modal dialogs on the desktop and hang until someone responds there.
+    return await checkForUpdates({ silent: event?.lanRemote === true, force: true });
   }));
 }
 

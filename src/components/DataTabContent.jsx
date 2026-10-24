@@ -1,10 +1,19 @@
+import { styleBody } from '../domain/styleEnvelope.mjs';
 import { FactReviewDialog } from './FactReviewDialog.jsx';
 import { committedSections } from './chatRunState.mjs';
 import React, { useEffect, useRef, useState } from 'react';
 import { User, Globe, Book, Pen, Calendar, Loader2, Edit3, Save, X, Sparkles, Package, Plus, ShieldAlert, Trash2 } from 'lucide-react';
 import { CharacterEnrichPanel } from './CharacterEnrichPanel.jsx';
+import { CharacterCardDetails } from './CharacterCardDetails.jsx';
 import { CharacterEditDialog } from './CharacterEditDialog.jsx';
-import { saveDataTabEdit } from './dataTabSave.mjs';
+import { createDraftId } from './manualDraftIdentity.mjs';
+import { saveDataTabEdit, advanceDraftBaseline } from './dataTabSave.mjs';
+
+async function masterOutlineFile(mana, dir) {
+  const masterPath = `${dir}/outlines/outline.md`, legacyPath = `${dir}/outlines/main.md`;
+  const legacy = !(await mana.fs.pathExists(masterPath)) && await mana.fs.pathExists(legacyPath);
+  return { path: legacy ? legacyPath : masterPath, label: legacy ? '大纲' : '总大纲', level: 'master' };
+}
 
 /**
  * Scan outlines/ directory to build a hierarchy tree via mana.fs bridges.
@@ -71,14 +80,36 @@ async function buildOutlineTree(mana, novelDir) {
 
 
 
-export function DataTabContent({ dataType, novelId }) {
+const dataDrafts = new Map();
+const draftListeners = new Map();
+function notifyDraft(key) { for (const listener of draftListeners.get(key) || []) listener(); }
+export function DataTabContent(props) {
+  return <BoundDataTabContent key={JSON.stringify([props.novelId, props.dataType])} {...props} />;
+}
+function BoundDataTabContent({ dataType, novelId, focusTarget }) {
+  const draftKey = JSON.stringify([novelId, dataType]);
+  const draftRef = useRef(dataDrafts.get(draftKey) || null);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const mana = typeof window !== 'undefined' ? window.mana : null;
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
-  const [editing, setEditing] = useState(false);
-  const [editText, setEditText] = useState('');
-  const [saving, setSaving] = useState(false);
+  const dataContainerRef = useRef(null);
+  const focusedId = focusTarget?.novelId === novelId && focusTarget?.dataType === dataType ? focusTarget.targetId : null;
+  const [editing, setEditing] = useState(!!draftRef.current);
+  useEffect(() => {
+    if (focusTarget?.novelId === novelId && focusTarget?.dataType === dataType && focusTarget?.targetId) setEditing(false);
+  }, [focusTarget, novelId, dataType]);
+  useEffect(() => {
+    if (loading || focusTarget?.novelId !== novelId || focusTarget?.dataType !== dataType) return;
+    const card = [...(dataContainerRef.current?.querySelectorAll('[data-resource-id]') || [])]
+      .find(el => el.dataset.resourceId === focusTarget.targetId);
+    card?.scrollIntoView({ block: 'center' });
+    card?.focus({ preventScroll: true });
+  }, [loading, data, novelId, dataType, focusTarget, editing]);
+  const [editText, setEditText] = useState(draftRef.current?.text || '');
+  const [saving, setSaving] = useState(!!draftRef.current?.pending);
   const [saveFeedback, setSaveFeedback] = useState('');
   const [showEnrichPanel, setShowEnrichPanel] = useState(false);
   const [enrichSelectedIds, setEnrichSelectedIds] = useState([]);
@@ -86,7 +117,54 @@ export function DataTabContent({ dataType, novelId }) {
   const [savingCharacter, setSavingCharacter] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [externalChange, setExternalChange] = useState(false);
+  useEffect(() => {
+    const sync = () => {
+      const current = dataDrafts.get(draftKey);
+      draftRef.current = current || null;
+      setSaving(!!current?.pending);
+      if (current) setEditText(current.text); // Saving does not change the user's chosen view.
+      else { setEditing(false); setRefreshKey(key => key + 1); }
+    };
+    const listeners = draftListeners.get(draftKey) || new Set();
+    listeners.add(sync); draftListeners.set(draftKey, listeners);
+    return () => { listeners.delete(sync); if (!listeners.size) draftListeners.delete(draftKey); };
+  }, [draftKey]);
   const [regenerating, setRegenerating] = useState(false);
+  const [showStyleSampling, setShowStyleSampling] = useState(false);
+  const [styleSamplingMode, setStyleSamplingMode] = useState('auto');
+  const [styleChapterNames, setStyleChapterNames] = useState([]);
+  const [styleSample, setStyleSample] = useState(null);
+  const [styleChapterCatalog, setStyleChapterCatalog] = useState([]);
+  const [styleSampleLoading, setStyleSampleLoading] = useState(false);
+  const [styleSampleError, setStyleSampleError] = useState('');
+  const [styleSampleIdentity, setStyleSampleIdentity] = useState('');
+  const [styleProgress, setStyleProgress] = useState(null);
+  const [styleNow, setStyleNow] = useState(Date.now());
+  const styleSelectionKey = JSON.stringify(styleChapterNames);
+  const styleSamplingIdentity = JSON.stringify([styleSamplingMode, styleSamplingMode === 'manual' ? styleChapterNames : []]);
+  useEffect(() => {
+    if (dataType !== 'style' || !showStyleSampling) return;
+    if (!mana?.novel?.styleSamplePreview) {
+      setStyleSampleError('应用接口已更新，请重启应用后采集文风');
+      setStyleSampleLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setStyleSampleLoading(true); setStyleSampleError('');
+    const options = styleSamplingMode === 'manual' ? { chapterNames: styleChapterNames } : {};
+    mana.novel.styleSamplePreview(novelId, options).then(sample => {
+      if (!cancelled) { setStyleSample(sample); setStyleChapterCatalog(sample.chapters || []); setStyleSampleIdentity(styleSamplingIdentity); }
+    }).catch(error => {
+      if (!cancelled) { setStyleSample(null); setStyleSampleError(error.message || String(error)); }
+    }).finally(() => { if (!cancelled) setStyleSampleLoading(false); });
+    return () => { cancelled = true; };
+  }, [mana, novelId, dataType, showStyleSampling, styleSamplingMode, styleSelectionKey]);
+  useEffect(() => {
+    if (dataType !== 'style' || !regenerating) return;
+    setStyleNow(Date.now());
+    const timer = setInterval(() => setStyleNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [dataType, regenerating]);
   const [pendingFactReview, setPendingFactReview] = useState(null);
   const [regenerationReview, setRegenerationReview] = useState(null);
   const currentNovelRef = useRef(novelId);
@@ -95,10 +173,10 @@ export function DataTabContent({ dataType, novelId }) {
   useEffect(() => {
     let cancelled = false;
     setPendingFactReview(null);
-    if (dataType === 'characters' && !showEnrichPanel && novelId && mana?.novel?.listReview) {
+    if (['characters', 'style'].includes(dataType) && !showEnrichPanel && novelId && mana?.novel?.listReview) {
       mana.novel.listReview(novelId).then((reviews) => {
         if (cancelled) return;
-        const first = reviews[0];
+        const first = reviews.find(r => dataType === 'style' ? r.kind === 'style-regeneration' : r.kind !== 'style-regeneration');
         if (!first) return;
         if (first.kind === 'regeneration' && !first.fields.length) setRegenerationReview({ ...first, reviewId: first.id, novelId, characters: first.candidates.length, removed: first.plan.changes.filter((c) => c.after === null).length });
         else setPendingFactReview(first.id);
@@ -106,6 +184,27 @@ export function DataTabContent({ dataType, novelId }) {
     }
     return () => { cancelled = true; };
   }, [novelId, dataType, refreshKey, showEnrichPanel]);
+  useEffect(() => {
+    if (dataType !== 'style' || !novelId || !mana?.novel?.styleRegenerationState) return;
+    let cancelled = false, receivedEvent = false;
+    const apply = state => {
+      if (cancelled) return;
+      setRegenerating(state.state === 'running');
+      setStyleProgress(state.state === 'running' ? state : null);
+      if (state.state === 'running') setShowStyleSampling(false);
+      if (state.state === 'review') setPendingFactReview(state.reviewId);
+      if (state.state === 'failed') setSaveFeedback(`文风总结失败：${state.error}`);
+    };
+    const off = mana.novel.onStyleRegeneration?.(state => {
+      if (state.novelId !== novelId) return;
+      receivedEvent = true; apply(state);
+    });
+    mana.novel.styleRegenerationState(novelId).then(state => {
+      if (!receivedEvent) apply(state);
+    }).catch(error => { if (!cancelled && !receivedEvent) setSaveFeedback(error.message); });
+    return () => { cancelled = true; off?.(); };
+  }, [mana, novelId, dataType]);
+
   // Hierarchical outline state
   const [outlineHierarchy, setOutlineHierarchy] = useState(null);
   const [outlineCurrentFile, setOutlineCurrentFile] = useState(null);
@@ -147,27 +246,15 @@ export function DataTabContent({ dataType, novelId }) {
           const tree = await buildOutlineTree(mana, dir);
           if (cancelled) return;
           setOutlineHierarchy(tree);
-          // Default to master outline if exists, else main.md (legacy)
-          let currentFile = null;
-          const masterPath = `${dir}/outlines/outline.md`;
-          const mainPath = `${dir}/outlines/main.md`;
-          try {
-            const masterExists = await mana.fs.pathExists(masterPath);
-            if (masterExists) {
-              currentFile = { path: masterPath, label: '总大纲', level: 'master' };
-            }
-          } catch {}
-          if (!currentFile) {
-            currentFile = { path: mainPath, label: '大纲', level: 'master' };
-          }
+          // A legacy-only project keeps its existing file. New projects use
+          // the same canonical destination as the store and MCP.
+          const currentFile = await masterOutlineFile(mana, dir);
           setOutlineCurrentFile(currentFile);
-          try {
-            result = await mana.fs.readFile(currentFile.path, 'utf8');
-          } catch { result = '(无大纲)'; }
+          result = await mana.fs.pathExists(currentFile.path) ? await mana.fs.readFile(currentFile.path, 'utf8') : '';
         } else if (dataType === 'style') {
           let text = '';
-          try { text = await mana.novel.readStyleMemory(nid); } catch { text = '(无文风记录)'; }
-          result = text || '(无文风记录)';
+          text = await mana.novel.readStyleMemory(nid);
+          result = text || '';
         }
         if (!cancelled) setData(result);
       } catch (err) {
@@ -186,7 +273,7 @@ export function DataTabContent({ dataType, novelId }) {
       if (payload.novelId !== novelId || !committedSections(payload.committedResources).includes(dataType)) return;
       if (editing || editingCharacter) {
         setExternalChange(true);
-        setSaveFeedback('资料已被其他任务更新，本地草稿已保留。请复制草稿后取消编辑，再基于最新资料修改。');
+        setSaveFeedback('资料已被其他任务更新，本地草稿已保留；保存时将核对原始版本，冲突不会覆盖。');
       } else setRefreshKey(key => key + 1);
     });
   }, [dataType, mana, novelId, editing, editingCharacter]);
@@ -197,17 +284,25 @@ export function DataTabContent({ dataType, novelId }) {
   }, [externalChange, editing, editingCharacter]);
 
   const startEdit = () => {
+    const retained = dataDrafts.get(draftKey);
+    if (retained) { draftRef.current = retained; setEditText(retained.text); setEditing(true); return; }
     const text = dataType === 'characters' ? JSON.stringify(data, null, 2)
       : dataType === 'assets' ? JSON.stringify(data, null, 2)
       : dataType === 'world' ? JSON.stringify(data, null, 2)
       : dataType === 'timeline' ? JSON.stringify(data, null, 2)
-      : (typeof data === 'string' ? data : JSON.stringify(data || '', null, 2));
+      : (typeof data === 'string' ? dataType==='style'?styleBody(data):data : JSON.stringify(data || '', null, 2));
+    const draft = { id: createDraftId(), novelId, dataType, resourcePath: outlineCurrentFile?.path,
+      baseline: structuredClone(data), revision: 0, text };
+    draftRef.current = draft; dataDrafts.set(draftKey, draft);
     setEditText(text);
     setEditing(true);
   };
 
   const saveEdit = async () => {
-    if (!mana?.novel || !novelId || externalChange) return;
+    if (!mana?.novel || !novelId) return;
+    if (draftRef.current?.pending) return;
+    const submitted = { ...draftRef.current };
+    draftRef.current.pending = true; notifyDraft(draftKey);
     setSaving(true);
     setError('');
     setSaveFeedback('');
@@ -218,15 +313,23 @@ export function DataTabContent({ dataType, novelId }) {
         dataType,
         editText,
         outlineCurrentFile,
+        draft: submitted,
       });
-      setSaveFeedback(result?.message || '保存成功');
-      setEditing(false);
-      setRefreshKey((key) => key + 1);
+      const current = dataDrafts.get(draftKey);
+      if (current?.id === submitted.id && current.revision === submitted.revision) {
+        dataDrafts.delete(draftKey); draftRef.current = null;
+        if (mounted.current) setEditing(false);
+      } else if (current?.id === submitted.id) {
+        current.baseline = advanceDraftBaseline(submitted, result.receipt.snapshot);
+      }
+      if (mounted.current) { setSaveFeedback(result?.message || '保存成功'); setRefreshKey((key) => key + 1); }
     } catch (err) {
-      setSaveFeedback('');
-      setError(err?.message || String(err));
+      if (mounted.current) setSaveFeedback(`保存失败：${err?.message || String(err)}（草稿已保留）`);
     }
-    setSaving(false);
+    const remaining = dataDrafts.get(draftKey);
+    if (remaining?.id === submitted.id) remaining.pending = false;
+    notifyDraft(draftKey);
+    if (mounted.current) setSaving(false);
   };
 
   if (!novelId) {
@@ -237,7 +340,7 @@ export function DataTabContent({ dataType, novelId }) {
     );
   }
 
-  if (loading) {
+  if (loading && !editing) {
     return (
       <div className="flex items-center justify-center h-full text-gray-500 text-sm">
         <Loader2 size={16} className="animate-spin mr-2" /> 加载中…
@@ -245,27 +348,49 @@ export function DataTabContent({ dataType, novelId }) {
     );
   }
 
-  if (error) {
+  if (error && !editing && !editingCharacter) {
     return <div className="flex items-center justify-center h-full text-rose-400 text-sm">{error}</div>;
   }
 
   if (editing) {
     return (
-      <div className="h-full flex flex-col bg-vscode-bg" data-testid="data-tab-editor">
+      <div className="h-full flex flex-col bg-vscode-bg" data-testid="data-tab-editor" data-project-id={novelId} data-resource-type={dataType}>
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-vscode-panel-border bg-vscode-sidebar">
-          <span className="text-xs text-gray-400 font-mono">编辑 JSON / Markdown</span>
+          <span className="text-xs text-gray-400 font-mono">编辑 JSON / Markdown（切换后草稿保留；集合项需唯一 id）</span>
           <div className="flex shrink-0 gap-1 items-center">
-            <button onClick={() => setEditing(false)} className="flex items-center gap-1 whitespace-nowrap px-2 py-0.5 text-gray-400 hover:text-gray-200 text-xs"><X size={12}/>取消</button>
-            <button data-testid="data-tab-save" onClick={saveEdit} disabled={saving || externalChange} className="whitespace-nowrap px-3 py-0.5 bg-blue-700 text-white rounded hover:bg-blue-600 text-xs disabled:opacity-40 flex items-center gap-1"><Save size={12}/>{saving?'保存中':'保存'}</button>
+            <button onClick={() => { dataDrafts.delete(draftKey); draftRef.current = null; setEditing(false); setRefreshKey(key => key + 1); }} className="flex items-center gap-1 whitespace-nowrap px-2 py-0.5 text-gray-400 hover:text-gray-200 text-xs"><X size={12}/>取消</button>
+            <button data-testid="data-tab-save" onClick={saveEdit} disabled={saving} className="whitespace-nowrap px-3 py-0.5 bg-blue-700 text-white rounded hover:bg-blue-600 text-xs disabled:opacity-40 flex items-center gap-1"><Save size={12}/>{saving?'保存中':'保存'}</button>
           </div>
           {saveFeedback && <div className={`w-full text-xs ${externalChange ? 'text-amber-300' : saveFeedback.includes('失败') ? 'text-rose-400' : 'text-green-400'}`}>{saveFeedback}</div>}
         </div>
-        <textarea data-testid="data-tab-editor-textarea" className="flex-1 w-full bg-transparent text-gray-300 font-mono text-xs p-4 resize-none outline-none border-none" value={editText} onChange={(e) => setEditText(e.target.value)} />
+        <textarea data-testid="data-tab-editor-textarea" className="flex-1 w-full bg-transparent text-gray-300 font-mono text-xs p-4 resize-none outline-none border-none" value={editText} onChange={(e) => {
+          const next = { ...draftRef.current, text: e.target.value, revision: (draftRef.current?.revision || 0) + 1 };
+          draftRef.current = next; dataDrafts.set(draftKey, next); setEditText(next.text);
+        }} />
       </div>
     );
   }
 
   const s = (v) => (v && typeof v === 'object' ? JSON.stringify(v) : String(v || ''));
+
+  const handleStyleRegenerate = async () => {
+    if (regenerating || pendingFactReview || styleSampleLoading || styleSampleError || styleSampleIdentity !== styleSamplingIdentity || !styleSample?.sampledCharacters || !mana?.novel?.regenerateStyle) return;
+    if (styleSamplingMode === 'manual' && !styleChapterNames.length) return;
+    setRegenerating(true); setSaveFeedback(''); setShowStyleSampling(false);
+    setStyleProgress({ phase: 'sampling', startedAt: Date.now(), toolCalls: 0 });
+    try {
+      const result = await mana.novel.regenerateStyle(novelId, styleSamplingMode === 'manual' ? { chapterNames: styleChapterNames } : {});
+      if (mounted.current) setPendingFactReview(result.reviewId);
+    } catch (error) {
+      if (mounted.current) setSaveFeedback(`文风总结失败：${error.message || String(error)}`);
+    } finally {
+      const state = await mana.novel.styleRegenerationState?.(novelId).catch(() => null);
+      if (mounted.current) {
+        setRegenerating(state?.state === 'running');
+        if (state?.state === 'running') setStyleProgress(state);
+      }
+    }
+  };
 
   const handleRegenerate = async () => {
     if (!mana?.novel || !novelId) return;
@@ -315,17 +440,22 @@ export function DataTabContent({ dataType, novelId }) {
     }
   };
 
-  const saveCharacter = async (character) => {
-    if (!mana?.novel?.writeCharacter || !novelId || externalChange) return;
+  const saveCharacter = async (character, baseline = editingCharacter, identity) => {
+    if (!mana?.novel?.commitManualDraft || !novelId || !identity?.id) throw new Error('缺少草稿身份或保存接口');
     setSavingCharacter(true);
     setError('');
     try {
-      await mana.novel.writeCharacter(novelId, character);
+      const receipt = await mana.novel.commitManualDraft(novelId, {
+        novelId, dataType: 'characters', baseline: [baseline], value: [character],
+        draftId: identity.id, revision: identity.revision,
+      });
+      if (!receipt?.committed || receipt.draftId !== identity.id || receipt.revision !== identity.revision) throw new Error('角色保存回执与草稿不匹配');
       setSaveFeedback(`已保存角色「${character.name || character.id}」`);
       setEditingCharacter(null);
       setRefreshKey((key) => key + 1);
     } catch (err) {
-      setError(err?.message || String(err));
+      setSaveFeedback(`保存失败：${err?.message || String(err)}`);
+      throw err;
     } finally {
       setSavingCharacter(false);
     }
@@ -429,7 +559,9 @@ export function DataTabContent({ dataType, novelId }) {
 
   if (dataType === 'characters') {
     return (
-      <div className="h-full overflow-y-auto p-4 text-sm relative">
+      <div ref={dataContainerRef} className="character-view h-full min-w-0 overflow-y-auto p-4 text-sm relative">
+        {draftRef.current && <div role="status" className="sticky top-0 z-10 mb-3 rounded border border-amber-700/50 bg-vscode-editor-bg p-2 text-xs text-amber-300">高级编辑草稿已保留。<button data-testid="resume-data-draft" className="ml-2 underline" onClick={startEdit}>返回草稿</button>{saveFeedback && <p className="mt-1" data-testid="retained-draft-feedback">{saveFeedback}</p>}</div>}
+        {focusedId && Array.isArray(data) && !data.some(ch => ch.id === focusedId) && <p role="alert" className="text-amber-300 mb-3">搜索命中的角色已不存在，请重新搜索。</p>}
         {pendingFactReview && <FactReviewDialog api={mana.novel} ownerId={novelId} reviewId={pendingFactReview} onComplete={() => { setPendingFactReview(null); setRefreshKey((k) => k + 1); }} />}
         {regenerationReview?.novelId === novelId && (
           <div className="fixed inset-0 z-[110] bg-black/70 flex items-center justify-center p-8" role="dialog" aria-label="审阅重新生成的角色卡" data-testid="regeneration-review">
@@ -444,16 +576,16 @@ export function DataTabContent({ dataType, novelId }) {
             </div>
           </div>
         )}
-        <div className="flex items-center justify-between mb-3">
-          <div className="text-lg font-bold text-gray-200 flex items-center gap-2">
+        <div className="character-view-toolbar mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 text-lg font-bold text-gray-200 flex flex-wrap items-center gap-2">
             <User size={18}/>角色卡 ({data.length || 0})
-            {saveFeedback && (
+            {saveFeedback && !draftRef.current && (
               <span className={`text-[11px] ml-2 ${saveFeedback.includes('失败') || saveFeedback.includes('错误') ? 'text-rose-400' : 'text-green-400'}`}>
                 {saveFeedback}
               </span>
             )}
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             {Array.isArray(data) && data.length > 0 && (
               <button
                 onClick={() => { setEnrichSelectedIds((data || []).filter((c) => c.isOriginal === false).map((c) => c.id)); setShowEnrichPanel(true); }}
@@ -473,7 +605,7 @@ export function DataTabContent({ dataType, novelId }) {
               {regenerating ? '生成中...' : '重新生成'}
             </button>
             <button
-              data-testid="data-tab-edit"
+              data-testid="data-tab-edit" data-project-id={novelId} data-resource-type={dataType}
               onClick={startEdit}
               className="px-2 py-0.5 bg-vscode-active-item text-gray-500 hover:text-gray-300 rounded text-xs flex items-center gap-1"
               title="高级用法：直接编辑全部角色的 JSON。普通修改请使用角色卡上的编辑按钮。"
@@ -483,17 +615,12 @@ export function DataTabContent({ dataType, novelId }) {
         {!data || !Array.isArray(data) || data.length === 0 ? (
           <div className="text-gray-500 italic">暂无角色数据 — 导入小说并运行AI分析后自动生成</div>
         ) : (
-          <div className="grid grid-cols-2 gap-3">
+          <div className="character-view-grid grid items-start gap-4">
             {data.map((ch, i) => (
-              <div key={ch.id || i} className="border border-vscode-panel-border rounded p-3">
-                {(() => {
-                  const attributeEntries = Object.entries(ch.attributes || {}).filter(([key, value]) => key && value);
-                  const archiveText = s(ch.bio || '');
-                  return (
-                    <>
-                <div className="flex items-start justify-between">
-                  <div className="font-semibold text-gray-200 text-base">{s(ch.name || ch.id || '?')}</div>
-                  <div className="flex items-center gap-1.5">
+              <div key={ch.id || i} data-resource-id={ch.id} tabIndex={-1} className={`character-card min-w-0 border rounded p-4 outline-none ${focusedId === ch.id ? 'border-blue-400 ring-1 ring-blue-400' : 'border-vscode-panel-border'}`}>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="character-card-text min-w-0 flex-1 font-semibold text-gray-200 text-base">{s(ch.name || ch.id || '?')}</div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
                     {ch.isOriginal === true && (
                       <span className="text-[10px] bg-green-900/40 text-green-400 px-1 rounded">原创</span>
                     )}
@@ -529,78 +656,7 @@ export function DataTabContent({ dataType, novelId }) {
                     </button>
                   </div>
                 </div>
-                <div className="text-gray-500 text-xs mt-0.5 space-y-0.5">
-                  {ch.role && <div>定位: {s(ch.role)}</div>}
-                  {ch.gender && <div>性别: {s(ch.gender)}</div>}
-                  {ch.age && <div>年龄: {s(ch.age)}</div>}
-                  {ch.sourceWork && <div className="text-blue-400/70">出自: 《{s(ch.sourceWork)}》</div>}
-                  {ch.originalName && <div className="text-blue-400/70">原名: {s(ch.originalName)}</div>}
-                  {(ch.hairColor || ch.eyeColor || ch.height) && (
-                    <div className="flex flex-wrap gap-x-3 text-gray-400 text-[10px]">
-                      {ch.hairColor && <span>发色: {s(ch.hairColor)}</span>}
-                      {ch.eyeColor && <span>瞳色: {s(ch.eyeColor)}</span>}
-                      {ch.height && <span>身高: {s(ch.height)}</span>}
-                      {ch.figure && <span>体型: {s(ch.figure)}</span>}
-                    </div>
-                  )}
-                  {ch.appearance && <div className="mt-1"><span className="text-gray-400">外貌:</span> {s(ch.appearance)}</div>}
-                  {ch.moeTraits && <div className="mt-1"><span className="text-gray-400">萌点:</span> {s(ch.moeTraits)}</div>}
-                  {ch.personality && <div className="mt-1"><span className="text-gray-400">性格:</span> {s(ch.personality)}</div>}
-                  {ch.background && <div className="mt-1"><span className="text-gray-400">背景:</span> {s(ch.background)}</div>}
-                  {ch.quotes && (
-                    <div className="mt-1">
-                      <span className="text-gray-400">台词:</span>
-                      <div className="text-gray-400/80 italic pl-2 border-l border-gray-600/30 mt-0.5 space-y-0.5">
-                        {String(ch.quotes).split(/[；;]/).filter(Boolean).map((q, idx) => (
-                          <div key={idx}>「{q.trim()}」</div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  {attributeEntries.length > 0 && (
-                    <div className="mt-2">
-                      <span className="text-gray-400">细节:</span>
-                      <div className="mt-1 space-y-1 text-[10px] text-gray-400">
-                        {attributeEntries.map(([key, value]) => (
-                          <div key={key} className="rounded border border-vscode-panel-border/40 px-2 py-1 whitespace-pre-wrap break-words">
-                            <span className="text-gray-300">{s(key)}:</span> {s(value)}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  {archiveText && archiveText !== s(ch.background || '') && (
-                    <div className="mt-2">
-                      <span className="text-gray-400">档案:</span>
-                      <div className="mt-1 whitespace-pre-wrap break-words text-[11px] leading-relaxed text-gray-400 border border-vscode-panel-border/40 rounded px-2 py-2">
-                        {archiveText}
-                      </div>
-                    </div>
-                  )}
-                  {Array.isArray(ch.skins) && ch.skins.length > 0 && (
-                    <div className="mt-1">
-                      <span className="text-gray-400">皮肤/形态:</span>
-                      <div className="space-y-1 mt-0.5">
-                        {ch.skins.map((sk, idx) => (
-                          <div key={idx} className="border border-vscode-panel-border/50 rounded px-2 py-1 text-[10px]">
-                            <span className="text-gray-300 font-semibold">{s(sk.name)}</span>
-                            {sk.outfit && <div className="text-gray-400">妆造: {s(sk.outfit)}</div>}
-                            {sk.scenario && <div className="text-gray-500">适用: {s(sk.scenario)}</div>}
-                            {sk.story && <div className="text-gray-500/80">{s(sk.story)}</div>}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  {ch._enrichmentStatus && (
-                    <div className="mt-1 text-[10px] text-amber-500/70">
-                      补全状态: {ch._enrichmentStatus === 'success' ? '已补全' : ch._enrichmentStatus === 'extract-empty' ? '页面无角色信息' : ch._enrichmentStatus}
-                    </div>
-                  )}
-                </div>
-                    </>
-                  );
-                })()}
+                <CharacterCardDetails character={ch} />
               </div>
             ))}
           </div>
@@ -617,8 +673,10 @@ export function DataTabContent({ dataType, novelId }) {
         {externalChange && <div role="alert" className="p-2 text-xs text-amber-300">{saveFeedback}</div>}
         {editingCharacter && (
           <CharacterEditDialog
+            key={editingCharacter.id}
+            draftIdentity={JSON.stringify([novelId, editingCharacter.id])}
             character={editingCharacter}
-            saving={savingCharacter || externalChange}
+            saving={savingCharacter}
             onCancel={() => setEditingCharacter(null)}
             onSave={saveCharacter}
             onDelete={deleteCharacter}
@@ -649,7 +707,7 @@ export function DataTabContent({ dataType, novelId }) {
           <div className="flex gap-2">
             <button onClick={createAsset} className="px-2 py-0.5 bg-blue-700 text-white hover:bg-blue-600 rounded text-xs flex items-center gap-1"><Plus size={11}/>新建资产</button>
             <button onClick={auditAssetList} className="px-2 py-0.5 bg-vscode-active-item text-gray-400 hover:text-gray-200 rounded text-xs flex items-center gap-1"><ShieldAlert size={11}/>审计资产</button>
-            <button data-testid="data-tab-edit" onClick={startEdit} className="px-2 py-0.5 bg-vscode-active-item text-gray-400 hover:text-gray-200 rounded text-xs flex items-center gap-1"><Edit3 size={11}/>编辑 JSON</button>
+            <button data-testid="data-tab-edit" data-project-id={novelId} data-resource-type={dataType} onClick={startEdit} className="px-2 py-0.5 bg-vscode-active-item text-gray-400 hover:text-gray-200 rounded text-xs flex items-center gap-1"><Edit3 size={11}/>编辑 JSON</button>
           </div>
         </div>
         {audit?.issues?.length > 0 && (
@@ -718,7 +776,7 @@ export function DataTabContent({ dataType, novelId }) {
       <div className="h-full overflow-y-auto p-4 text-sm">
         <div className="flex items-center justify-between mb-3">
           <div className="text-lg font-bold text-gray-200 flex items-center gap-2"><Globe size={18}/>世界观</div>
-          <button data-testid="data-tab-edit" onClick={startEdit} className="px-2 py-0.5 bg-vscode-active-item text-gray-400 hover:text-gray-200 rounded text-xs flex items-center gap-1"><Edit3 size={11}/>编辑</button>
+          <button data-testid="data-tab-edit" data-project-id={novelId} data-resource-type={dataType} onClick={startEdit} className="px-2 py-0.5 bg-vscode-active-item text-gray-400 hover:text-gray-200 rounded text-xs flex items-center gap-1"><Edit3 size={11}/>编辑</button>
         </div>
         {data?.lore ? (
           <div className="whitespace-pre-wrap text-gray-300 leading-relaxed">{s(data.lore)}</div>
@@ -746,7 +804,7 @@ export function DataTabContent({ dataType, novelId }) {
       <div className="h-full overflow-y-auto p-4 text-sm">
         <div className="flex items-center justify-between mb-3">
           <div className="text-lg font-bold text-gray-200 flex items-center gap-2"><Calendar size={18}/>时间线 ({data.length || 0})</div>
-          <button data-testid="data-tab-edit" onClick={startEdit} className="px-2 py-0.5 bg-vscode-active-item text-gray-400 hover:text-gray-200 rounded text-xs flex items-center gap-1"><Edit3 size={11}/>编辑</button>
+          <button data-testid="data-tab-edit" data-project-id={novelId} data-resource-type={dataType} onClick={startEdit} className="px-2 py-0.5 bg-vscode-active-item text-gray-400 hover:text-gray-200 rounded text-xs flex items-center gap-1"><Edit3 size={11}/>编辑</button>
         </div>
         {!data || !Array.isArray(data) || data.length === 0 ? (
           <div className="text-gray-500 italic">暂无时间线事件</div>
@@ -754,8 +812,8 @@ export function DataTabContent({ dataType, novelId }) {
           <div className="space-y-2">
             {data.map((ev, i) => (
               <div key={ev.id || i} className="border-l-2 border-vscode-panel-border pl-3 py-1">
-                <div className="text-gray-400 text-xs">{s(ev.when || ev.timestamp || ev.title || `事件 ${i+1}`)}</div>
-                <div className="text-gray-300 text-sm mt-0.5">{s(ev.description || ev.event || ev.title || '')}</div>
+                <div className="text-gray-400 text-xs">{s(Object.hasOwn(ev, 'when') ? ev.when : (ev.timestamp ?? ev.title ?? `事件 ${i+1}`))}</div>
+                <div className="text-gray-300 text-sm mt-0.5">{s(Object.hasOwn(ev, 'description') ? ev.description : (ev.event ?? ev.title ?? ''))}</div>
               </div>
             ))}
           </div>
@@ -787,7 +845,7 @@ export function DataTabContent({ dataType, novelId }) {
               {outlineCurrentFile?.label || ''}
             </span>
           </div>
-          <button data-testid="data-tab-edit" onClick={startEdit} className="px-2 py-0.5 bg-vscode-active-item text-gray-400 hover:text-gray-200 rounded text-xs flex items-center gap-1"><Edit3 size={11}/>编辑</button>
+          <button data-testid="data-tab-edit" data-project-id={novelId} data-resource-type={dataType} onClick={startEdit} className="px-2 py-0.5 bg-vscode-active-item text-gray-400 hover:text-gray-200 rounded text-xs flex items-center gap-1"><Edit3 size={11}/>编辑</button>
         </div>
         <div className="flex flex-1 overflow-hidden">
           {/* Tree sidebar */}
@@ -799,7 +857,7 @@ export function DataTabContent({ dataType, novelId }) {
                 onClick={async () => {
                   const active = await mana.novel.active();
                   if (!active?.dir) return;
-                  handleNav({ path: `${active.dir}/outlines/outline.md`, label: '总大纲', level: 'master' });
+                  handleNav(await masterOutlineFile(mana, active.dir));
                 }}
               ><span className="text-gray-500 mr-1">[#]</span> 总大纲</div>
               {/* Volumes */}
@@ -853,13 +911,41 @@ export function DataTabContent({ dataType, novelId }) {
   }
 
   if (dataType === 'style') {
-    const text = typeof data === 'string' ? data : JSON.stringify(data ?? '', null, 2);
+    const text = typeof data === 'string' ? styleBody(data) : JSON.stringify(data ?? '', null, 2);
+    const phaseText = { sampling: '采集样本', extraction: '并行提取', verification: '核对来源与汇总', publishing: '准备审阅' }[styleProgress?.phase] || '准备总结';
+    const elapsed = Math.max(0, Math.floor((styleNow - (styleProgress?.startedAt || styleNow)) / 1000));
+    const tasksTotal = styleProgress?.tasksTotal ?? styleProgress?.taskCount;
+    const tasksCompleted = styleProgress?.tasksCompleted ?? styleProgress?.completedTasks ?? 0;
     return (
-      <div className="h-full overflow-y-auto p-4 text-sm">
-        <div className="flex items-center justify-between mb-3">
+      <div className="h-full overflow-y-auto p-4 text-sm" data-testid="style-page">
+        {pendingFactReview && <FactReviewDialog api={mana.novel} ownerId={novelId} reviewId={pendingFactReview} onComplete={() => { setPendingFactReview(null); setRefreshKey(k => k + 1); }} />}
+        <div className="flex items-center justify-between gap-2 flex-wrap mb-3">
           <div className="text-lg font-bold text-gray-200 flex items-center gap-2"><Pen size={18}/>文风</div>
-          <button data-testid="data-tab-edit" onClick={startEdit} className="px-2 py-0.5 bg-vscode-active-item text-gray-400 hover:text-gray-200 rounded text-xs flex items-center gap-1"><Edit3 size={11}/>编辑</button>
+          <button data-testid="style-regenerate" disabled={regenerating || !!pendingFactReview} onClick={() => setShowStyleSampling(value => !value)} className="px-2 py-1 rounded text-xs text-gray-300 bg-vscode-active-item disabled:opacity-40">{regenerating ? `${phaseText}…` : '重新总结文风'}</button>
+          <button data-testid="data-tab-edit" data-project-id={novelId} data-resource-type={dataType} onClick={startEdit} className="px-2 py-0.5 bg-vscode-active-item text-gray-400 hover:text-gray-200 rounded text-xs flex items-center gap-1"><Edit3 size={11}/>编辑</button>
         </div>
+        {showStyleSampling && !regenerating && !pendingFactReview && <div data-testid="style-sampling" className="border border-vscode-panel-border rounded p-3 mb-4 space-y-3">
+          <div className="flex flex-wrap gap-4 text-gray-300">
+            <label className="flex items-center gap-2"><input type="radio" name={`style-sampling-${novelId}`} data-testid="style-sampling-auto" checked={styleSamplingMode === 'auto'} onChange={() => setStyleSamplingMode('auto')} />自动分散采集</label>
+            <label className="flex items-center gap-2"><input type="radio" name={`style-sampling-${novelId}`} data-testid="style-sampling-manual" checked={styleSamplingMode === 'manual'} disabled={!styleChapterCatalog.length} onChange={() => { setStyleChapterNames(styleChapterCatalog.map(chapter => chapter.name)); setStyleSamplingMode('manual'); }} />手动选章</label>
+          </div>
+          {styleSamplingMode === 'manual' && <div className="max-h-52 overflow-y-auto space-y-1" data-testid="style-chapter-selection">
+            {styleChapterCatalog.map(chapter => <label key={chapter.name} className="flex items-start gap-2 text-gray-300 break-all"><input type="checkbox" className="mt-1" data-style-chapter={chapter.name} checked={styleChapterNames.includes(chapter.name)} onChange={event => setStyleChapterNames(names => event.target.checked ? [...names, chapter.name] : names.filter(name => name !== chapter.name))} /><span>{chapter.title || chapter.name} <span className="text-gray-500">{Number(chapter.characters || 0).toLocaleString()} 字</span></span></label>)}
+          </div>}
+          {styleSampleLoading ? <p className="text-xs text-gray-400">计算采集范围…</p> : styleSampleError ? <p role="alert" className="text-xs text-rose-400">{styleSampleError}</p> : styleSample && <p data-testid="style-sample-summary" className="text-xs text-gray-400">{styleSample.chapters.filter(chapter => chapter.selectedCharacters > 0).length} 章 · {Number(styleSample.sampledCharacters).toLocaleString()} 字 / 约 {Number(styleSample.targetCharacters || 50000).toLocaleString()} 字</p>}
+          <div className="flex gap-2">
+            <button data-testid="style-sampling-start" onClick={handleStyleRegenerate} disabled={styleSampleLoading || !!styleSampleError || styleSampleIdentity !== styleSamplingIdentity || !styleSample?.sampledCharacters || (styleSamplingMode === 'manual' && !styleChapterNames.length)} className="px-3 py-1 rounded bg-blue-700 text-white text-xs disabled:opacity-40">开始总结</button>
+            <button onClick={() => setShowStyleSampling(false)} className="px-2 py-1 text-xs text-gray-400">取消</button>
+          </div>
+        </div>}
+        {regenerating && <div data-testid="style-progress" role="status" className="mb-3 text-xs text-gray-400 flex flex-wrap gap-x-3 gap-y-1">
+          <span>{phaseText}</span>
+          {tasksTotal > 0 && <span>已完成 {tasksCompleted} / {tasksTotal} 个提取任务</span>}
+          {typeof styleProgress?.toolCalls === 'number' && <span>工具活动 {styleProgress.toolCalls} 次</span>}
+          {styleProgress?.sampledCharacters > 0 && <span>样本 {Number(styleProgress.sampledCharacters).toLocaleString()} 字</span>}
+          <span>已用时 {Math.floor(elapsed / 60)}分{elapsed % 60}秒</span>
+        </div>}
+        {saveFeedback && <p role="status" className="text-xs text-amber-300 mb-3">{saveFeedback}</p>}
         <div className="text-gray-300 whitespace-pre-wrap leading-relaxed">{text}</div>
       </div>
     );

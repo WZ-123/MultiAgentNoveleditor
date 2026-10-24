@@ -7,8 +7,10 @@ const { paths } = require('../store/paths');
 const { readJson, writeJson } = require('../store/jsonStore');
 const secrets = require('../store/secrets');
 const { enrichModel } = require('./modelMetadata');
+const { templateById, assertRuntimeCompatible, runtimeCompatibility } = require('./providerTemplates');
 
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
+const { normalizeRoleplaySettings, resolveRoleplayProfile } = require('../../domain/roleplayProfiles.mjs');
 const VERIFICATION_VALUES = new Set(['unknown', 'ok', 'failed']);
 let queue = Promise.resolve();
 
@@ -76,7 +78,9 @@ function normalizeModel(value, source = 'manual') {
   return {
     id,
     name: String(value?.name || id).trim() || id,
+    isDefault: value?.isDefault === true,
     capabilities: normalizeCapabilities(value?.capabilities || value),
+    roleplay: normalizeRoleplaySettings(value?.roleplay),
     fieldSources: Object.fromEntries(Object.entries(value?.fieldSources || {}).map(([key, item]) => [String(key), String(item)])),
     availability: value?.availability === 'stale' ? 'stale' : 'available',
     verification: normalizeVerification(value?.verification),
@@ -98,6 +102,8 @@ function normalizeConnection(value) {
     return {
       id,
       kind,
+      roleplay: normalizeRoleplaySettings(value?.roleplay),
+      roleplayProvider: value?.roleplayProvider || '',
       name: String(value?.name || 'Codex 订阅').trim() || 'Codex 订阅',
       credentialId: '', baseUrl: '', queryParams: {}, auth: { mode: 'managed' },
       templateId: 'codex-subscription', modelsUrl: '',
@@ -114,10 +120,13 @@ function normalizeConnection(value) {
     kind,
     name: String(value?.name || id).trim() || id,
     credentialId: String(value?.credentialId || '').trim(),
+    roleplay: normalizeRoleplaySettings(value?.roleplay),
+    roleplayProvider: value?.roleplayProvider || '',
     baseUrl: normalizeUrl(value?.baseUrl, 'Responses Base URL'),
     queryParams: normalizeQueryParams(value?.queryParams),
     auth: normalizeAuth(value?.auth),
     templateId: String(value?.templateId || 'generic'),
+    apiProtocol: templateById(value?.templateId || 'generic').protocol,
     modelsUrl: value?.modelsUrl ? normalizeUrl(value.modelsUrl, 'Models URL') : '',
     discovery: {
       status: ['never', 'ok', 'manual', 'failed'].includes(value?.discovery?.status) ? value.discovery.status : 'never',
@@ -235,7 +244,7 @@ async function migrate(raw) {
   if (raw?.schemaVersion === SCHEMA_VERSION) return validateState(raw);
   if (raw && typeof raw === 'object') await backupLegacyState(raw);
   await secrets.migratePlainRecords().catch(() => ({ migrated: 0 }));
-  const state = [6, 7].includes(raw?.schemaVersion)
+  const state = raw?.schemaVersion === 8 ? validateState(raw) : [6, 7].includes(raw?.schemaVersion)
     ? validateState({ ...raw, connections: (raw.connections || []).map((connection) => ({ ...connection, kind: connection.kind || 'api', models: (connection.models || []).map((model) => ({ ...model, verification: { ...model.verification, byEffort: { [raw.activeSelection?.connectionId === connection.id && raw.activeSelection?.modelId === model.id ? raw.activeSelection.reasoningEffort || 'default' : 'default']: { responses: model.verification?.responses || 'unknown', tools: model.verification?.tools || 'unknown', verifiedAt: model.verification?.verifiedAt || null } } } })) })) })
     : migrateProviderState(raw || {});
   await writeJson(filePath(), state, { mode: 0o600 });
@@ -249,7 +258,7 @@ async function load() {
   }
   return migrate(raw);
 }
-async function persist(next, expectedRevision) {
+async function persist(next, expectedRevision = next.revision) {
   const operation = queue.then(async () => {
     const current = await load();
     if (expectedRevision != null && Number(expectedRevision) !== current.revision) {
@@ -271,34 +280,65 @@ async function publicSnapshot() {
     const status = await secrets.getSecretStatus(credential.secretRef);
     return { ...credential, secretStatus: { present: status.present, readable: status.readable, issue: status.issue || null, revision: status.revision || 0 }, connectionCount: state.connections.filter((item) => item.credentialId === credential.id).length };
   }));
-  return { ...state, credentials };
+  return { ...state, credentials, connections: state.connections.map(connection => ({ ...connection,
+    endpointCompatibility: connection.kind === 'api' ? runtimeCompatibility(connection) : { runtimeCompatible: true },
+  })) };
 }
 async function saveCredential(input, expectedRevision) {
-  const state = await load();
-  if (expectedRevision != null && Number(expectedRevision) !== state.revision) { const error = new Error('模型配置已被其他窗口修改，请刷新后重试'); error.code = 'model_config_stale'; throw error; }
-  const current = state.credentials.find((item) => item.id === input?.id);
-  const credential = normalizeCredential({ ...current, ...input, secretRef: current?.secretRef || input?.secretRef });
-  const apiKeyProvided = Object.prototype.hasOwnProperty.call(input || {}, 'apiKey') && !!String(input.apiKey || '').trim();
-  if (!current && !apiKeyProvided) throw new Error('新凭据必须填写 API Key');
-  if (apiKeyProvided) await secrets.setSecret(credential.secretRef, String(input.apiKey).trim());
-  const index = state.credentials.findIndex((item) => item.id === credential.id);
-  if (index >= 0) state.credentials[index] = credential; else state.credentials.push(credential);
-  if (apiKeyProvided) for (const connection of state.connections.filter((item) => item.credentialId === credential.id)) invalidateConnection(connection);
-  return persist(state, expectedRevision);
+  let stagedRef;
+  let previousRef;
+  let committed = false;
+  try {
+    const saved = await mutateState(async (state) => {
+      const current = state.credentials.find((item) => item.id === input?.id);
+      const credential = normalizeCredential({ ...current, ...input, secretRef: current?.secretRef || input?.secretRef });
+      const apiKey = String(input?.apiKey || '').trim();
+      if (!current && !apiKey) throw new Error('新凭据必须填写 API Key');
+      if (apiKey) {
+        // Stage an immutable record. Only the config commit makes it current;
+        // failed writes never replace a key used by the existing configuration.
+        const previous = current ? await secrets.getSecretStatus(current.secretRef) : null;
+        previousRef = current?.secretRef;
+        stagedRef = `credential:${credential.id}:${crypto.randomUUID()}:api-key`;
+        await secrets.setSecret(stagedRef, apiKey, { previousRevision: previous?.revision || 0 });
+        credential.secretRef = stagedRef;
+        for (const connection of state.connections.filter((item) => item.credentialId === credential.id)) invalidateConnection(connection);
+      }
+      const index = state.credentials.findIndex((item) => item.id === credential.id);
+      if (index >= 0) state.credentials[index] = credential; else state.credentials.push(credential);
+    }, expectedRevision);
+    committed = true;
+    return saved;
+  } catch (error) {
+    if (stagedRef) {
+      const current = await load().catch(() => null);
+      if (!current || current.credentials.some((item) => item.secretRef === stagedRef)) {
+        throw Object.assign(new Error('凭据保存结果尚需确认，请刷新配置后检查；使用前仍需重新验证。'), { code: 'credential_save_uncertain', cause: error });
+      }
+    }
+    throw error;
+  } finally {
+    // A storage error can occur after config rename (fsync/read-back). Keep the
+    // staged record on failure: it may already be referenced by that commit.
+    // Unreferenced staged records are inert; never roll back a possibly live key.
+    if (committed && previousRef) await secrets.deleteSecret(previousRef).catch(() => {});
+  }
 }
 async function deleteCredential(id, expectedRevision) {
-  const state = await load();
-  const credential = state.credentials.find((item) => item.id === String(id));
-  if (!credential) return publicSnapshot();
-  const references = [...state.connections.filter((item) => item.credentialId === credential.id), ...(state.setupOperations || []).filter((item) => item.credentialId === credential.id && item.status !== 'complete')].map((item) => ({ id: item.id, name: item.name || '未完成配置' }));
-  if (references.length) { const error = new Error(`API 凭据仍被 ${references.length} 个 Responses 连接引用`); error.code = 'credential_in_use'; error.references = references; throw error; }
-  state.credentials = state.credentials.filter((item) => item.id !== credential.id);
-  const saved = await persist(state, expectedRevision);
-  await secrets.deleteSecret(credential.secretRef);
+  let removedRef;
+  const saved = await mutateState((state) => {
+    const credential = state.credentials.find((item) => item.id === String(id));
+    if (!credential) return;
+    const references = [...state.connections.filter((item) => item.credentialId === credential.id), ...(state.setupOperations || []).filter((item) => item.credentialId === credential.id && item.status !== 'complete')].map((item) => ({ id: item.id, name: item.name || '未完成配置' }));
+    if (references.length) { const error = new Error(`API 凭据仍被 ${references.length} 个 Responses 连接引用`); error.code = 'credential_in_use'; error.references = references; throw error; }
+    state.credentials = state.credentials.filter((item) => item.id !== credential.id);
+    removedRef = credential.secretRef;
+  }, expectedRevision);
+  if (removedRef) await secrets.deleteSecret(removedRef).catch(() => {});
   return saved;
 }
 function connectionRouteIdentity(connection) {
-  return JSON.stringify({ kind: connection.kind, credentialId: connection.credentialId, baseUrl: connection.baseUrl, queryParams: connection.queryParams, auth: connection.auth });
+  return JSON.stringify({ kind: connection.kind, credentialId: connection.credentialId, baseUrl: connection.baseUrl, queryParams: connection.queryParams, auth: connection.auth, templateId: connection.templateId, apiProtocol: connection.apiProtocol });
 }
 async function saveConnection(input, expectedRevision) {
   const state = await load();
@@ -321,44 +361,64 @@ async function deleteConnection(id, expectedRevision) {
   return persist(state, expectedRevision);
 }
 async function updateModelVerification({ connectionId, modelId, mode, reasoningEffort, ok, errorCode, credentialRevision, expectedConnection }, expectedRevision) {
-  const state = await load();
-  const connection = state.connections.find((item) => item.id === connectionId);
-  const model = connection?.models.find((item) => item.id === modelId);
-  if (!connection || !model) throw new Error('待验证模型不存在');
-  if (connection.kind === 'api' && credentialRevision != null) {
-    const credential = state.credentials.find((item) => item.id === connection.credentialId);
-    const currentSecret = credential ? await secrets.getSecretStatus(credential.secretRef) : null;
-    if (currentSecret?.revision !== credentialRevision || !currentSecret?.readable
-      || (expectedConnection && connectionRouteIdentity(connection) !== connectionRouteIdentity(expectedConnection))) {
-      const error = new Error('验证期间连接或 Key 已变更，请重新验证');
-      error.code = 'verification_obsolete';
-      throw error;
+  return mutateState(async (state) => {
+    const connection = state.connections.find((item) => item.id === connectionId);
+    const model = connection?.models.find((item) => item.id === modelId);
+    if (!connection || !model) throw new Error('待验证模型不存在');
+    if (connection.kind === 'api') {
+      assertRuntimeCompatible(connection);
+      const credential = state.credentials.find((item) => item.id === connection.credentialId);
+      const currentSecret = credential ? await secrets.getSecretStatus(credential.secretRef) : null;
+      if (currentSecret?.revision !== credentialRevision || !currentSecret?.readable
+        || (expectedConnection && connectionRouteIdentity(connection) !== connectionRouteIdentity(expectedConnection))) {
+        const error = new Error('验证期间连接或 Key 已变更，请重新验证');
+        error.code = 'verification_obsolete';
+        throw error;
+      }
     }
-  }
-  const verification = normalizeVerification(model.verification);
-  if (mode === 'responses') verification.responses = ok ? 'ok' : 'failed';
-  else if (mode === 'tools') verification.tools = ok ? 'ok' : 'failed';
-  else throw new Error('未知模型验证模式');
-  if (ok && reasoningEffort && !verification.verifiedEfforts.includes(reasoningEffort)) verification.verifiedEfforts.push(reasoningEffort);
-  verification.verifiedAt = new Date().toISOString();
-  verification.credentialRevision = credentialRevision || null;
-  verification.errorCode = ok ? null : String(errorCode || 'verification_failed');
-  verification.byEffort[reasoningEffort || 'default'] = { ...(verification.byEffort[reasoningEffort || 'default'] || { responses: 'unknown', tools: 'unknown' }), [mode]: ok ? 'ok' : 'failed', verifiedAt: verification.verifiedAt, credentialRevision: verification.credentialRevision, errorCode: verification.errorCode };
-  model.verification = verification;
-  if (!ok && mode === 'responses' && state.activeSelection?.connectionId === connectionId && state.activeSelection?.modelId === modelId && (state.activeSelection.reasoningEffort || null) === (reasoningEffort || null)) state.activeSelection = null;
-  return persist(state, expectedRevision ?? state.revision);
+    const verification = normalizeVerification(connection.kind === 'api' && model.verification.credentialRevision !== credentialRevision ? {} : model.verification);
+    if (mode === 'responses') verification.responses = ok ? 'ok' : 'failed';
+    else if (mode === 'tools') verification.tools = ok ? 'ok' : 'failed';
+    else throw new Error('未知模型验证模式');
+    if (ok && reasoningEffort && !verification.verifiedEfforts.includes(reasoningEffort)) verification.verifiedEfforts.push(reasoningEffort);
+    verification.verifiedAt = new Date().toISOString();
+    verification.credentialRevision = credentialRevision || null;
+    verification.errorCode = ok ? null : String(errorCode || 'verification_failed');
+    verification.byEffort[reasoningEffort || 'default'] = { ...(verification.byEffort[reasoningEffort || 'default'] || { responses: 'unknown', tools: 'unknown' }), [mode]: ok ? 'ok' : 'failed', verifiedAt: verification.verifiedAt, credentialRevision: verification.credentialRevision, errorCode: verification.errorCode };
+    model.verification = verification;
+    if (!ok && mode === 'responses' && state.activeSelection?.connectionId === connectionId && state.activeSelection?.modelId === modelId && (state.activeSelection.reasoningEffort || null) === (reasoningEffort || null)) state.activeSelection = null;
+  }, expectedRevision);
+}
+async function saveRoleplaySettings({ connectionId, modelId, settings, provider }, expectedRevision) {
+  return mutateState(state => {
+    const connection = state.connections.find(c => c.id === connectionId);
+    if (!connection) throw new Error('模型服务已不存在');
+    const target = modelId ? connection.models.find(m => m.id === modelId) : connection;
+    if (!target) throw new Error('模型已不存在');
+    target.roleplay = normalizeRoleplaySettings(settings);
+    if (provider !== undefined) {
+      if (!['', 'generic', 'openai', 'anthropic', 'kimi', 'xai', 'deepseek', 'qwen', 'glm', 'minimax', 'google'].includes(provider)) throw new Error('未知服务商身份');
+      connection.roleplayProvider = provider;
+    }
+  }, expectedRevision);
 }
 async function setActive({ connectionId, modelId, reasoningEffort }, expectedRevision) {
-  const state = await load();
-  const connection = state.connections.find((item) => item.id === connectionId);
-  const model = connection?.models.find((item) => item.id === modelId);
-  if (!connection || !model || model.availability !== 'available') throw new Error('Responses 模型不存在或已不可用');
-  if (connection.kind !== 'codexSubscription' && verificationFor(model, reasoningEffort).responses !== 'ok') throw new Error('此思考档位必须先通过文本验证');
-  const effort = reasoningEffort == null || reasoningEffort === '' ? null : String(reasoningEffort);
-  if (effort && !model.capabilities.reasoningEfforts.includes(effort) && !model.verification.verifiedEfforts.includes(effort)) throw new Error('该 reasoning effort 尚未由供应商声明或实际验证');
-  state.activeSelection = { connectionId, modelId, reasoningEffort: effort };
-  state.selectionNotice = '';
-  return persist(state, expectedRevision);
+  return mutateState(async (state) => {
+    const connection = state.connections.find((item) => item.id === connectionId);
+    const model = connection?.models.find((item) => item.id === modelId);
+    if (!connection || !model || model.availability !== 'available') throw new Error('Responses 模型不存在或已不可用');
+    if (connection.kind !== 'codexSubscription' && verificationFor(model, reasoningEffort).responses !== 'ok') throw new Error('此思考档位必须先通过文本验证');
+    if (connection.kind === 'api') {
+      assertRuntimeCompatible(connection);
+      const credential = state.credentials.find((item) => item.id === connection.credentialId);
+      const secret = credential && await secrets.getSecretStatus(credential.secretRef);
+      if (!secret?.readable || verificationFor(model, reasoningEffort).credentialRevision !== secret.revision) throw new Error('API 凭据已改变，请重新验证此思考档位');
+    }
+    const effort = reasoningEffort == null || reasoningEffort === '' ? null : String(reasoningEffort);
+    if (effort && !model.capabilities.reasoningEfforts.includes(effort) && !model.verification.verifiedEfforts.includes(effort)) throw new Error('该 reasoning effort 尚未由供应商声明或实际验证');
+    state.activeSelection = { connectionId, modelId, reasoningEffort: effort };
+    state.selectionNotice = '';
+  }, expectedRevision);
 }
 async function connectionRoute(connectionId, modelId) {
   const state = await load();
@@ -371,6 +431,7 @@ async function connectionRoute(connectionId, modelId) {
     const fingerprint = crypto.createHash('sha256').update(JSON.stringify({ kind: connection.kind, connection: connection.id, model: model.id, effort, revision: state.revision })).digest('hex');
     return { connection: clone(connection), model: clone(model), reasoningEffort: effort, apiKey: '', credentialRevision: null, fingerprint, modelProvider: 'openai' };
   }
+  assertRuntimeCompatible(connection);
   const credential = state.credentials.find((item) => item.id === connection.credentialId);
   const secret = credential ? await secrets.getSecretStatus(credential.secretRef) : null;
   if (!secret?.readable || !secret.value) { const error = new Error(`Responses 连接「${connection.name}」缺少可读取的 API Key`); error.code = 'responses_provider_required'; throw error; }
@@ -388,7 +449,7 @@ async function saveCodexSubscription(models, expectedRevision) {
   }, 'codex'));
   if (!normalizedModels.length) throw new Error('Codex 订阅未返回可用模型');
   const connection = normalizeConnection({
-    id: 'codex-subscription', kind: 'codexSubscription', name: 'Codex 订阅', models: normalizedModels,
+    ...state.connections.find(item=>item.kind==='codexSubscription'), id: 'codex-subscription', kind: 'codexSubscription', name: 'Codex 订阅', models: normalizedModels.map(model=>({...model,roleplay:state.connections.find(item=>item.kind==='codexSubscription')?.models.find(m=>m.id===model.id)?.roleplay||model.roleplay})),
     discovery: { status: 'ok', discoveredAt: new Date().toISOString() },
   });
   const index = state.connections.findIndex((item) => item.kind === 'codexSubscription');
@@ -408,7 +469,7 @@ async function credentialSecret(credentialId) {
 async function activeRoute(connectionId = '', modelId = '') {
   const route = await connectionRoute(connectionId, modelId);
   if (route.connection.kind === 'api') route.model.verification = { ...route.model.verification, ...verificationFor(route.model, route.reasoningEffort) };
-  if (!connectionId && route.model.verification.responses !== 'ok') {
+  if (route.model.verification.responses !== 'ok' || (route.connection.kind === 'api' && route.model.verification.credentialRevision !== route.credentialRevision)) {
     const error = new Error('当前模型尚未通过 Responses 文本验证');
     error.code = 'responses_provider_required';
     throw error;
@@ -424,6 +485,7 @@ function mergeDiscoveredModels(existingModels, discoveredModels) {
     const next = normalizeModel(model, 'provider');
     for (const [field, source] of Object.entries(prior.fieldSources || {})) if (source === 'manual') { next.capabilities[field] = prior.capabilities[field]; next.fieldSources[field] = 'manual'; }
     next.verification = prior.verification;
+    next.roleplay = prior.roleplay;
     return next;
   });
   for (const prior of existing.values()) merged.push({ ...prior, availability: 'stale' });
@@ -454,4 +516,4 @@ async function candidateRoute(connection, modelId) {
   return { connection: clone(connection), model: clone(model), apiKey: secret.value, credentialRevision: secret.revision, reasoningEffort: null, fingerprint: crypto.createHash('sha256').update(connectionRouteIdentity(connection) + secret.revision + modelId).digest('hex'), modelProvider: 'mana_responses' };
 }
 
-module.exports = { verificationFor, mutateState, candidateRoute, connectionRouteIdentity, SCHEMA_VERSION, activeRoute, connectionRoute, credentialSecret, deleteConnection, deleteCredential, load, mergeDiscoveredModels, normalizeCapabilities, normalizeConnection, normalizeCredential, normalizeModel, publicSnapshot, saveCodexSubscription, saveConnection, saveCredential, setActive, stateTokenSync, updateModelVerification, validateState };
+module.exports = { saveRoleplaySettings, resolveRoleplayProfile, verificationFor, mutateState, candidateRoute, connectionRouteIdentity, SCHEMA_VERSION, activeRoute, connectionRoute, credentialSecret, deleteConnection, deleteCredential, load, mergeDiscoveredModels, normalizeCapabilities, normalizeConnection, normalizeCredential, normalizeModel, publicSnapshot, saveCodexSubscription, saveConnection, saveCredential, setActive, stateTokenSync, updateModelVerification, validateState };

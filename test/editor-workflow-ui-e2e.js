@@ -44,7 +44,7 @@ async function runEditorWorkflowUiE2E(win) {
   };
   const shot = async name => {
     await js(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 150)))));
-    const dir = path.join(__dirname, '../artifacts/chat-chain-audit'); await fs.mkdir(dir, { recursive: true });
+    const dir = process.env.MANA_EDITOR_UI_ARTIFACT_ROOT || path.join(__dirname, '../artifacts/chat-chain-audit'); await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(path.join(dir, name), (await win.capturePage()).toPNG());
   };
   const pass = name => { checks++; console.log(`TEST_PASS editor_ui ${name}`); };

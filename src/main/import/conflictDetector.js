@@ -40,132 +40,29 @@ function similarity(a, b) {
 
 // ---------- Character conflict detection ----------
 
+function byteDifference(local, imported, label) {
+  if (!local || !imported || JSON.stringify(local) === JSON.stringify(imported)) return null;
+  return { severity: 'minor', classification: 'byte-difference', semanticStatus: 'unverified', reason: `${label}内容字节不同，尚未判断等义或矛盾，请审阅完整内容` };
+}
 function gradeCharacterConflict(localChar, importedChar) {
-  const localName = (localChar.name || '').toLowerCase().trim();
-  const importedName = (importedChar.name || '').toLowerCase().trim();
-
-  // Same name -> compare core fields
-  if (localName === importedName) {
-    const coreFields = ['gender', 'role'];
-    const descFields = ['appearance', 'personality', 'background'];
-    let hasCritical = false;
-    let hasNormal = false;
-
-    for (const f of coreFields) {
-      const lv = (localChar[f] || '').toLowerCase().trim();
-      const iv = (importedChar[f] || '').toLowerCase().trim();
-      if (lv && iv && lv !== iv) {
-        hasCritical = true;
-      }
-    }
-    for (const f of descFields) {
-      const lv = (localChar[f] || '').toLowerCase().trim();
-      const iv = (importedChar[f] || '').toLowerCase().trim();
-      if (lv && iv && lv !== iv) {
-        hasNormal = true;
-      }
-    }
-
-    if (hasCritical) {
-      return { severity: 'critical', reason: `同名角色「${importedChar.name}」的核心属性（性别/角色定位）与现有项目不一致` };
-    }
-    if (hasNormal) {
-      return { severity: 'normal', reason: `同名角色「${importedChar.name}」的背景/外貌描述与现有项目有差异` };
-    }
-    return null; // No conflict
-  }
-
-  // Similar names -> minor conflict
-  const sim = similarity(localName, importedName);
-  if (sim > 0.6 && localName.length > 1 && importedName.length > 1) {
-    return { severity: 'minor', reason: `角色「${localChar.name}」与导入角色「${importedChar.name}」名字相似（相似度 ${Math.round(sim * 100)}%）` };
-  }
-
+  if (localChar.id && importedChar.id && localChar.id === importedChar.id) return byteDifference(localChar, importedChar, '同 ID 角色');
+  if (_name(localChar.name) === _name(importedChar.name)) return { severity: 'minor', classification: 'identity-candidate', semanticStatus: 'unverified', reason: '同名仅是身份匹配线索，默认保留为不同角色，请确认身份' };
   return null;
 }
-
-// ---------- World conflict detection ----------
-
-function gradeWorldConflict(localLore, importedLore) {
-  if (!localLore || !importedLore) return null;
-  // Simple length-based heuristic — full semantic comparison is done via AI
-  const ratio = Math.max(localLore.length, importedLore.length) / (Math.min(localLore.length, importedLore.length) || 1);
-  if (ratio > 3) {
-    return { severity: 'normal', reason: '世界观篇幅差异较大，可能在细节程度上存在较大不同' };
-  }
-  return { severity: 'minor', reason: '世界观设定描述不同，建议查看详细对比' };
-}
-
-function gradePlacesConflict(localPlaces, importedPlaces) {
-  if (!Array.isArray(localPlaces) || !Array.isArray(importedPlaces)) return [];
-  const conflicts = [];
-  for (const lp of localPlaces) {
-    const lpName = (lp.name || '').toLowerCase().trim();
-    if (!lpName) continue;
-    for (const ip of importedPlaces) {
-      const ipName = (ip.name || '').toLowerCase().trim();
-      if (!ipName) continue;
-      if (lpName === ipName) {
-        const lDesc = (lp.description || '').slice(0, 50);
-        const iDesc = (ip.description || '').slice(0, 50);
-        if (lDesc && iDesc && lDesc !== iDesc) {
-          conflicts.push({
-            severity: 'normal',
-            reason: `同名地点「${ip.name}」的描述不同`,
-            detail: `现有: "${lDesc}..." → 导入: "${iDesc}..."`,
-          });
-        }
-      } else if (similarity(lpName, ipName) > 0.7) {
-        conflicts.push({
-          severity: 'minor',
-          reason: `地点名相似: 「${lp.name}」 ↔ 「${ip.name}」`,
-        });
-      }
+function _name(value) { return String(value || '').normalize('NFKC').trim().toLowerCase(); }
+function gradeWorldConflict(local, imported) { return byteDifference(local, imported, '世界观'); }
+function gradePlacesConflict(local = [], imported = []) {
+  const differences = [];
+  for (const lp of local) for (const ip of imported) {
+    if ((lp.id && lp.id === ip.id) || (_name(lp.name) && _name(lp.name) === _name(ip.name))) {
+      const difference = byteDifference(lp, ip, `地点「${ip.name}」`);
+      if (difference) differences.push({ ...difference, localContent: JSON.stringify(lp), importedContent: JSON.stringify(ip) });
     }
   }
-  return conflicts;
+  return differences;
 }
-
-// ---------- Outline conflict detection ----------
-
-function gradeOutlineConflict(localOutlines, importedOutlines) {
-  if (!localOutlines && !importedOutlines) return [];
-  if (!localOutlines) return [];
-  if (!importedOutlines) return [];
-  const conflicts = [];
-  const localLen = (typeof localOutlines === 'string' ? localOutlines : '').length;
-  const importedLen = (typeof importedOutlines === 'string' ? importedOutlines : '').length;
-  if (localLen > 0 && importedLen > 0) {
-    const ratio = Math.max(localLen, importedLen) / Math.min(localLen, importedLen);
-    if (ratio > 2) {
-      conflicts.push({
-        severity: 'normal',
-        reason: '大纲内容量差异较大，可能存在剧情走向上的分歧',
-      });
-    } else {
-      conflicts.push({
-        severity: 'minor',
-        reason: '大纲内容不同，建议详细对比章节结构',
-      });
-    }
-  }
-  return conflicts;
-}
-
-// ---------- Style conflict detection ----------
-
-function gradeStyleConflict(localStyle, importedStyle) {
-  if (!localStyle && !importedStyle) return [];
-  if (!localStyle) return [];
-  if (!importedStyle) return [];
-  if (localStyle.length > 0 && importedStyle.length > 0) {
-    return [{
-      severity: 'minor',
-      reason: '文风特征不同，合并后可能需要统一文风',
-    }];
-  }
-  return [];
-}
+function gradeOutlineConflict(local, imported) { const difference = byteDifference(local, imported, '大纲'); return difference ? [difference] : []; }
+function gradeStyleConflict(local, imported) { const difference = byteDifference(local, imported, '文风'); return difference ? [difference] : []; }
 
 // ---------- Load existing novel data ----------
 
@@ -186,7 +83,13 @@ async function loadLocalChapterOutline(novelDir) {
 async function loadLocalCharacters(novelDir) {
   const np = novelPaths(novelDir);
   try {
-    return await listJsonFiles(np.characters);
+    const cards = [];
+    for (const file of await listJsonFiles(np.characters)) {
+      if (file.endsWith('.memory.json')) continue;
+      const card = await readJson(file, null);
+      if (card && typeof card === 'object' && !Array.isArray(card)) cards.push(card);
+    }
+    return cards;
   } catch { return []; }
 }
 
@@ -225,7 +128,7 @@ async function detectConflicts(stagingProject, novelDir) {
         if (conflict) {
           conflicts.push({
             type: 'character',
-            severity: conflict.severity,
+            ...conflict,
             reason: conflict.reason,
             importedTarget: importedChar.name || importedChar.id,
             localTarget: localChar.name || localChar.id,
@@ -244,12 +147,12 @@ async function detectConflicts(stagingProject, novelDir) {
     if (loreConflict) {
       conflicts.push({
         type: 'world',
-        severity: loreConflict.severity,
+        ...loreConflict,
         reason: loreConflict.reason,
         importedTarget: '世界观设定',
         localTarget: '世界观设定',
-        importedContent: stagingProject.world.lore?.slice(0, 2000) || '',
-        localContent: localWorld.lore.slice(0, 2000),
+        importedContent: stagingProject.world.lore || '',
+        localContent: localWorld.lore,
       });
     }
 
@@ -257,13 +160,13 @@ async function detectConflicts(stagingProject, novelDir) {
     for (const pc of placeConflicts) {
       conflicts.push({
         type: 'world',
-        severity: pc.severity,
+        ...pc,
         reason: pc.reason,
         detail: pc.detail,
         importedTarget: '地点',
         localTarget: '地点',
-        importedContent: '',
-        localContent: '',
+        importedContent: pc.importedContent,
+        localContent: pc.localContent,
       });
     }
   }
@@ -275,12 +178,12 @@ async function detectConflicts(stagingProject, novelDir) {
     for (const oc of outlineConflicts) {
       conflicts.push({
         type: 'outline',
-        severity: oc.severity,
+        ...oc,
         reason: oc.reason,
         importedTarget: '大纲',
         localTarget: '大纲',
-        importedContent: stagingProject.outline.slice(0, 3000),
-        localContent: localOutline.slice(0, 3000),
+        importedContent: stagingProject.outline,
+        localContent: localOutline,
       });
     }
   }
@@ -292,14 +195,29 @@ async function detectConflicts(stagingProject, novelDir) {
     for (const sc of styleConflicts) {
       conflicts.push({
         type: 'style',
-        severity: sc.severity,
+        ...sc,
         reason: sc.reason,
         importedTarget: '文风',
         localTarget: '文风',
-        importedContent: stagingProject.styleMemory.slice(0, 2000),
-        localContent: localStyle.slice(0, 2000),
+        importedContent: stagingProject.styleMemory,
+        localContent: localStyle,
       });
     }
+  }
+
+  // Structural differences are review tasks. A separate model opinion may
+  // describe equivalence or contradiction, without becoming a save decision.
+  let assessed = 0;
+  for (const conflict of conflicts) {
+    if (assessed >= 8) { conflict.semanticStatus ||= 'unverified'; continue; }
+    if (conflict.classification !== 'byte-difference') continue;
+    assessed++;
+    const source = `现有版本：\n${conflict.localContent}\n导入版本：\n${conflict.importedContent}`;
+    const assessment = await require('./semanticEvidence').assess('比较同一资源两个版本的语义。等义用equivalent，明确互斥用contradicted，补充差异用different，不能确定用unknown。', { resource: conflict.type }, source);
+    conflict.semanticAssessment = assessment;
+    conflict.semanticStatus = assessment.status;
+    if (assessment.status === 'contradicted') { conflict.classification = 'model-reported-contradiction'; conflict.severity = 'normal'; }
+    if (assessment.status === 'equivalent') conflict.classification = 'model-reported-equivalence';
   }
 
   // Summary
@@ -314,4 +232,4 @@ async function detectConflicts(stagingProject, novelDir) {
   return { conflicts, summary };
 }
 
-module.exports = { detectConflicts };
+module.exports = { detectConflicts, gradeCharacterConflict, gradeWorldConflict, gradePlacesConflict, gradeOutlineConflict, gradeStyleConflict };

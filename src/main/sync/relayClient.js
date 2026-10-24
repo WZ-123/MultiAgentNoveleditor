@@ -92,13 +92,14 @@ class RelayClient {
     // turn an opaque upstream `server_error` body into the generic legacy
     // network classification.
     const bodyCode = String(data?.code || '');
-    const knownBodyCode = new Set(['auth_invalid', 'auth_expired', 'auth_revoked', 'auth_device_limit', 'auth_rate_limited', 'relay_config_missing', 'relay_config_invalid', 'relay_timeout', 'relay_unreachable', 'relay_response_invalid', 'relay_unavailable', 'relay_rate_limited', 'upgrade_required']);
+    const knownBodyCode = new Set(['auth_invalid', 'auth_expired', 'auth_revoked', 'auth_device_limit', 'auth_rate_limited', 'relay_config_missing', 'relay_config_invalid', 'relay_timeout', 'relay_unreachable', 'relay_response_invalid', 'relay_unavailable', 'relay_rate_limited', 'upgrade_required', 'upstream_terminal', 'request_in_progress']);
     const code = statusCode >= 500 ? 'relay_unavailable'
       : statusCode === 429 ? 'relay_rate_limited'
         : statusCode === 426 ? 'upgrade_required'
-          : statusCode === 401 || statusCode === 403 ? 'auth_invalid'
-            : knownBodyCode.has(bodyCode) ? bodyCode
-              : 'relay_response_invalid';
+          : statusCode === 409 ? 'request_in_progress'
+            : statusCode === 401 || statusCode === 403 ? 'auth_invalid'
+              : knownBodyCode.has(bodyCode) ? bodyCode
+                : 'relay_response_invalid';
     const normalized = normalizeAppError({ code }, {
       domain: 'relay', phase: 'feedback_response', httpStatus: statusCode,
       diagnosticId: data?.diagnosticId || undefined,

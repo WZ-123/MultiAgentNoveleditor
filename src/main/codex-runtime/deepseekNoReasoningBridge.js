@@ -8,13 +8,13 @@ const NO_REASONING_OUTPUT_CAP = 6_000;
 const CONSISTENCY_REVIEW_OUTPUT_CAP = NO_REASONING_OUTPUT_CAP;
 const DEEPSEEK_UPSTREAM_TIMEOUT_MS = 50_000;
 const CONSISTENCY_REVIEW_TIMEOUT_MS = DEEPSEEK_UPSTREAM_TIMEOUT_MS;
-const NOVEL_TOOL_NAMES = new Set(['read_writing_context', 'prepare_novel_patch', 'check_writing_task', 'connection_probe', 'list_novel_resources', 'read_novel_resource', 'search_novel_resources', 'report_writing_progress', 'scan_de_ai_patterns', 'check_de_ai_minimality', 'check_timeline_feasibility']);
+const NOVEL_TOOL_NAMES = new Set(['declare_task_requirements', 'read_writing_context', 'prepare_novel_patch', 'check_writing_task', 'start_roleplay', 'get_roleplay_state', 'revise_roleplay', 'connection_probe', 'list_novel_resources', 'read_novel_resource', 'search_novel_resources', 'report_writing_progress', 'scan_de_ai_patterns', 'check_de_ai_minimality', 'check_timeline_feasibility']);
 
 function normalizeNoReasoningRequest(body) {
   if (!body || typeof body !== 'object' || body.reasoning?.effort !== 'none') return body;
   const input = Array.isArray(body.input) ? body.input.filter((item) => item?.type !== 'reasoning') : body.input;
   const requested = Number(body.max_output_tokens);
-  const textOnly = Array.isArray(body.tools) && body.tools.length <= 2;
+  const textOnly = Array.isArray(body.tools) && responsesToolsToChatTools(body.tools).length === 0;
   const consistencyReview = isConsistencyReviewRequest(body);
   const outputCap = consistencyReview ? CONSISTENCY_REVIEW_OUTPUT_CAP : NO_REASONING_OUTPUT_CAP;
   return {
@@ -45,7 +45,7 @@ function messageText(item) {
 }
 
 function isTextOnlyRequest(body) {
-  return body?.reasoning?.effort === 'none' && Array.isArray(body.tools) && body.tools.length <= 2
+  return body?.reasoning?.effort === 'none' && Array.isArray(body.tools) && responsesToolsToChatTools(body.tools).length === 0
     && (!Array.isArray(body.input) || body.input.every((item) => item?.type === 'message'));
 }
 
@@ -72,7 +72,7 @@ function responsesInputToChatMessages(body) {
           id: call.call_id || call.id,
           type: 'function',
           function: {
-            name: call.name,
+            name: chatToolName(call),
             arguments: isCustom ? JSON.stringify({ patch: String(call.input || '') }) : String(call.arguments || '{}'),
           },
         });
@@ -90,14 +90,27 @@ function responsesInputToChatMessages(body) {
   return systemParts.length ? [{ role: 'system', content: systemParts.filter(Boolean).join('\n\n') }, ...messages] : messages;
 }
 
+// App Server declares grouped namespaces as well as legacy flat functions.
+// Use the same mapping for declarations, history and returned calls.
+function declaredTools(tools, namespace) {
+  return (Array.isArray(tools) ? tools : []).flatMap(tool => {
+    if (tool?.type === 'namespace') return declaredTools(tool.tools, namespace ? `${namespace}__${tool.name}` : tool.name);
+    return tool ? [{ ...tool, ...(namespace ? { namespace } : {}) }] : [];
+  });
+}
+
+function chatToolName(tool) {
+  if (tool.namespace === 'mcp__novel_tools') return `novel_${tool.name}`;
+  if (tool.namespace) return `${tool.namespace}__${tool.name}`;
+  return String(tool.name || '').startsWith('mcp__novel_tools__') ? `novel_${tool.name.slice('mcp__novel_tools__'.length)}` : tool.name;
+}
+
 function responsesToolsToChatTools(tools) {
   const unsupportedGenericMcpTools = new Set(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']);
-  return (Array.isArray(tools) ? tools : []).map((tool) => {
+  return declaredTools(tools).map((tool) => {
     if (tool?.type === 'function') {
-      if (unsupportedGenericMcpTools.has(tool.name)) return null;
-      const name = tool.namespace === 'mcp__novel_tools'
-        ? `novel_${tool.name}`
-        : tool.name.startsWith('mcp__novel_tools__') ? `novel_${tool.name.slice('mcp__novel_tools__'.length)}` : tool.name;
+      if (!tool.namespace && unsupportedGenericMcpTools.has(tool.name)) return null;
+      const name = chatToolName(tool);
       return { type: 'function', function: { name, description: tool.description || '', parameters: tool.parameters || tool.input_schema || tool.inputSchema || { type: 'object', properties: {} } } };
     }
     if (tool?.type === 'custom' && tool.name === 'apply_patch') {
@@ -189,6 +202,11 @@ function normalizeChatToolCall(call) {
     raw = typeof parsed.arguments === 'string' ? parsed.arguments : JSON.stringify(parsed.arguments || {});
     parsed = parseToolArguments(raw);
   }
+  // Canonicalize only known novel aliases. The declared wire form must share
+  // the same schema cleanup as bare/legacy calls; unrelated plugins stay exact.
+  for (const prefix of ['mcp__novel_tools__','novel_']) {
+    if (name.startsWith(prefix) && NOVEL_TOOL_NAMES.has(name.slice(prefix.length))) { name=name.slice(prefix.length); break; }
+  }
   if (name.startsWith('novel_tools_')) name = name.slice('novel_tools_'.length);
   if (name.startsWith('novel_tools.')) name = name.slice('novel_tools.'.length);
   if (name.startsWith('mcp__novel_tools.')) name = name.slice('mcp__novel_tools.'.length);
@@ -245,8 +263,12 @@ function originalToolName(chatName, tools) {
 }
 
 function originalToolCall(chatName, tools) {
-  const available = Array.isArray(tools) ? tools : [];
+  const available = declaredTools(tools);
+  const declared = available.find(tool => tool.type === 'function' && chatToolName(tool) === chatName);
+  if (declared) return { name:declared.name, ...(declared.namespace?{namespace:declared.namespace}:{}) };
   const bare = String(chatName || '').startsWith('novel_') ? String(chatName).slice('novel_'.length) : String(chatName || '');
+  const flat=available.filter(tool=>tool?.type==='function'&&!tool.namespace&&tool.name==='mcp__novel_tools__'+bare);
+  if(flat.length===1)return {name:flat[0].name};
   if (NOVEL_TOOL_NAMES.has(bare)) return { name: bare, namespace: 'mcp__novel_tools' };
   const namespaced = available.filter((tool) => tool?.namespace === 'mcp__novel_tools' && tool?.name === bare);
   if (namespaced.length === 1) return { name: bare, namespace: 'mcp__novel_tools' };
@@ -286,6 +308,13 @@ function responseSse(response) {
 
 async function chatCompletionAsResponses({ body, headers, target }) {
   const messages = responsesInputToChatMessages(body);
+  const format = body.text?.format;
+  const jsonOutput = format?.type === 'json_schema' || format?.type === 'json_object';
+  // Chat Completions supports JSON mode, not Responses' schema parameter.
+  // Preserve the schema in the model instructions; the host still validates
+  // identities and semantics and must never treat JSON mode as strict schema.
+  if (jsonOutput) messages.unshift({ role: 'system', content: 'Return only a JSON object, without Markdown or commentary.'
+    + (format.type === 'json_schema' ? '\nThe JSON object must conform to this JSON Schema:\n' + JSON.stringify(format.schema) : '') });
   const tools = responsesToolsToChatTools(body.tools);
   const controller = new AbortController();
   const timeoutMs = upstreamTimeoutMs(body);
@@ -297,6 +326,7 @@ async function chatCompletionAsResponses({ body, headers, target }) {
       body: JSON.stringify({
         model: body.model === 'deepseek-v4-flash' ? 'deepseek-v4-flash' : body.model,
         messages,
+        ...(jsonOutput ? { response_format: { type: 'json_object' } } : {}),
         ...(tools.length ? { tools } : {}),
         thinking: { type: 'disabled' },
         stream: true,
@@ -423,7 +453,7 @@ async function chatCompletionAsResponses({ body, headers, target }) {
   return { status: 200, stream: Readable.from(convertedStream()) };
 }
 
-async function createDeepSeekNoReasoningBridge(targetBaseUrl) {
+async function createDeepSeekNoReasoningBridge(targetBaseUrl, { topP = null } = {}) {
   const target = String(targetBaseUrl || '').replace(/\/$/u, '');
   if (!target) throw new Error('DeepSeek bridge target is required');
   const server = http.createServer(async (request, response) => {
@@ -449,7 +479,11 @@ async function createDeepSeekNoReasoningBridge(targetBaseUrl) {
           response.end(JSON.stringify(converted.error));
           return;
         }
-        payload = Buffer.from(JSON.stringify(normalizeNoReasoningRequest(body)));
+        // Sampling belongs in the JSON body; preserve native tools, history and
+        // the upstream Responses stream for thinking requests.
+        const normalized = normalizeNoReasoningRequest(body);
+        if (topP != null && body.reasoning?.effort === 'max') normalized.top_p = topP;
+        payload = Buffer.from(JSON.stringify(normalized));
       }
       const headers = { ...request.headers };
       delete headers.host;

@@ -7,7 +7,8 @@ const { discoverConnection } = require('../modelConfig/connectionDiscovery');
 const { discoveryPreview, TEMPLATES } = require('../modelConfig/providerTemplates');
 const { ModelSetupService } = require('../modelConfig/setupService');
 const { getCodexSessionService } = require('../codex-runtime');
-async function snapshot() { return { ...(await modelConfig.publicSnapshot()), templates: TEMPLATES.map(({ id, name, documentedBases, authCandidates, preferredModelHint }) => ({ id, name, baseUrl: documentedBases?.[0] || '', authCandidates, preferredModelHint: preferredModelHint || '' })) }; }
+const {ROLEPLAY_PROFILES} = require('../../domain/roleplayProfiles.mjs');
+async function snapshot() { return { ...(await modelConfig.publicSnapshot()), roleplayProfiles: ROLEPLAY_PROFILES, templates: TEMPLATES.map(({ id, name, documentedBases, authCandidates, preferredModelHint, protocol, plan, sourceUrl, note }) => ({ id, name, protocol, plan, sourceUrl, note, baseUrl: documentedBases?.[0] || '', authCandidates, preferredModelHint: preferredModelHint || '' })) }; }
 
 function notifyChanged(action) {
   clientEvents.emit('mana:modelConfig:changed', { action, changedAt: Date.now() });
@@ -66,6 +67,7 @@ function registerModelConfigIpc() {
     notifyChanged('connection_saved');
     return snapshot();
   }));
+  ipcMain.handle('mana:modelConfig:saveRoleplaySettings', safe(async ({ expectedRevision, ...payload }) => { await modelConfig.saveRoleplaySettings(payload, expectedRevision); notifyChanged('roleplay_settings_saved'); return snapshot(); }));
   ipcMain.handle('mana:modelConfig:deleteConnection', safe(async ({ id, expectedRevision }) => {
     await modelConfig.deleteConnection(id, expectedRevision);
     notifyChanged('connection_deleted');

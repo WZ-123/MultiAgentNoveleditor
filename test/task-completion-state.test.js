@@ -98,10 +98,13 @@ async function main() {
       assert.equal((await evaluateTaskResult({ ...review, reviewRecord: { coverageVerified: true, coverageClaimed: [] } }, true)).goalVerified, false);
     });
     await test('roleplay and plain text do not invent objective acceptance', async () => {
-      assert.equal((await evaluateTaskResult({ ...run, committedResources: [], taskConstraints: { operation: 'roleplay' } }, true)).objective.status, 'not_evaluated');
+      const roleplay = await evaluateTaskResult({ ...run, committedResources: [], taskConstraints: { operation: 'roleplay' } }, true);
+      assert.equal(roleplay.objective.status, 'incomplete');
+      assert.equal(roleplay.goalVerified, false);
+      assert.equal((await evaluateTaskResult({ ...run, committedResources: [], taskConstraints: { operation: 'unspecified' } }, true)).objective.status, 'not_evaluated');
     });
     const thread = await history.createThread({ novelId: novel.id, title: '继续目标' });
-    model.activeRoute = async () => ({ connection: { kind: 'api' }, model: { id: 'fixture', verification: { tools: 'ok' } } });
+    model.activeRoute = async () => ({ connection: { kind: 'api', baseUrl: 'https://example.invalid' }, model: { id: 'fixture', verification: { tools: 'ok' } } });
     service.processManager = { workspacesDirectory: path.join(root, 'workspaces'), request: async () => ({}), stop: async () => {} };
     service._ensureProcess = async () => service.processManager;
     service._bindConversation = async () => 'fixture-thread';
@@ -150,38 +153,46 @@ async function main() {
       await service.startTurn({ runId: 'ordinary', conversationId: thread.id, novelId: novel.id, text: '普通问题' });
       const ordinary = service.activeRuns.get('ordinary');
       assert.equal(ordinary.taskConstraints.minBodyCjk, null);
-      assert.equal(ordinary.progress.target.minimum, null);
+      assert.equal(ordinary.progress,null,'readonly discussion must not show a writing target or progress from a previous task');
       assert.equal(ordinary.reusedSavedResources.length, 0);
       await service._finalizeRun(ordinary, { type: 'turn_completed', runId: 'ordinary', conversationId: thread.id });
     });
+    // The previous logical task completed in "tolerated". Later continuation
+    // scenarios need their own genuinely unfinished task, not its stale ancestor.
+    await assert.rejects(prepareTaskContinuation({ conversationId: thread.id, novelId: novel.id, text: '继续未完成任务', continueFromRunId: first.runId }), error => error.code === 'continuation_unavailable');
+    const resumableThread = await history.createThread({ novelId: novel.id, title: '独立未完成目标' });
+    const resumable = { ...first, runId: 'resumable-first', conversationId: resumableThread.id };
+    await service.startTurn(resumable);
+    service.activeRuns.get(resumable.runId).committedResources = [commit];
+    await service._finalizeRun(service.activeRuns.get(resumable.runId), { type: 'turn_completed', runId: resumable.runId, conversationId: resumableThread.id });
     await test('restricted selection continuation requires a fresh user selection', async () => {
       const store = require('../src/main/store/chatRuns');
-      const source = await store.get(first.runId);
+      const source = await store.get(resumable.runId);
       await store.save({ ...source, version: source.version + 1, editScope: { mode: 'selection', resourceRef: ref } });
       try {
-        await assert.rejects(prepareTaskContinuation({ conversationId: thread.id, novelId: novel.id, text: '继续未完成任务', continueFromRunId: first.runId }), error => error.code === 'continuation_scope_required');
+        await assert.rejects(prepareTaskContinuation({ conversationId: resumableThread.id, novelId: novel.id, text: '继续未完成任务', continueFromRunId: resumable.runId }), error => error.code === 'continuation_scope_required');
       } finally { await store.save({ ...source, version: source.version + 2 }); }
     });
     await test('continuation retains the logical task original memory baseline rather than freezing unreviewed draft entries',async()=>{
-      const store=require('../src/main/store/chatRuns');const source=await store.get(first.runId);
+      const store=require('../src/main/store/chatRuns');const source=await store.get(resumable.runId);
       const baseline={'character-memory:he':{characterId:'he',factsKnown:[{id:'initial',summary:'任务开始前的事实'}]}};
       await store.save({...source,version:source.version+1,memoryBaselines:baseline});
       try {
-        const payload=await prepareTaskContinuation({conversationId:thread.id,novelId:novel.id,text:'继续未完成任务',continueFromRunId:first.runId});
+        const payload=await prepareTaskContinuation({conversationId:resumableThread.id,novelId:novel.id,text:'继续未完成任务',continueFromRunId:resumable.runId});
         assert.deepEqual(payload.continuation.memoryBaselines,baseline);
       } finally {await store.save({...source,version:source.version+2});}
     });
     await test('continued evidence is invalidated when saved content changes', async () => {
-      const payload = await prepareTaskContinuation({ conversationId: thread.id, novelId: novel.id, text: '继续未完成任务', continueFromRunId: first.runId, taskConstraints: { minBodyCjk: 90 } });
+      const payload = await prepareTaskContinuation({ conversationId: resumableThread.id, novelId: novel.id, text: '继续未完成任务', continueFromRunId: resumable.runId, taskConstraints: { minBodyCjk: 90 } });
       await novelData.writeChapterWithMeta(novel.dir, 'chapter-001.md', '乙'.repeat(95), {}, { baseContent: '甲'.repeat(95) });
       const result = await evaluateTaskResult({ entry: novel, taskConstraints: payload.taskConstraints, committedResources: [], reusedSavedResources: payload.continuation.savedResources }, true);
       assert.equal(result.goalVerified, false);
       assert.ok(result.objective.unmet.includes('saved_version_changed'));
     });
     await test('crash recovery retains partial saves and accurate progress', async () => {
-      const source = await service.getRunState({ runId: first.runId });
+      const source = await service.getRunState({ runId: resumable.runId });
       const current = await readResource(novel, ref);
-      await history.ensureUserMessage(thread.id, novel.id, { id: 'crash-user', text: '继续原写作目标' });
+      await history.ensureUserMessage(resumableThread.id, novel.id, { id: 'crash-user', text: '继续原写作目标' });
       await require('../src/main/store/chatRuns').save({ ...source, runId: 'crash', userMessageId: 'crash-user', status: 'running', version: 100,
         taskResult: null, savedResources: [{ ...commit, newHash: current.sourceHash }], progress: { ...source.progress, runId: 'crash', phase: 'waiting-model' } });
       const recoveredService = new CodexSessionService();
@@ -191,37 +202,24 @@ async function main() {
         assert.equal(recovered.taskResult.savedResources.length, 1);
         assert.equal(recovered.taskResult.persistence.status, 'partial');
         assert.equal(recovered.progress.goalStatus, 'interrupted');
-        const continuing = await prepareTaskContinuation({ conversationId: thread.id, novelId: novel.id, text: '继续未完成任务', continueFromRunId: 'crash' });
+        const continuing = await prepareTaskContinuation({ conversationId: resumableThread.id, novelId: novel.id, text: '继续未完成任务', continueFromRunId: 'crash' });
         assert.equal(continuing.taskConstraints.minBodyCjk, 200);
       } finally { await recoveredService.dispose(); }
     });
-    await test('scope cancellation and late successful scope replies cannot start the author',async()=>{
-      const originalOneShot=service.runOneShot,originalStart=service._startNativeTurn;
-      let authors=0;service._startNativeTurn=async()=>{authors++;return {turn:{id:'must-not-start'}};};
+    await test('stop during native thread binding prevents dialogue dispatch',async()=>{
+      const originalBind=service._bindConversation,originalStart=service._startNativeTurn;
+      let starts=0;service._startNativeTurn=async()=>{starts++;return {turn:{id:'must-not-start'}};};
       try {
-        for(const lateSuccess of [false,true]) {
-          const runId='scope-cancel-'+lateSuccess;let entered;
-          const ready=new Promise(resolve=>{entered=resolve;});
-          service.runOneShot=async options=>{
-            entered();await new Promise(resolve=>options.abortSignal.addEventListener('abort',resolve,{once:true}));
-            if(!lateSuccess)throw new Error('native child interrupted');
-            return {...require('./fixtures/fake-responses-server').taskIntentFixture([{text:options.text}]),modelId:'fixture'};
-          };
-          const pending=service.startTurn({runId,conversationId:thread.id,novelId:novel.id,text:'写下一章并保存，写后自查'});
-          const rejected=assert.rejects(pending,e=>e.code==='turn_interrupted');await ready;
-          await service.interrupt({runId});await rejected;
-          assert.equal((await service.getRunState({runId})).status,'interrupted');assert.equal(service.intentControllers.has(runId),false);
-        }
-        assert.equal(authors,0);
-        const update=service._updateProgress;
-        service.runOneShot=originalOneShot;
-        service._updateProgress=async run=>{if(run.runId==='scope-to-author-cancel')await service.interrupt({runId:run.runId});return update.call(service,run);};
-        try {
-          await assert.rejects(service.startTurn({runId:'scope-to-author-cancel',conversationId:thread.id,novelId:novel.id,text:'写下一章并保存，写后自查'}),e=>e.code==='turn_interrupted');
-          assert.equal(authors,0,'stop between scope parsing and author start must not dispatch an author');
-          assert.equal((await service.getRunState({runId:'scope-to-author-cancel'})).status,'interrupted');
-        } finally {service._updateProgress=update;}
-      } finally {service.runOneShot=originalOneShot;service._startNativeTurn=originalStart;}
+        let release,entered;
+        const ready=new Promise(resolve=>{entered=resolve;});
+        service._bindConversation=async()=>{entered();await new Promise(resolve=>{release=resolve;});return 'fixture-thread';};
+        const runId='cancel-direct-start';
+        const pending=service.startTurn({runId,conversationId:thread.id,novelId:novel.id,text:'写下一章并保存，写后自查'});
+        const rejected=assert.rejects(pending,e=>e.code==='turn_interrupted');
+        await ready;await service.interrupt({runId});release();await rejected;
+        assert.equal((await service.getRunState({runId})).status,'interrupted');
+        assert.equal(starts,0);
+      } finally {service._bindConversation=originalBind;service._startNativeTurn=originalStart;}
     });
     console.log(`task-completion-state: ok (${checks} scenarios)`);
   } finally { await service.dispose(); await fs.rm(root, { recursive: true, force: true }); }

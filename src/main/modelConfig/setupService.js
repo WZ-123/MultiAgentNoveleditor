@@ -1,6 +1,6 @@
 'use strict';
 const config = require('./index');
-const { discoveryPreview, templateById } = require('./providerTemplates');
+const { discoveryPreview, templateById, assertRuntimeCompatible } = require('./providerTemplates');
 const { discoverConnection, normalizeDiscoveredModel } = require('./connectionDiscovery');
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const fault = (message, code) => Object.assign(new Error(message), { code });
@@ -57,6 +57,7 @@ class ModelSetupService {
     if (input.connectionId && !original) throw fault('原连接已被删除', 'model_config_stale');
     if (input.useSaved && (!original || input.apiKey?.trim() || input.credentialId !== original.credentialId)) throw new Error('复用模型必须使用原连接的凭据');
     const preview = discoveryPreview(input);
+    assertRuntimeCompatible({ baseUrl: preview.candidates[0].baseUrl, templateId: preview.template.id });
     const approvedUrls = (input.approvedCandidateUrls || []).filter((url) => preview.candidates.some((candidate) => candidate.modelsUrl === url));
     if (!approvedUrls.length) throw fault('请确认实际请求地址', 'discovery_confirmation_required');
     const credentialId = input.apiKey?.trim() ? `setup-key-${input.id}` : input.credentialId;
@@ -134,6 +135,8 @@ class ModelSetupService {
     let operation = await this.query(id);
     const check = () => { if (signal.aborted) throw fault('配置已取消', 'setup_cancelled'); };
     check();
+    const endpoint = discoveryPreview(operation);
+    assertRuntimeCompatible({ baseUrl: endpoint.candidates[0].baseUrl, templateId: endpoint.template.id });
     await this.ensureCurrent(operation);
     operation = await this.update(id, { status: 'running', error: '', errorCode: '', stageStartedAt: Date.now() });
     if (!operation.candidate) {
@@ -150,15 +153,16 @@ class ModelSetupService {
       }
       check();
       const models = config.mergeDiscoveredModels(operation.originalConnection?.models || [], found.models).sort((a, b) => a.id.localeCompare(b.id, 'en'));
-      const candidate = config.normalizeConnection({ id: operation.connectionId, name: operation.name, credentialId: operation.credentialId, baseUrl: found.baseUrl, modelsUrl: found.modelsUrl, queryParams: found.queryParams, auth: found.auth, templateId: found.template.id, models, discovery: { status: input.manualModelId ? 'manual' : 'ok', discoveredAt: new Date().toISOString() } });
+      const candidate = config.normalizeConnection({ ...operation.originalConnection, id: operation.connectionId, name: operation.name, credentialId: operation.credentialId, baseUrl: found.baseUrl, modelsUrl: found.modelsUrl, queryParams: found.queryParams, auth: found.auth, templateId: found.template.id, apiProtocol: found.template.protocol || templateById(found.template.id).protocol, models, discovery: { status: input.manualModelId ? 'manual' : 'ok', discoveredAt: new Date().toISOString() } });
       if (!operation.originalConnection || config.connectionRouteIdentity(candidate) !== config.connectionRouteIdentity(operation.originalConnection)) candidate.models = candidate.models.map((model) => config.normalizeModel({ ...model, verification: {} }));
       const hint = templateById(candidate.templateId).preferredModelHint;
       const available = candidate.models.filter((model) => model.availability !== 'stale');
       const recommended = hint && available.find((model) => model.id.includes(hint));
       const selected = recommended || available[0];
-      await this.update(id, { candidate, status: 'awaiting_model', stage: 'select', modelId: selected.id, reasoningEffort: '', recommended: !!recommended });
+      await this.update(id, { candidate, status: 'awaiting_model', stage: 'select', modelId: selected.id, reasoningEffort: require('../../domain/modelReasoning.mjs').highestReasoningEffort(selected) || '', recommended: !!recommended });
       return;
     }
+    assertRuntimeCompatible(operation.candidate);
     const modelId = input.modelId || operation.modelId;
     const effort = input.reasoningEffort !== undefined ? input.reasoningEffort : operation.reasoningEffort || '';
     const candidate = clone(operation.candidate);

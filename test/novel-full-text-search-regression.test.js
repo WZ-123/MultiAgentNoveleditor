@@ -21,12 +21,12 @@ async function run() {
     await data.writeWorld(novelDir, { lore: '月港是故事的起点。', places: [{ name: '月港', description: '停泊点', type: 'port' }] });
     await data.appendTimelineEvent(novelDir, { id: 'moon-event', description: '莉音抵达月港', when: '第一夜', participants: ['莉音'] });
 
-    const moon = await searchNovel(novelDir, '月', { maxResultsPerCategory: 20 });
+    const { results: moon } = await searchNovel(novelDir, '月', { maxResultsPerCategory: 20 });
     const types = new Set(moon.map((item) => item.type));
     for (const type of ['chapter_content', 'chapter_name', 'character', 'asset', 'world_lore', 'world_place', 'timeline_event']) {
       assert.equal(types.has(type), true, 'missing search category: ' + type);
     }
-    const fullWidth = await searchNovel(novelDir, 'AB12', { categories: ['chapters'] });
+    const { results: fullWidth } = await searchNovel(novelDir, 'AB12', { categories: ['chapters'] });
     const contentHit = fullWidth.find((item) => item.type === 'chapter_content');
     assert.ok(contentHit);
     assert.equal(contentHit.target.chapterFileName, 'chapter-001.md');

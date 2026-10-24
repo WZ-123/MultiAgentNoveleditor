@@ -18,6 +18,9 @@ function normalizeTaskConstraints(value = {}) {
   const integer = (item) => item !== null && item !== undefined && item !== '' && Number.isSafeInteger(Number(item)) && Number(item) >= 0 ? Number(item) : null;
   return {
     operation: source.operation ? String(source.operation) : 'unspecified',
+    savePolicy: ['project','chat_only','read_only'].includes(source.savePolicy) ? source.savePolicy : null,
+    writingMode: ['ordinary','roleplay','continuous','de_ai','none'].includes(source.writingMode) ? source.writingMode : 'none',
+    deletionResourceRefs: strings(source.deletionResourceRefs),
     targetResourceRefs: strings(source.targetResourceRefs),
     requiredWriteResourceRefs: strings(source.requiredWriteResourceRefs),
     memoryUpdateRequired: source.memoryUpdateRequired === true,
@@ -45,8 +48,8 @@ function normalizeTaskConstraints(value = {}) {
     completionEvidence: strings(source.completionEvidence),
     prohibitRepetition: source.prohibitRepetition === true,
     requiresCompleteEnding: source.requiresCompleteEnding === true,
-    reviewRequired: source.reviewRequired === true || source.operation === 'review',
-    narrativeAuditRequired: source.narrativeAuditRequired === true,
+    reviewRequired: source.reviewRequired === true || source.operation === 'review' || source.requiresCompleteEnding === true,
+    narrativeAuditRequired: source.narrativeAuditRequired === true || source.requiresCompleteEnding === true,
     narrativePerspective: source.narrativePerspective && ['limited','omniscient'].includes(source.narrativePerspective.mode)
       ? {mode:source.narrativePerspective.mode,focusCharacterRef:source.narrativePerspective.focusCharacterRef || null} : null,
     repairRequired: source.repairRequired === true,

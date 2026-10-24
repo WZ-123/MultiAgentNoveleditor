@@ -86,12 +86,12 @@ async function run() {
     const older = revisions.find((revision) => revision.label === '初始版本');
     const readOlder = await novelData.readChapterRevision(novelDir, 'chapter-001.md', older.id);
     assert.match(readOlder.content, /旧正文/);
-    const restored = await novelData.restoreChapterRevision(novelDir, 'chapter-001.md', older.id);
+    const restored = await novelData.restoreChapterRevision(novelDir, 'chapter-001.md', older.id, { previewHash: readOlder.previewHash, targetHash: readOlder.targetHash, baseContent: await novelData.readChapter(novelDir, 'chapter-001.md') });
     assert.match(restored.content, /旧正文/);
     assert.match(await novelData.readChapter(novelDir, 'chapter-001.md'), /旧正文/);
     pass('AR3_chapter_revisions_roundtrip_and_restore', 'revision list/read/restore works');
 
-    const searchResults = await searchEngine.searchNovel(novelDir, '月钥', { categories: ['assets'] });
+    const { results: searchResults } = await searchEngine.searchNovel(novelDir, '月钥', { categories: ['assets'] });
     assert.equal(searchResults.some((result) => result.type === 'asset' && result.target.assetId === 'moon-key'), true);
     pass('AR4_asset_search_returns_asset_targets', 'asset search finds migrated assets');
   } catch (err) {

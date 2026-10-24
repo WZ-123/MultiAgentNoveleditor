@@ -40,67 +40,40 @@ const TYPE_ICON_MAP = {
  * @param {(id: string) => void} [props.onOpenAsset]
  * @param {() => void} [props.onSwitchSidebar]
  */
-export function SearchPanel({ novelId, onOpenChapter, onOpenCharacter, onOpenAsset, onSwitchSidebar }) {
+export function SearchPanel({ novelId, onOpenChapter, onOpenCharacter, onOpenAsset, onOpenWorld, onOpenTimeline, onSwitchSidebar }) {
   const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
-  const [results, setResults] = useState([]);
-  const [isSearching, setIsSearching] = useState(false);
-  const [hasSearched, setHasSearched] = useState(false);
-
+  const searchKey = JSON.stringify([novelId, query.trim(), selectedCategory]);
+  const [response, setResponse] = useState(null);
+  const current = response?.key === searchKey ? response : null;
+  const results = current?.results || [];
+  const failures = current?.failures || [];
+  const isSearching = !!novelId && !!query.trim() && (!current || current.searching);
+  const hasSearched = !!current && !current.searching;
   const inputRef = useRef(null);
-  const debounceRef = useRef(null);
 
-  // Focus the input on mount (and when novelId appears)
+  useEffect(() => { inputRef.current?.focus(); }, [novelId]);
+
   useEffect(() => {
-    if (inputRef.current) {
-      inputRef.current.focus();
-    }
-  }, [novelId]);
-
-  // Debounced search
-  useEffect(() => {
-    if (debounceRef.current) {
-      clearTimeout(debounceRef.current);
-      debounceRef.current = null;
-    }
-
+    let active = true;
     const trimmed = query.trim();
-    if (!trimmed) {
-      setResults([]);
-      setHasSearched(false);
-      setIsSearching(false);
-      return;
-    }
-
-    if (!novelId) return;
-
-    setIsSearching(true);
-
-    debounceRef.current = setTimeout(async () => {
+    if (!trimmed || !novelId) { setResponse(null); return () => { active = false; }; }
+    setResponse({ key: searchKey, searching: true, results: [], failures: [] });
+    const timer = setTimeout(async () => {
       try {
-        const categories = selectedCategory === 'all'
-          ? undefined
-          : [selectedCategory];
-
-        const searchResults = await window.mana.novel.search(novelId, trimmed, { categories });
-        setResults(Array.isArray(searchResults) ? searchResults : []);
-        setHasSearched(true);
+        const categories = selectedCategory === 'all' ? undefined : [selectedCategory];
+        const value = await window.mana.novel.search(novelId, trimmed, { categories });
+        if (!active) return;
+        if (value?.novelId !== novelId || !Array.isArray(value.results) || !Array.isArray(value.failures)) throw new Error('搜索响应归属或格式无效');
+        setResponse({ ...value, key: searchKey, searching: false });
       } catch (err) {
-        console.error('Search failed:', err);
-        setResults([]);
-        setHasSearched(true);
-      } finally {
-        setIsSearching(false);
+        if (!active) return;
+        setResponse({ key: searchKey, searching: false, status: 'failed', results: [], failures: [{ scope: 'search', message: err?.message || String(err) }] });
       }
     }, 300);
-
-    return () => {
-      if (debounceRef.current) {
-        clearTimeout(debounceRef.current);
-      }
-    };
-  }, [query, selectedCategory, novelId]);
+    return () => { active = false; clearTimeout(timer); };
+  }, [searchKey, query, selectedCategory, novelId]);
 
   const handleKeyDown = useCallback((e) => {
     if (e.key === 'Escape') {
@@ -122,15 +95,19 @@ export function SearchPanel({ novelId, onOpenChapter, onOpenCharacter, onOpenAss
 
   const handleResultClick = useCallback((result) => {
     const target = result.target;
-    if (!target) return;
+    if (!target || target.novelId !== novelId || !current || current.searching) return;
     if (target.type === 'chapter' && target.chapterFileName) {
-      onOpenChapter(target.chapterFileName, { startOffset: target.startOffset, endOffset: target.endOffset });
+      onOpenChapter(target.chapterFileName, { startOffset: target.startOffset, endOffset: target.endOffset }, target.novelId);
     } else if (target.type === 'character' && target.characterId) {
-      onOpenCharacter(target.characterId);
+      onOpenCharacter(target.characterId, target.novelId);
     } else if (target.type === 'asset' && target.assetId && onOpenAsset) {
-      onOpenAsset(target.assetId);
+      onOpenAsset(target.assetId, target.novelId);
+    } else if (target.type === 'world') {
+      onOpenWorld?.(target.novelId);
+    } else if (target.type === 'timeline') {
+      onOpenTimeline?.(target.novelId);
     }
-  }, [onOpenChapter, onOpenCharacter, onOpenAsset]);
+  }, [novelId, current, onOpenChapter, onOpenCharacter, onOpenAsset, onOpenWorld, onOpenTimeline]);
 
   const groupResultsByType = (items) => {
     const groups = {};
@@ -195,6 +172,12 @@ export function SearchPanel({ novelId, onOpenChapter, onOpenCharacter, onOpenAss
       {/* Divider */}
       <div className="border-t border-vscode-panel-border" />
 
+      {!isSearching && failures.length > 0 && (
+        <div role="alert" data-testid="search-failures" className="px-3 py-2 text-xs text-amber-300 border-b border-vscode-panel-border max-h-40 overflow-y-auto break-words shrink-0">
+          <p>{current?.status === 'failed' ? t('search.failed') : t('search.partial')}</p>
+          <ul>{failures.map((failure, i) => <li key={i}>{failure.resource || failure.scope}：{failure.message}{failure.code ? ` (${failure.code})` : ''}</li>)}</ul>
+        </div>
+      )}
       {/* Results area */}
       <div className="flex-1 overflow-y-auto px-2 py-2">
         {!novelId ? (
@@ -209,9 +192,9 @@ export function SearchPanel({ novelId, onOpenChapter, onOpenCharacter, onOpenAss
           <div className="text-gray-500 text-center py-8 px-4">
             {t('search.typeToSearch')}
           </div>
-        ) : results.length === 0 ? (
+        ) : current?.status === 'failed' ? null : results.length === 0 ? (
           <div className="text-gray-500 text-center py-8 px-4">
-            {t('search.noResults')}
+            {failures.length ? t('search.partialEmpty') : t('search.noResults')}
           </div>
         ) : (
           Object.entries(grouped).map(([typeKey, items]) => (
@@ -240,6 +223,7 @@ function ResultItem({ item, Icon, onClick }) {
   return (
     <button
       type="button"
+      data-testid="search-result"
       className="w-full text-left px-2 py-1.5 rounded hover:bg-vscode-active-item cursor-pointer group mb-0.5"
       onClick={onClick}
     >

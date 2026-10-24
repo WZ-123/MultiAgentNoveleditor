@@ -1,0 +1,5 @@
+'use strict';
+const profile=require('../../src/main/import/styleProfile');
+function claims(source){const lines=source.split('\n'),i=lines.findIndex(l=>l.trim()&&!l.startsWith('【'));const base=profile.dimensions.map(dimension=>({dimension,interpretation:'观察人物判断的变化。',mechanism:'以具体反应呈现。',conditions:'本段交锋',exceptions:'其他场景未知',scope:'local',evidence:[{quote:lines[i].slice(0,30),startLine:i+1,endLine:i+1}]}));return [...base,...require('../../src/main/import/styleVoice').kinds.map(kind=>({...base[3],scope:'unknown',voice:{kind,owner:'未知',attribution:'uncertain',trigger:'样本不足',function:'尚未判断',unknown:'无法确定个人归属',actorCues:[]}}))];}
+function adapt(req){const inspect=req.inspectResult;req.inspectResult=response=>{let value;try{value=JSON.parse(response.text.replace(/^.*?```json\s*/su,'').replace(/```\s*$/u,''));}catch{return inspect(response);}if(value.data&&!value.claims){value.claims=claims(req.sourceDocuments.find(d=>d.name==='source.txt').text);return inspect({...response,text:JSON.stringify(value)});}return inspect(response);};}
+module.exports={claims,adapt};

@@ -1,0 +1,9 @@
+'use strict';
+const {app,BrowserWindow}=require('electron'),fs=require('node:fs/promises'),path=require('node:path'),assert=require('node:assert/strict');
+app.commandLine.appendSwitch('mute-audio');if(process.platform==='darwin')app.setActivationPolicy('accessory');
+const out=path.resolve(__dirname,'../artifacts/chat-chain-audit/three-writing-modes-2026-10-24');
+app.whenReady().then(async()=>{const win=new BrowserWindow({show:false,skipTaskbar:true,width:1960,height:1300,webPreferences:{backgroundThrottling:false}});win.webContents.setAudioMuted(true);try{
+ await fs.mkdir(path.join(out,'reading-ui'),{recursive:true});await win.loadFile(path.join(out,'comparison.html'));const state=await win.webContents.executeJavaScript(`({paragraphs:document.querySelectorAll('td p[id]').length,columns:document.querySelectorAll('thead th').length,overflow:document.documentElement.scrollWidth>innerWidth})`);const inventory=JSON.parse(await fs.readFile(path.join(out,'inventory.json')));assert.equal(state.columns,4);assert.equal(state.paragraphs,inventory.comparison.reduce((a,c)=>a+c.paragraphs,0));assert(!state.overflow);assert(!win.isVisible());assert(win.webContents.isAudioMuted());
+ for(const [name,id]of [['opening',null],['encounter','section-2'],['voices','section-4']]){if(id)await win.webContents.executeJavaScript(`document.getElementById(${JSON.stringify(id)}).scrollIntoView({block:'start'})`);await new Promise(r=>setTimeout(r,150));await fs.writeFile(path.join(out,'reading-ui',name+'.png'),(await win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG());}
+ await fs.writeFile(path.join(out,'reading-ui/result.json'),JSON.stringify({...state,passed:true,hidden:true,muted:true,visualReview:'pending'},null,2));
+ }finally{win.destroy();app.quit();}}).catch(e=>{console.error(e);app.exit(1);});

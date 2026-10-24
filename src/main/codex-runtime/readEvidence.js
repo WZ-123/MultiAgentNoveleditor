@@ -12,14 +12,30 @@ function successfulReadItems(items) {
     return sources.length?sources.map(source=>({...item,type:'writingContextSource',result:{structuredContent:source}})):[item];
   });
   return expanded.filter(item => item.status === 'completed' && !item.error && item.result?.isError !== true
-    && (/read_novel_resource/u.test(String(item.tool || item.toolName || item.name || '')) || item.type==='writingContextSource'||item.type==='reviewSourceDelivery'&&item.origin==='host'||item.type==='writingSourceDelivery'&&item.origin==='host'&&item.purpose==='writing_preparation'&&!!item.executionRunId)
+    && (/read_novel_resource/u.test(String(item.tool || item.toolName || item.name || '')) || item.type==='roleplaySourceDelivery'&&item.origin==='host'&&!!item.executionRunId|| item.type==='writingContextSource'||item.type==='reviewSourceDelivery'&&item.origin==='host'||item.type==='writingSourceDelivery'&&item.origin==='host'&&item.purpose==='writing_preparation'&&!!item.executionRunId)
     && readResult(item)?.mode === 'content' && readResult(item)?.exists !== false && readResult(item)?.ok !== false);
+}
+// Reading the verified logical style view covers its writing contract, not
+// the archival source bytes. Citation intervals still exclude that archive.
+function styleProjection(item,resource){
+ if(resource.resourceRef!=='style:memory'||!(['writingContextSource','roleplaySourceDelivery','writingSourceDelivery','reviewSourceDelivery'].includes(item.type)||String(item.tool||item.toolName||item.name||'').endsWith('read_novel_resource')&&readResult(item)?.representation==='style_profile_v2'))return false;
+ const value=readResult(item);if(value.hash!==resource.sourceHash||!value.styleProfile)return false;
+ const expected=require('../import/styleProfile').contextProfile(resource.content);
+ const actual={...value.styleProfile,authorConstraints:value.styleProfile.authorConstraints||[],authorConstraintsStatus:value.styleProfile.authorConstraintsStatus||expected.styleProfile.authorConstraintsStatus,verification:value.styleProfile.verification||null};
+ return value.content===expected.content&&require('node:util').isDeepStrictEqual(actual,expected.styleProfile);
+}
+function visibleStyleIntervals(content){
+ const intervals=[],pattern=/\n?<!-- mana-style-profile-v2:[A-Za-z0-9+/=]+ -->/gu;let offset=0;
+ for(const match of content.matchAll(pattern)){if(match.index>offset)intervals.push([Buffer.byteLength(content.slice(0,offset)),Buffer.byteLength(content.slice(0,match.index))]);offset=match.index+match[0].length;}
+ if(content.slice(offset).trim())intervals.push([Buffer.byteLength(content.slice(0,offset)),Buffer.byteLength(content)]);
+ return intervals;
 }
 function readIntervals(items, resource) {
   const bytes = Buffer.from(resource.content, 'utf8');
   const intervals = [];
   for (const item of successfulReadItems(items)) {
     const value = readResult(item);
+    if(styleProjection(item,resource)){intervals.push(...visibleStyleIntervals(resource.content));continue;}
     if (value.resourceRef !== resource.resourceRef || value.hash !== resource.sourceHash || typeof value.content !== 'string') continue;
     let start = Number(value.offset || 0);
     let content = value.content;
@@ -44,6 +60,7 @@ function readIntervals(items, resource) {
 function completeReadRefs(items, resources) {
   const covered = new Set();
   for (const resource of resources) {
+    if(successfulReadItems(items).some(item=>styleProjection(item,resource))){covered.add(resource.resourceRef);continue;}
     const intervals = readIntervals(items, resource);
     let end = 0;
     for (const interval of intervals.sort((a, b) => a[0] - b[0])) {

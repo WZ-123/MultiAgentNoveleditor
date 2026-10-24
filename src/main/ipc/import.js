@@ -52,6 +52,7 @@ function registerImportIpc() {
   // Durable ImportRun API. Older endpoints below are compatibility shims and
   // no longer own the import lifecycle state.
   ipcMain.handle('mana:import:start', safeIpc(async (_e, payload) => saga().start(payload || {})));
+  ipcMain.handle('mana:import:scanExisting', safeIpc(async (_e, { novelId, options }) => require('../import/existingChapterScan').scanExistingChapters(novelId, options || {}, saga())));
   ipcMain.handle('mana:import:get', safeIpc(async (_e, { runId }) => saga().get(runId)));
   ipcMain.handle('mana:import:listRuns', safeIpc(async () => saga().store.listActive()));
   ipcMain.handle('mana:import:cancel', safeIpc(async (_e, { runId }) => saga().cancel(runId)));
@@ -126,9 +127,10 @@ function registerImportIpc() {
   // Start parallel AI analysis — spawns subagents, returns runIds immediately.
   // Frontend subscribes to agent:event, filters by runId, shows per-task progress.
   // When all agent:done events received, frontend calls finalizeAnalysis.
-  ipcMain.handle('mana:import:analyze', async (_e, { importId }) => {
+  ipcMain.handle('mana:import:analyze', async (_e, { importId, retry }) => {
     try {
       const run = await saga().get(importId);
+      if (retry === true) return { ok: true, value: await saga().analyzeImport(run.runId) };
       const snapshot = await saga().resume(run.runId);
       return { ok: true, value: { ...(snapshot.analysis || {}), importRun: snapshot } };
     } catch (err) {
@@ -181,9 +183,9 @@ function registerImportIpc() {
     return mergeEngine.getMergeSession(sessionId);
   }));
 
-  ipcMain.handle('mana:import:resolveConflict', safeIpc(async (_e, { runId, sessionId, itemId, decision, resolvedContent, userNote }) => {
-    if (runId) return saga().resolveConflict(runId, { itemId, decision, resolvedContent, userNote });
-    return mergeEngine.resolveConflict(sessionId, itemId, decision, { resolvedContent, userNote });
+  ipcMain.handle('mana:import:resolveConflict', safeIpc(async (_e, { runId, sessionId, itemId, decision, resolvedContent, userNote, matchCharacterId }) => {
+    if (runId) return saga().resolveConflict(runId, { itemId, decision, resolvedContent, userNote, matchCharacterId });
+    return mergeEngine.resolveConflict(sessionId, itemId, decision, { resolvedContent, userNote, matchCharacterId });
   }));
 
   ipcMain.handle('mana:import:resetMerge', safeIpc(async (_e, { sessionId }) => {

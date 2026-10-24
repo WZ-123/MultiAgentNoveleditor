@@ -27,14 +27,13 @@ async function run(modelId) {
   const fake = await createFakeResponsesServer({
     respond(body) {
       const wire = requestInputText(body.input);
-      if (wire.includes('创建缺失章节')) {
-        if (wire.includes('custom_tool_call_output')) return { text: '缺失章节已创建。' };
-        if (wire.includes('function_call_output')) return { customToolName: 'apply_patch', input: '*** Begin Patch\n*** Add File: chapters/chapter-missing.md\n+新章节正文。\n*** End Patch' };
-        return { namespace: 'mcp__novel_tools', toolName: 'read_novel_resource', arguments: { resourceRef: 'chapter:chapter-missing.md', mode: 'metadata' } };
-      }
-
       if (wire.includes('custom_tool_call_output')) return { text: '原生补丁已执行。' };
-      return { customToolName: 'apply_patch', input: wire.includes('拒绝这次修改') ? rejectedPatch : patch };
+      const missing=wire.includes('创建缺失章节'),ref=missing?'chapter:chapter-missing.md':'chapter:chapter-001.md';
+      const prepared=require('./fixtures/roleplay-provider').jsonObjects(body.input).filter(value=>value.preparedOnly&&value.patch).at(-1);
+      if(prepared)return {customToolName:'apply_patch',input:prepared.patch};
+      if(!wire.includes('function_call_output'))return {namespace:'mcp__novel_tools',toolName:'read_novel_resource',arguments:{resourceRef:ref,mode:'metadata'}};
+      return {namespace:'mcp__novel_tools',toolName:'prepare_novel_patch',arguments:{changes:[{resourceRef:ref,content:missing?'新章节正文。':wire.includes('拒绝这次修改')?'她转身离开。':'她在门外停了一会。'}]}};
+
     },
   });
   const modelConfig = require('../src/main/modelConfig');
@@ -45,6 +44,8 @@ async function run(modelId) {
   await novelData.writeChapterWithMeta(novel.dir, 'chapter-001.md', '她停在门外。', {}, { baseContent: '' });
   await modelConfig.saveCredential({ id: 'native-key', name: 'Native Key', apiKey: 'fixture-secret' });
   await modelConfig.saveConnection({ id: 'native', name: 'Native Responses', credentialId: 'native-key', baseUrl: fake.origin, templateId: 'deepseek', auth: { mode: 'bearer' }, discovery: { status: 'ok' }, models: [{ id: modelId, name: 'DeepSeek V4 Flash fixture', verification: { responses: 'ok', tools: 'ok' } }] });
+  const fixtureCredentialRevision=(await modelConfig.credentialSecret('native-key')).revision;
+  for(const mode of ['responses','tools'])await modelConfig.updateModelVerification({connectionId:'native',modelId:modelId,reasoningEffort:null,mode,ok:true,credentialRevision:fixtureCredentialRevision});
   await modelConfig.setActive({ connectionId: 'native', modelId, reasoningEffort: null });
   const service = new CodexSessionService();
   try {
@@ -67,7 +68,7 @@ async function run(modelId) {
     assert.equal(JSON.stringify(fake.requests.at(-1).body.input).includes('custom_tool_call_output'), true, 'native apply_patch output must return through Responses');
 
     const rejectedConfirmationPromise = waitEvent(service, (event) => event.type === 'confirmation_requested' && event.runId === 'native-patch-reject');
-    const rejectedTerminalPromise = waitEvent(service, (event) => ['turn_completed', 'turn_failed'].includes(event.type) && event.runId === 'native-patch-reject');
+    const rejectedTerminalPromise = waitEvent(service, (event) => ['turn_completed', 'turn_failed', 'turn_interrupted'].includes(event.type) && event.runId === 'native-patch-reject');
     await service.startTurn({ runId: 'native-patch-reject', persistence: 'one-shot', novelId: novel.id, text: '使用原生 apply_patch，但拒绝这次修改。', skillName: 'mana-fiction-writing' });
     const rejectedConfirmation = await rejectedConfirmationPromise;
     await service.resolveConfirmation({ confirmationId: rejectedConfirmation.confirmationId, accept: false, reason: '测试拒绝' });

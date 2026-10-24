@@ -1,4 +1,5 @@
 'use strict';
+const {MAX_PATCH_RESOURCES}=require('../codex-runtime/limits');
 
 // Read-only preparation and preflight. Neither helper changes a mirror, formal
 // novel resource, approval, or task outcome. Native apply_patch remains the writer.
@@ -11,9 +12,65 @@ const { resourceRelativePath } = require('../codex-runtime/nativeNovelWorkspace'
 const { assessReview } = require('../codex-runtime/reviewLedger');
 const { evaluateTaskResult,wordCountCheck } = require('../codex-runtime/taskCompletion');
 const chatRuns = require('../store/chatRuns');
-const {assertMemoryBaseline}=require('../codex-runtime/memoryBaseline');
+const {assertMemoryBaseline,protectedMemoryBaseline}=require('../codex-runtime/memoryBaseline');
 
 function fail(code, message, details) { const error = new Error(message); error.code = code; error.details=details; throw error; }
+const taskRequirements=require('../codex-runtime/taskRequirements');
+const requirementsSchema={type:'object',properties:{
+  ...Object.fromEntries(Object.entries(taskRequirements.enums).map(([key,values])=>[key,{type:'string',enum:values}])),
+  ...Object.fromEntries(taskRequirements.booleans.map(key=>[key,{type:'boolean'}])),
+  ...Object.fromEntries(taskRequirements.numbers.map(key=>[key,{type:'integer',minimum:0}])),
+  ...Object.fromEntries(taskRequirements.arrays.map(key=>[key,{type:'array',items:{type:'string'}}])),
+},additionalProperties:false};
+requirementsSchema.properties.wordCountScope.description='target_resources：指定已有章节的改写或篇幅；new_writing：仅本任务新建章节，不允许重写已有章节；saved_resources：本任务已保存章节。不要将新写的文字误当新建章节。';
+requirementsSchema.properties.requiresCompleteEnding.description='只有明确要求完整故事或全书结局时使用；场景交谈自然结束、章节收束不等于全篇结局。';
+async function declareTaskRequirements(args,ctx) {
+  const active=await activeTask(ctx);
+  const supplied=taskRequirements.validateExplicitConstraints(args.requirements||{});
+  const stored=await chatRuns.declareRequirements(active.runId,async run=>{
+    if(run.taskConstraints?.intentBinding?.version===4&&run.taskConstraints.intentBinding.status==='declared') {
+      if(!isDeepStrictEqual(run.taskConstraints.intentBinding.declaredRequirements,supplied)||run.continuedFromRunId!==(args.continueFromRunId||null))fail('task_scope_changed','当前任务要求已声明；需要改变目标时请在下一条用户消息中处理');
+      return;
+    }
+    if(run.confirmation||Object.keys(run.writingPreparations||{}).length||(run.savedResources||[]).length)fail('task_scope_changed','已有候选或提交后不能改写任务要求');
+    const explicit={...(run.explicitTaskConstraints||{})};
+    if(['read','review'].includes(explicit.operation)&&!explicit.repairRequired)explicit.savePolicy='read_only';
+    for(const [key,value] of Object.entries(explicit))if(Object.hasOwn(supplied,key)&&!isDeepStrictEqual(supplied[key],value))fail('task_scope_violation','不能覆盖用户明确的结构化约束：'+key);
+    let constraints=run.taskConstraints||{};
+    if(args.continueFromRunId) {
+      const continued=await require('../codex-runtime/taskContinuation').prepareTaskContinuation({runId:run.runId,conversationId:run.conversationId,novelId:run.novelId,continueFromRunId:args.continueFromRunId,taskConstraints:supplied});
+      constraints=continued.taskConstraints;
+      Object.assign(run,{taskId:continued.taskId,continuedFromRunId:args.continueFromRunId,taskRequestText:continued.continuation.taskRequestText,continuation:continued.continuation});
+    }
+    const next=require('../codex-runtime/taskLedger').normalizeTaskConstraints({...constraints,...supplied,...explicit});
+    next.allowResourceDeletion=next.deletionResourceRefs.length>0;
+    next.wordCountToleranceRatio=0;
+    next.intentBinding={version:4,status:'declared',declaredRequirements:supplied,evidence:{currentRequest:run.requestText}};
+    await taskRequirements.bindRequirements(ctx.novel,next);
+    if(next.preserveOriginalMemories&&!run.memoryBaselinesAvailable)fail('memory_baseline_unavailable','缺少任务开始时的原始记忆快照，不能事后重新绑定');
+    run.taskConstraints=next;
+  });
+  return {ok:true,taskConstraints:stored.taskConstraints,continuedFromRunId:stored.continuedFromRunId||null,preparedOnly:true,
+    instruction:'任务要求已记录，不代表批准或保存。继续使用读取、准备及原生差异批准流程。'};
+}
+// Native MCP delivery returns the actual review to the author as tool output.
+// The low-level preparation helper remains usable by host/legacy recovery tests.
+async function prepareReviewedNovelPatch(args,ctx) {
+  let result=await prepareNovelPatch(args,ctx);
+  if(!result.preparedOnly||!result.resources?.some(item=>item.resourceRef.startsWith('chapter:')))return result;
+  const run=await activeTask(ctx);
+  let review=await require('../codex-runtime/narrativeReviewJobs').requestCandidateReview(run,result.preparationId,result.preparationRevision);
+  if(review.preparedCandidate){const {preparedCandidate,...assessment}=review;result=preparedCandidate;review=assessment;}
+  if(review?.decision==='revise') {
+    const {patch,...draft}=result;
+    const roleplay=!!result.roleplaySessionId||require('../codex-runtime/roleplaySession').requiresCandidate(run,result.resources.map(r=>r.resourceRef));
+    return {...draft,preparedOnly:false,status:'candidate_revision_required',candidateReview:review,
+      ...(roleplay?{revisionRequest:{feedback:JSON.stringify({summary:review.summary,issues:review.report.issues.map(issue=>({...issue,evidence:(issue.evidence||[]).filter(e=>e.resourceRef?.startsWith('chapter:')||e.resourceRef==='style:memory')})),narrativeAssessment:review.report.narrativeAssessment}),target:review.revisionRoute?.target||'writer',reviewRevision:review.candidateRevision,replay:review.revisionRoute?.target==='replay',...(review.revisionRoute?.target==='replay'&&review.revisionRoute.fromRound>0?{fromRound:review.revisionRoute.fromRound}:{})}}:{}),
+      instruction:roleplay?'独立审查要求修订，此版本没有可应用patch。将返回的revisionRequest原样交给revise_roleplay，含本版引用、目标阶段及reviewRevision；纯表达问题replay:false，事件/信息传递确需改变才重演。不要传changes或由主聊天改正文。查询ready后，用roleplaySessionId及新的candidate.revision重新prepare_novel_patch，审查实际新稿；旧preparationId不是新正文。':'独立审查要求修订，此版本没有可应用patch。阅读candidateReview中的具体意见，用此preparationId加changes修订候选，重新准备会审查新版本。不要原样重提，不要调用apply_patch绕过审查。'};
+  }
+  return {...result,candidateReview:review};
+}
+
 async function activeTask(ctx) {
   if (!ctx?.novel?.id || !ctx.novelDir) fail('novel_required', '请先打开小说项目');
   // MCP process runId is fixed when a reusable native thread starts. It is not
@@ -79,6 +136,29 @@ function appendMemory(content, id, delta, baseline) {
 }
 async function prepareNovelPatch(args, ctx) {
   const run = await activeTask(ctx);
+  const priorCandidate=args.preparationId?run.writingPreparations?.[args.preparationId]:null;
+  const roleplayCandidate=args.roleplaySessionId||args.roleplayRevision!=null||priorCandidate?.roleplaySessionId
+    || require('../codex-runtime/roleplaySession').requiresCandidate(run,(args.changes||[]).map(change=>change.resourceRef))
+    || (!args.changes&&!args.preparationId&&Boolean(run.roleplay?.id||run.taskConstraints?.operation==='roleplay'));
+  if(roleplayCandidate) {
+    if(ctx.abortSignal?.aborted||(!ctx.expectedRunId&&ctx.runId!==run.runId))fail('roleplay_scope_denied','角色扮演候选必须来自当前原生回合');
+    if(args.changes)fail('roleplay_authorship_required','角色扮演正文与记忆只能来自独立作者候选；请调用 revise_roleplay 修订');
+    const prior=args.preparationId?run.writingPreparations?.[args.preparationId]:null;
+    if(prior&&prior.runId===run.runId&&prior.novelId===ctx.novel.id){
+      const receipts=[...(run.savedResources||[]),...(run.reusedSavedResources||[])];
+      const committed=await Promise.all(prior.expectedResources.map(async expected=>{const actual=await readResource(ctx.novel,expected.resourceRef).catch(()=>null);return actual?.sourceHash===expected.hash&&receipts.some(receipt=>receipt.resourceRef===expected.resourceRef&&receipt.newHash===actual.sourceHash||expected.verified&&receipt.nativeBatchVerifiedResources?.some(v=>v.resourceRef===expected.resourceRef&&v.hash===actual.sourceHash));}));
+      if(committed.length&&committed.every(Boolean))return buildNovelPatch({preparationId:prior.id,expectedRevision:args.expectedRevision},ctx);
+    }
+    const session=await require('../codex-runtime/roleplaySession').candidateFor({...run,entry:ctx.novel},args.roleplaySessionId||prior?.roleplaySessionId||run.roleplay?.id,args.roleplayRevision||prior?.roleplayRevision||run.roleplayCandidateRevision);
+    const changes=Object.entries(session.candidate.contents).map(([resourceRef,content])=>({resourceRef,content,baseHash:session.sources.find(source=>source.resourceRef===resourceRef)?.hash||'absent'}));
+    for(const change of changes){const source=await readResource(ctx.novel,change.resourceRef).catch(error=>{if(error.code==='ENOENT'||error.details?.reason==='resource_not_found')return null;throw error;});await require('./readVersionReceipts').rememberReadVersion(ctx,source?{resourceRef:change.resourceRef,hash:source.sourceHash,content:source.content}:{resourceRef:change.resourceRef,exists:false});}
+    // An explicit newer author revision supersedes the old frozen material.
+    // Retrieving the same version still uses the original preparation checks.
+    const newRevision=prior&&prior.roleplayRevision!==session.candidate.revision;
+    if(newRevision&&args.expectedRevision!=null&&args.expectedRevision!==prior.revision)fail('preparation_revision_changed','候选已更新，不能使用旧阶段的版本');
+    if(newRevision){const {preparationId,expectedRevision,...rest}=args;args=rest;}
+    args={...args,roleplaySessionId:session.id,roleplayRevision:session.candidate.revision,participantCharacterRefs:session.participants.map(p=>p.characterRef),...(args.preparationId?{}:{changes})};
+  }
   if(run.preparationStage?.phase==='native_commit' && (args.changes || args.preparationId!==run.preparationStage.candidate?.preparationId))fail('preparation_frozen','原生提交阶段只能取回本阶段冻结的候选，不能重新起稿或修改');
   return buildNovelPatch(args,ctx);
 }
@@ -92,7 +172,7 @@ async function buildNovelPatch(args, ctx, cachedIdentity = null) {
     const commits=[...(run.savedResources||[]),...(run.reusedSavedResources||[])];
     const committed=await Promise.all((prior.expectedResources||[]).map(async expected=>{
       const actual=await readResource({id:ctx.novel.id,dir:ctx.novelDir},expected.resourceRef).catch(()=>null);
-      return actual?.sourceHash===expected.hash && commits.some(commit=>commit.resourceRef===expected.resourceRef&&commit.newHash===actual.sourceHash);
+      return actual?.sourceHash===expected.hash && commits.some(commit=>commit.resourceRef===expected.resourceRef&&commit.newHash===actual.sourceHash||expected.verified&&commit.nativeBatchVerifiedResources?.some(v=>v.resourceRef===expected.resourceRef&&v.hash===actual.sourceHash));
     }));
     if(committed.length&&committed.every(Boolean)) {
       if(args.changes)fail('preparation_already_committed','此候选已提交；请读取当前资源并以新的 changes 准备修订，不在已提交候选上叠加草稿。');
@@ -112,9 +192,9 @@ async function buildNovelPatch(args, ctx, cachedIdentity = null) {
     }
     // Recompute from the unchanged authored inputs, so every hash, mirror,
     // scope and memory-preservation check runs again before returning a patch.
-    return buildNovelPatch({changes:[...merged.values()],participantCharacterRefs:args.participantCharacterRefs||prior.participantCharacterRefs,narrativePerspective:args.narrativePerspective||prior.narrativePerspective},ctx,{id:args.preparationId,createdAt:prior.createdAt,revision:prior.revision,retrieving:!args.changes});
+    return buildNovelPatch({changes:[...merged.values()],participantCharacterRefs:args.participantCharacterRefs||prior.participantCharacterRefs,narrativePerspective:args.narrativePerspective||prior.narrativePerspective,roleplaySessionId:args.roleplaySessionId||prior.roleplaySessionId,roleplayRevision:args.roleplayRevision||prior.roleplayRevision},ctx,{id:args.preparationId,createdAt:prior.createdAt,revision:prior.revision,retrieving:!args.changes});
   }
-  if (!Array.isArray(args.changes) || !args.changes.length || args.changes.length > 16) fail('invalid_change_count', '单个补丁需要 1—16 项资源修改');
+  if (!Array.isArray(args.changes) || !args.changes.length || args.changes.length > MAX_PATCH_RESOURCES) fail('invalid_change_count', '单个补丁需要 1—64 项资源修改');
   run.taskConstraints=await require('../codex-runtime/writingScope').bindCandidateScope(ctx.novel,run.taskConstraints,{participantCharacterRefs:args.participantCharacterRefs,resourceRefs:args.changes.map(change=>change.resourceRef)});
   const entry = { id: ctx.novel.id, dir: ctx.novelDir };
   const perspective=args.narrativePerspective || run.taskConstraints.narrativePerspective;
@@ -168,14 +248,15 @@ async function buildNovelPatch(args, ctx, cachedIdentity = null) {
       if (typeof change.content !== 'string') fail('invalid_content', 'content 必须是模型直接创作的字符串');
       after = change.content;
     }
-    if(run.memoryBaselines?.[ref]) assertMemoryBaseline(run.memoryBaselines[ref],JSON.parse(after));
+    if (ref.startsWith('character-memory:')) assertMemoryBaseline(protectedMemoryBaseline(run,ref),JSON.parse(after));
     if (after && !after.endsWith('\n')) after += '\n';
-    if (after === before || (before == null && !after)) fail('no_changes', `资源没有实际修改：${ref}，不生成空补丁`);
-    patches.push(nativePatch(relative, before, after));
+    const verifyOnly=ref.startsWith('character-memory:')&&args.roleplaySessionId&&resource&&require('./mutationService').canonicalCandidate(ref,after)===require('./mutationService').canonicalCandidate(ref,resource.content);
+    if (!verifyOnly&&(after === before || (before == null && !after))) fail('no_changes', `资源没有实际修改：${ref}，不生成空补丁`);
+    if(!verifyOnly)patches.push(nativePatch(relative, before, after));
     contents[ref]=after;
     const canonical=require('./mutationService').canonicalCandidate(ref,after);
-    expectedResources.push({resourceRef:ref,hash:createHash('sha256').update(canonical).digest('hex'),mirrorHash:createHash('sha256').update(after).digest('hex')});
-    previews.push({ resourceRef: ref, mode: before == null ? 'create' : 'replace', baseHash: resource?.sourceHash || null,
+    expectedResources.push({resourceRef:ref,verified:!!verifyOnly,hash:createHash('sha256').update(canonical).digest('hex'),mirrorHash:createHash('sha256').update(after).digest('hex')});
+    previews.push({ resourceRef: ref, mode: verifyOnly?'verify':before == null ? 'create' : 'replace', baseHash: resource?.sourceHash || null,
       ...(ref.startsWith('chapter:')?{bodyChineseCharacterCount:bodyChineseCharacterCount(after)}:{}) });
   }
   const preparationId = cachedIdentity?.id || randomUUID();
@@ -197,7 +278,7 @@ async function buildNovelPatch(args, ctx, cachedIdentity = null) {
     ? [...c.requiredWriteResourceRefs.filter(ref=>!refs.has(ref)),...([...refs].some(ref=>ref.startsWith('chapter:'))?[]:['chapter:new'])] : [];
   // Freeze resolved versions even when the caller omitted the hash. Retrieving
   // this candidate must not rebase it onto a later read or changed resource.
-  const material={id:preparationId,runId:run.runId,novelId:ctx.novel.id,createdAt:cachedIdentity?.createdAt||Date.now(),changes:JSON.parse(JSON.stringify(resolvedChanges)),contents,expectedResources,participantCharacterRefs:run.taskConstraints.participantCharacterRefs.length?run.taskConstraints.participantCharacterRefs:undefined,narrativePerspective:run.taskConstraints.narrativePerspective};
+  const material={roleplaySessionId:args.roleplaySessionId||null,roleplayRevision:args.roleplayRevision||null,id:preparationId,runId:run.runId,novelId:ctx.novel.id,createdAt:cachedIdentity?.createdAt||Date.now(),changes:JSON.parse(JSON.stringify(resolvedChanges)),contents,expectedResources,participantCharacterRefs:run.taskConstraints.participantCharacterRefs.length?run.taskConstraints.participantCharacterRefs:undefined,narrativePerspective:run.taskConstraints.narrativePerspective};
   const persisted=cachedIdentity?.retrieving ? run.writingPreparations[preparationId] : await chatRuns.saveWritingPreparation(run.runId,material,cachedIdentity?.revision||0);
   const preparationRevision=persisted.revision;
   if(missingResourceRefs.length)return {ok:true,status:'draft_incomplete',preparationId,preparationRevision,draftOnly:true,preparedOnly:false,saved:false,runId:run.runId,resources:previews,missingResourceRefs,candidateChecks,
@@ -207,7 +288,7 @@ async function buildNovelPatch(args, ctx, cachedIdentity = null) {
     taskScope:{participantCharacterRefs:run.taskConstraints.participantCharacterRefs,memoryScopeBound:run.taskConstraints.memoryScopeBound,requiredWriteResourceRefs:run.taskConstraints.requiredWriteResourceRefs,narrativePerspective:run.taskConstraints.narrativePerspective},
     wordCountTarget:{minimum:run.taskConstraints.minBodyCjk,maximum:run.taskConstraints.maxBodyCjk,toleranceRatio:run.taskConstraints.wordCountToleranceRatio},
     patch: ['*** Begin Patch', ...patches, '*** End Patch'].join('\n'),
-    instruction: '在同一次 functions.exec 中准备后立即 await tools.apply_patch(result.structuredContent.patch)，不要 text/打印完整准备结果以免长补丁被截断。若已在上一 exec 准备，使用本 preparationId 再取回并在同一次 exec 立即 apply_patch；不会沿用过期 hash。不要转抄、重新转义、空 changes 或删除文件。仍需原生批准和正式提交。' };
+    instruction: '立即调用当前提供的原生 apply_patch 工具，输入 structuredContent.patch 的完整原文；不要用聊天代码块或口头询问替代工具调用。提交工具后宿主才会展示待批准差异，此时尚未正式保存。若补丁内容已被截断，使用本 preparationId 重新取回完整 patch；保持原有换行，不额外转义，不传空 changes，不用删除文件替代修改。仍需用户原生批准和正式提交。' };
 }
 async function readWritingContext(args,ctx) {
   const run=await activeTask(ctx);
@@ -217,6 +298,7 @@ async function readWritingContext(args,ctx) {
 }
 async function inspectWritingTask(args, ctx) {
   const snapshot = await activeTask(ctx);
+  if(snapshot.candidateReview?.status==='completed'&&snapshot.candidateReview.decision==='revise')return {ok:true,candidateOnly:true,saved:false,candidateReview:snapshot.candidateReview,instruction:'这是当前未保存候选的独立审查意见，不是正式保存结果。依据具体意见修订并调用prepare_novel_patch，再审查新版本；不要原样重复提交。'};
   const entry = { id: ctx.novel.id, dir: ctx.novelDir };
   const run = { ...snapshot, entry, committedResources: snapshot.savedResources || [], taskConstraints: snapshot.taskConstraints || {}, text: snapshot.text || '' };
   let hostedReview;
@@ -260,10 +342,11 @@ const memoryDeltaSchema = { type: 'object', properties: Object.fromEntries([
 const evidenceSchema = { type:'object', properties:{ resourceRef:{type:'string'},location:{type:'string',description:'Optional when quote is unique in the actually read resource; host resolves exact lines. Explicit locations are checked strictly.'},quote:{type:'string'} }, required:['resourceRef','quote'], additionalProperties:false };
 const reportSchema = { type:'object',properties:{coveredResourceRefs:{type:'array',items:{type:'string'}},issues:{type:'array',items:{type:'object',properties:{issueId:{type:'string'},category:{type:'string'},severity:{type:'string',enum:['hard','suspicion','preference']},status:{type:'string',enum:['open','closed']},contradiction:{type:'string'},evidence:{type:'array',items:evidenceSchema},resolution:{type:'object',properties:{kind:{type:'string',enum:['fixed','not_an_issue']},explanation:{type:'string'}},required:['kind','explanation'],additionalProperties:false}},required:['issueId','category','severity','status','contradiction','evidence'],additionalProperties:false}}},required:['coveredResourceRefs','issues'],additionalProperties:false };
 const WRITING_TOOLS = [
+  {name:'declare_task_requirements',description:'Optionally record concrete user task requirements (word count, review, memory, resource scope) before staging edits, or resume a host continuation by runId. Supply only applicable fields. Not required for ordinary conversation, reads or proposing edits; never grants approval or writes the novel. Explicit caller constraints cannot be overridden.',inputSchema:{type:'object',properties:{requirements:requirementsSchema,continueFromRunId:{type:'string'}},additionalProperties:false},handler:declareTaskRequirements},
   {name:'read_writing_context',description:'Read the task-bound writing sources in one call: shared canonical sources and each character own card/subjective memory, with frozen task-start memory kept separate. Returns actual current versions and preserves knowledge ownership.',inputSchema:{type:'object',properties:{},additionalProperties:false},handler:readWritingContext},
-  { name:'prepare_novel_patch', description:'Stage authored changes without writing or approving. Existing resources require an actual read; host owns versions and new memory IDs. Use content for prose, replacements for exact edits, memoryAppend for subjective entries. For atomic chapter/memory tasks, partial changes return draft_incomplete and preparationId; add remaining changes with that ID. With preparationId, replacements edit the staged content (including new unsaved chapters), content replaces it. Only a complete candidate returns patch: in the SAME exec pass structuredContent.patch directly to tools.apply_patch without printing/retyping. preparationId alone retrieves a frozen candidate.',
-    inputSchema:{type:'object',properties:{narrativePerspective:require('../codex-runtime/narrativeAudit').perspectiveSchema,participantCharacterRefs:{type:'array',items:{type:'string'},description:'Actual participants; user-bound participants cannot be replaced.'},preparationId:{type:'string'},expectedRevision:{type:'integer',minimum:1,description:'Optional exact candidate revision for a host-controlled handoff; an older revision is rejected.'},changes:{type:'array',minItems:1,maxItems:16,items:{type:'object',properties:{resourceRef:{type:'string'},content:{type:'string'},replacements:{type:'array',minItems:1,items:{type:'object',properties:{oldText:{type:'string'},newText:{type:'string'},all:{type:'boolean'}},required:['oldText','newText'],additionalProperties:false}},memoryAppend:memoryDeltaSchema},required:['resourceRef'],additionalProperties:false}}},additionalProperties:false},handler:prepareNovelPatch },
-  { name:'check_writing_task', description:'Call after formal saves and before final reply. This read-only tool performs the required narrative review on frozen source versions using one isolated read-only analysis, cached per version including failures; the writer does not fill its own analysis. Returns actual time/knowledge conflicts, coverage and task deficits. Fix issues in the current authorized writing turn; changed versions require a new check. Non-narrative reviews may supply report for citation validation. This tool cannot write or approve changes.',inputSchema:{type:'object',properties:{report:reportSchema},additionalProperties:false},handler:inspectWritingTask },
+  { name:'prepare_novel_patch', description:'Stage authored changes without writing or approving. Existing resources require an actual read; host owns versions and new memory IDs. Use content for prose, replacements for exact edits, memoryAppend for subjective entries. For atomic chapter/memory tasks, partial changes return draft_incomplete and preparationId; add remaining changes with that ID. With preparationId, replacements edit the staged content (including new unsaved chapters), content replaces it. A complete prose candidate is independently reviewed before returning a patch; candidate_revision_required returns the concrete review and no patch, revise changes using the same preparationId. Only a reviewed complete candidate returns patch: call the provided native apply_patch tool with the exact complete structuredContent.patch. A chat code block or asking for verbal approval does not submit the patch. preparationId alone retrieves a frozen candidate.',
+    inputSchema:{type:'object',properties:{roleplaySessionId:{type:'string'},roleplayRevision:{type:'integer',minimum:1},narrativePerspective:require('../codex-runtime/narrativeAudit').perspectiveSchema,participantCharacterRefs:{type:'array',items:{type:'string'},description:'Actual participants; user-bound participants cannot be replaced.'},preparationId:{type:'string'},expectedRevision:{type:'integer',minimum:1,description:'Optional exact candidate revision for a host-controlled handoff; an older revision is rejected.'},changes:{type:'array',minItems:1,maxItems:MAX_PATCH_RESOURCES,items:{type:'object',properties:{resourceRef:{type:'string'},content:{type:'string'},replacements:{type:'array',minItems:1,items:{type:'object',properties:{oldText:{type:'string'},newText:{type:'string'},all:{type:'boolean'}},required:['oldText','newText'],additionalProperties:false}},memoryAppend:memoryDeltaSchema},required:['resourceRef'],additionalProperties:false}}},additionalProperties:false},handler:prepareReviewedNovelPatch },
+  { name:'check_writing_task', description:'Returns the current unsaved candidate revision feedback when present; otherwise call after formal saves and before final reply. This read-only tool performs the required narrative review on frozen source versions using one isolated read-only analysis, cached per version including failures; the writer does not fill its own analysis. Returns actual time/knowledge conflicts, coverage and task deficits. Fix issues in the current authorized writing turn; changed versions require a new check. Non-narrative reviews may supply report for citation validation. This tool cannot write or approve changes.',inputSchema:{type:'object',properties:{report:reportSchema},additionalProperties:false},handler:inspectWritingTask },
 ];
 for (const tool of WRITING_TOOLS) {
   const handler = tool.handler;

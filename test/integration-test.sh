@@ -340,58 +340,13 @@ done
 echo ""
 echo "[11] EC-14: Chunked text analysis"
 node -e "
-const {splitIntoChunks, mergeCharacters, mergeFactions, mergeWorld, mergeTimeline} = require('$ROOT/src/main/import/resultMerger');
-// Test 1: short text → 1 chunk
-const short = '第一章\n\n内容'.repeat(100);
-const chunks1 = splitIntoChunks(short, 40000);
-console.log('CHUNK_SHORT:'+chunks1.length);
-// Test 2: long text → multiple chunks
-const long = '# 第一章\n\n' + 'a'.repeat(50000) + '\n\n# 第二章\n\n' + 'b'.repeat(50000);
-const chunks2 = splitIntoChunks(long, 40000);
-console.log('CHUNK_LONG:'+chunks2.length);
-// Test 3: merge characters with duplicates
-const mergedChars = mergeCharacters([
-  { chunkIndex: 0, characters: [{name:'张三', gender:'男', age:'20', personality:'活泼'}] },
-  { chunkIndex: 1, characters: [{name:'张三', gender:'男', age:'21', personality:'', background:'出身贫寒'}, {name:'李四', gender:'女'}] },
-]);
-console.log('MERGE_CHARS:'+mergedChars.length+' NAMES:'+mergedChars.map(c=>c.name).join(','));
-const zhang = mergedChars.find(c=>c.name==='张三');
-if (zhang && zhang.age === '21' && zhang.background === '出身贫寒') console.log('MERGE_FIELD:ok');
-else console.log('MERGE_FIELD:fail');
-// Test 4: merge world places
-const mergedWorld = mergeWorld([
-  { chunkIndex: 0, world: { lore: '设定A', places: [{name:'北京', type:'城市', description:'首都'}] } },
-  { chunkIndex: 1, world: { lore: '设定B', places: [{name:'北京', type:'城市', description:'中国的首都'}, {name:'上海', type:'城市'}] } },
-]);
-console.log('MERGE_PLACES:'+mergedWorld.places.length);
-const beijing = mergedWorld.places.find(p=>p.name==='北京');
-if (beijing && beijing.description.includes('中国')) console.log('MERGE_PLACE_DESC:ok');
-else console.log('MERGE_PLACE_DESC:fail');
-// Test 5: merge timeline dedup
-const mergedTimeline = mergeTimeline([
-  { chunkIndex: 0, timeline: [{title:'大战爆发', event:'战争开始', involvedCharacters:['张三']}] },
-  { chunkIndex: 1, timeline: [{title:'大战爆发', event:'战争开始了', involvedCharacters:['张三','李四']}] },
-  { chunkIndex: 1, timeline: [{title:'和平协议', event:'签署协议'}] },
-]);
-console.log('MERGE_EVENTS:'+mergedTimeline.length);
-" 2>&1 | while read line; do
-  case "$line" in
-    CHUNK_SHORT:1) PASS "Short text → 1 chunk" ;;
-    CHUNK_SHORT:*) FAIL "Short text should be 1 chunk: ${line}" ;;
-    CHUNK_LONG:*) [ "${line#CHUNK_LONG:}" -ge 2 ] && PASS "Long text → ${line#CHUNK_LONG:} chunks" || FAIL "Long text not chunked" ;;
-    MERGE_CHARS:2*) PASS "Merged characters: ${line}" ;;
-    MERGE_CHARS:*) FAIL "Character merge wrong count: ${line}" ;;
-    MERGE_FIELD:ok) PASS "Character field merge correct" ;;
-    MERGE_FIELD:fail) FAIL "Character field merge failed" ;;
-    MERGE_PLACES:2) PASS "World places dedup: 2 places" ;;
-    MERGE_PLACES:*) FAIL "Place merge wrong count: ${line}" ;;
-    MERGE_PLACE_DESC:ok) PASS "Place description merged correctly" ;;
-    MERGE_PLACE_DESC:fail) FAIL "Place description merge failed" ;;
-    MERGE_EVENTS:2) PASS "Timeline dedup: 2 unique events" ;;
-    MERGE_EVENTS:*) FAIL "Timeline dedup wrong count: ${line}" ;;
-    ERR:*) FAIL "EC-14 error: ${line#ERR:}" ;;
-  esac
-done
+const {splitIntoChunks} = require('$ROOT/src/main/import/resultMerger');
+const text = '中文😀'.repeat(30000);
+const chunks = splitIntoChunks(text, 40000);
+if(chunks.map(c=>c.text).join('') !== text) process.exit(1);
+console.log('LOSSLESS_CHUNKS:'+chunks.length);
+" && PASS "Lossless source chunks" || FAIL "Source chunk transport"
+node "$ROOT/test/import-analyzer-cleanup-regression.test.js" && PASS "Native analysis protocol" || FAIL "Native analysis protocol"
 
 # ==== Summary ====
 echo ""

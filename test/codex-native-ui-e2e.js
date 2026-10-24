@@ -1,57 +1,91 @@
 'use strict';
 
 const fsp = require('node:fs/promises');
+const assert = require('node:assert/strict');
 const path = require('node:path');
 const novelData = require('../src/main/store/novelData');
 const novels = require('../src/main/store/novels');
 
 const ROOT = path.resolve(__dirname, '..');
-const shots = path.join(ROOT, 'qa-screenshots');
+const shots = process.env.MANA_NATIVE_UI_EVIDENCE_DIR ? path.resolve(process.env.MANA_NATIVE_UI_EVIDENCE_DIR) : path.join(ROOT, 'qa-screenshots');
 
+async function bounded(promise) {
+    let timer;
+    try { return await Promise.race([promise, new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('renderer observation did not settle')),5000);})]); }
+    finally { clearTimeout(timer); }
+}
 async function waitFor(win, expression, timeout = 45_000) {
   const started = Date.now();
-  while (Date.now() - started < timeout) {
-    if (await win.webContents.executeJavaScript(`Boolean(${expression})`)) return;
-    await new Promise((resolve) => setTimeout(resolve, 100));
+  try {
+    while (Date.now() - started < timeout) {
+      if (await bounded(win.webContents.executeJavaScript(`Boolean(${expression})`))) return;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  } catch (error) {
+    console.log('UI_OBSERVATION '+error.message);
   }
+  await fsp.mkdir(shots,{recursive:true});
+  const prefix=`phase-${process.env.MANA_CODEX_UI_PHASE||'1'}-wait-failure`;
+  const state=await bounded(win.webContents.executeJavaScript(`({body:document.body.innerText,inputDisabled:document.querySelector('[data-testid="codex-input"]')?.disabled,runState:document.querySelector('[data-testid="codex-chat-panel"]')?.dataset.runState})`)).catch(error=>({error:error.message}));
+  await fsp.writeFile(path.join(shots,prefix+'.json'),JSON.stringify({expression,state},null,2));
+  const image=await bounded(win.capturePage()).catch(()=>null);
+  if(image)await fsp.writeFile(path.join(shots,prefix+'.png'),image.toPNG());
   throw new Error(`UI wait timed out: ${expression}`);
 }
 async function send(win, text) {
   await waitFor(win, `document.querySelector('[data-testid="codex-input"]') && !document.querySelector('[data-testid="codex-input"]').disabled`);
   await win.webContents.executeJavaScript(`(() => { const el=document.querySelector('[data-testid="codex-input"]'); const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set; setter.call(el, ${JSON.stringify(text)}); el.dispatchEvent(new Event('input',{bubbles:true})); })()`);
   await new Promise((resolve) => setTimeout(resolve, 100));
+  await waitFor(win, `document.querySelector('button[aria-label="发送"]') && !document.querySelector('button[aria-label="发送"]').disabled`);
   await win.webContents.executeJavaScript(`document.querySelector('button[aria-label="发送"]').click()`);
 }
 async function sendWithSkill(win, text, skillName) {
   await waitFor(win, `document.querySelector('[data-testid="codex-input"]') && !document.querySelector('[data-testid="codex-input"]').disabled`);
   await win.webContents.executeJavaScript(`window.dispatchEvent(new CustomEvent('mana:codex-prompt',{detail:{text:${JSON.stringify(text)},skillName:${JSON.stringify(skillName)}}}))`);
   await waitFor(win, `document.querySelector('[data-testid="codex-input"]')?.value === ${JSON.stringify(text)}`);
+  await waitFor(win, `document.querySelector('button[aria-label="发送"]') && !document.querySelector('button[aria-label="发送"]').disabled`);
   await win.webContents.executeJavaScript(`document.querySelector('button[aria-label="发送"]').click()`);
 }
 async function screenshot(win, name) {
   await fsp.mkdir(shots, { recursive: true });
-  await win.webContents.executeJavaScript('new Promise((resolve)=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
-  await new Promise((resolve) => setTimeout(resolve, 100));
-  const image = await win.capturePage();
+  // Actual visual QA needs a visible, newly painted surface after navigation.
+  require('electron').app.focus({steal:true});
+  win.show(); win.focus(); win.webContents.invalidate();
+  await waitFor(win, `document.visibilityState === 'visible'`);
+  await bounded(win.webContents.executeJavaScript('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))'));
+  const image = await bounded(win.webContents.capturePage(undefined,{stayHidden:false,stayAwake:true}));
   const file = path.join(shots, name);
   await fsp.writeFile(file, image.toPNG());
+  console.log('UI_SCREENSHOT '+name);
   return file;
 }
 async function waitText(win, text) {
   await waitFor(win, `document.body.innerText.includes(${JSON.stringify(text)}) && !document.querySelector('[data-testid="codex-streaming-message"]')`);
 }
+async function completePhase(phase,details={}) {
+  if(process.env.MANA_NATIVE_UI_COMPLETION_FILE)await fsp.writeFile(process.env.MANA_NATIVE_UI_COMPLETION_FILE,JSON.stringify({...details,phase,passed:true,at:new Date().toISOString()}));
+  return {failed:0};
+}
 
 async function runCodexNativeUiE2E(win) {
   const phase = process.env.MANA_CODEX_UI_PHASE || '1';
+  win.webContents.on('did-start-navigation',()=>console.log('UI_NAVIGATION start'));
+  win.webContents.on('did-finish-load',()=>console.log('UI_NAVIGATION loaded'));
+  win.webContents.on('will-prevent-unload',()=>console.log('UI_NAVIGATION prevented'));
+  win.webContents.on('console-message', event => { if (event.level === 'error') console.log('UI_RENDERER '+event.message); });
   await waitFor(win, `document.querySelector('[data-testid="codex-chat-panel"]')`);
   await waitFor(win, `document.querySelector('[data-testid="codex-input"]') && !document.querySelector('[data-testid="codex-input"]').disabled`);
   if (phase === '2') {
+    const previous=JSON.parse(await fsp.readFile(path.join(path.dirname(process.env.MANA_NATIVE_UI_COMPLETION_FILE),'ui-phase-1-completed.json'),'utf8'));
+    assert.ok(previous.restartBinding?.threadId,'phase one must record a real native conversation binding');
     await waitFor(win, `document.querySelector('[data-testid="continue-task"]') && document.body.innerText.includes('重启前保留未完成目标。') && [...document.querySelectorAll('[data-testid="task-word-count"]')].at(-1)?.innerText.includes('5000')`);
     await screenshot(win, 'task-completion-restart-incomplete.png');
     await send(win, '重启后继续刚才的对话');
     await waitText(win, '重启后已从原生 thread 继续对话。');
+    const restored=await require('../src/main/store/chatHistory').getThread(previous.restartBinding.conversationId);
+    assert.equal(restored.codexBinding?.threadId,previous.restartBinding.threadId,'cold restart must resume the same native thread, not merely display a canned reply');
     await screenshot(win, 'codex-native-restart-resume.png');
-    return { failed: 0 };
+    return completePhase(phase,{restartBinding:{conversationId:restored.id,threadId:restored.codexBinding.threadId},nativeThreadIdentityPreserved:true});
   }
 
   await win.webContents.executeJavaScript(`document.querySelector('[data-testid="workspace-switcher-trigger"]').click()`);
@@ -92,6 +126,32 @@ async function runCodexNativeUiE2E(win) {
   if ((await novelData.readCharacter(continuousNovel.dir, 'qa-person')).name !== '验收角色') throw new Error('character not committed');
   await screenshot(win, 'chat-chain-character-refreshed.png');
 
+  await novelData.writeCharacterMemory(continuousNovel.dir, { characterId: 'qa-person', factsKnown: [{ id: 'original-fact', summary: '错误时刻' }, { id: 'keep-fact', summary: '保留条目' }] });
+  const memoryRequest='精确纠错记忆：把验收角色原记忆的错误时刻改为午夜，保留其他条目，修改后审查。';
+  console.log('TEST_CHECK memory-send');
+  await send(win, memoryRequest);
+  await waitFor(win, `document.querySelector('[data-testid="codex-confirmation-card"]')`);
+  console.log('TEST_CHECK memory-approval-visible');
+  await screenshot(win, 'design-memory-correction-pending.png');
+  await win.webContents.executeJavaScript(`(() => { const button=[...document.querySelectorAll('[data-testid="codex-confirmation-card"] button')].find(b=>b.innerText.includes('拒绝')); if (!button) throw new Error('memory reject button missing'); button.click(); })()`);
+  await waitFor(win, `!document.querySelector('[data-testid="codex-streaming-message"]') && !document.querySelector('[data-testid="codex-confirmation-card"]') && document.querySelector('[data-testid="codex-chat-panel"]')?.dataset.runState === 'completed'`);
+  console.log('TEST_CHECK memory-rejected-terminal');
+  if ((await novelData.readCharacterMemory(continuousNovel.dir, 'qa-person')).factsKnown[0].summary !== '错误时刻') throw new Error('rejected memory correction wrote original data');
+  console.log('TEST_CHECK memory-second-send');
+  await send(win, memoryRequest);
+  await waitFor(win, `document.querySelector('[data-testid="codex-confirmation-card"]')`);
+  console.log('TEST_CHECK memory-second-approval');
+  await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-testid="codex-confirmation-card"] button')].find(b=>b.innerText.includes('确认写入')).click()`);
+  await waitFor(win, `!document.querySelector('[data-testid="codex-streaming-message"]') && document.querySelector('[data-testid="codex-chat-panel"]')?.dataset.runState === 'completed'`);
+  console.log('TEST_CHECK memory-approved');
+  const correctedMemory=await novelData.readCharacterMemory(continuousNovel.dir, 'qa-person');
+  if(correctedMemory.factsKnown[0].summary!=='午夜' || correctedMemory.factsKnown[1].summary!=='保留条目')throw new Error('approved memory correction lost fields or failed official readback');
+  const memoryRun=(await require('../src/main/store/chatRuns').list()).find(run=>run.requestText===memoryRequest&&run.savedResources?.some(resource=>resource.resourceRef==='character-memory:qa-person'));
+  if(memoryRun?.memoryBaselines?.['character-memory:qa-person']?.factsKnown[0]?.summary!=='错误时刻')throw new Error('historical memory snapshot lost during explicit correction');
+  if(memoryRun?.taskResult?.objective?.status!=='met')throw new Error('memory correction review incomplete: '+JSON.stringify(memoryRun?.taskResult?.objective));
+  await waitFor(win, `[...document.querySelectorAll('[data-testid="task-objective-status"]')].at(-1)?.innerText.includes('执行证据齐全')`);
+  await screenshot(win, 'design-memory-correction-approved.png');
+
   await send(win, '人物卡更新：修改现有人物的性格');
   await waitFor(win, `document.querySelector('[data-testid="codex-confirmation-card"]')`);
   await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-testid="codex-confirmation-card"] button')].find(b=>b.innerText.includes('确认写入')).click()`);
@@ -112,12 +172,16 @@ async function runCodexNativeUiE2E(win) {
 
   await win.webContents.executeJavaScript(`document.querySelector('[data-testid="data-tab-edit"]').click()`);
   await waitFor(win, `document.querySelector('[data-testid="data-tab-editor-textarea"]')`);
-  await win.webContents.executeJavaScript(`(() => { const el=document.querySelector('[data-testid="data-tab-editor-textarea"]'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,'我的世界观草稿'); el.dispatchEvent(new Event('input',{bubbles:true})); })()`);
+  const dirtyWorldText=JSON.stringify({...await novelData.readWorld(continuousNovel.dir),lore:'我的世界观草稿'},null,2);
+  await win.webContents.executeJavaScript(`(() => { const el=document.querySelector('[data-testid="data-tab-editor-textarea"]'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,${JSON.stringify(dirtyWorldText)}); el.dispatchEvent(new Event('input',{bubbles:true})); })()`);
   await send(win, '世界观脏稿冲突：把群山城邦改为沙漠城邦');
   await waitFor(win, `document.querySelector('[data-testid="codex-confirmation-card"]')`);
   await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-testid="codex-confirmation-card"] button')].find(b=>b.innerText.includes('确认写入')).click()`);
-  await waitFor(win, `document.querySelector('[data-testid="codex-chat-panel"]')?.dataset.runState === 'completed' && document.querySelector('[data-testid="data-tab-save"]')?.disabled`);
-  if (await win.webContents.executeJavaScript(`document.querySelector('[data-testid="data-tab-editor-textarea"]').value`) !== '我的世界观草稿') throw new Error('dirty world draft overwritten');
+  await waitFor(win, `document.querySelector('[data-testid="codex-chat-panel"]')?.dataset.runState === 'completed' && document.body.innerText.includes('本地草稿已保留')`);
+  await win.webContents.executeJavaScript(`document.querySelector('[data-testid="data-tab-save"]').click()`);
+  await waitFor(win, `document.body.innerText.includes('资料在编辑后已变化') && document.body.innerText.includes('草稿已保留')`);
+  if(!(await novelData.readWorld(continuousNovel.dir)).lore.includes('沙漠城邦。'))throw new Error('dirty draft overwrote concurrent AI save');
+  if (await win.webContents.executeJavaScript(`document.querySelector('[data-testid="data-tab-editor-textarea"]').value`) !== dirtyWorldText) throw new Error('dirty world draft overwritten');
   await screenshot(win, 'chat-chain-world-dirty-conflict.png');
   await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-testid="data-tab-editor"] button')].find(b=>b.innerText.includes('取消')).click()`);
   await waitFor(win, `document.body.innerText.includes('沙漠城邦。')`);
@@ -196,6 +260,7 @@ async function runCodexNativeUiE2E(win) {
   await queueEditorCommand(1, 2, 'AI 重写选中段落');
   await win.webContents.executeJavaScript(`document.querySelector('[data-chapter-file="chapter-001.md"]').click()`);
   await waitFor(win, `document.querySelector('[data-testid="chapter-editor-compat-textarea"]')?.value.includes('她很疲惫')`);
+  await waitFor(win, `document.querySelector('button[aria-label="发送"]') && !document.querySelector('button[aria-label="发送"]').disabled`);
   await win.webContents.executeJavaScript(`document.querySelector('button[aria-label="发送"]').click()`);
   await waitFor(win, `document.querySelector('[data-testid="codex-confirmation-card"]')`);
   await screenshot(win, 'chat-chain-bound-selection.png');
@@ -205,6 +270,7 @@ async function runCodexNativeUiE2E(win) {
   if (await novelData.readChapter(novel.dir, 'chapter-001.md') !== '她很疲惫。\n') throw new Error('switching chapter redirected queued edit');
 
   await queueEditorCommand(2, 2, '在光标处续写');
+  await waitFor(win, `document.querySelector('button[aria-label="发送"]') && !document.querySelector('button[aria-label="发送"]').disabled`);
   await win.webContents.executeJavaScript(`document.querySelector('button[aria-label="发送"]').click()`);
   await waitFor(win, `document.querySelector('[data-testid="codex-confirmation-card"]')`);
   await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-testid="codex-confirmation-card"] button')].find(b=>b.innerText.includes('确认写入')).click()`);
@@ -215,6 +281,7 @@ async function runCodexNativeUiE2E(win) {
 
   await queueEditorCommand(1, 2, 'AI 重写选中段落');
   await win.webContents.executeJavaScript(`(() => { const el=document.querySelector('[data-testid="chapter-editor-compat-textarea"]'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,'新的章节版本。\\n'); el.dispatchEvent(new Event('input',{bubbles:true})); })()`);
+  await waitFor(win, `document.querySelector('button[aria-label="发送"]') && !document.querySelector('button[aria-label="发送"]').disabled`);
   await win.webContents.executeJavaScript(`document.querySelector('button[aria-label="发送"]').click()`);
   await waitFor(win, `document.querySelector('[data-testid="codex-error"]')?.innerText.includes('版本')`);
   await screenshot(win, 'chat-chain-stale-selection.png');
@@ -234,7 +301,7 @@ async function runCodexNativeUiE2E(win) {
   const feedbackRecord = await outbox.getRecord(feedbackState.id);
   if (!(await outbox.readAttachment(feedbackState.id, feedbackRecord.payload.attachments[0])).length) throw new Error('real screenshot attachment missing');
 
-  await sendWithSkill(win, '任务状态验收：创作到1000—1200字，先保存短稿。', 'mana-fiction-writing');
+  await sendWithSkill(win, '任务状态验收：创作到1000—1200字，先保存短稿。', 'mana-novel-workspace');
   await waitFor(win, `document.querySelector('[data-testid="codex-confirmation-card"]')`);
   await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-testid="codex-confirmation-card"] button')].find(b=>b.innerText.includes('确认写入')).click()`);
   await waitText(win, '本回合已保存短稿，目标仍未完成。');
@@ -246,8 +313,19 @@ async function runCodexNativeUiE2E(win) {
   const preserved = await Promise.all(['chapter-001.md','chapter-002.md','chapter-003.md','chapter-004.md','chapter-005.md','chapter-006.md'].map(async name => [name, await novelData.readChapter(novel.dir, name)]));
   await win.webContents.executeJavaScript(`document.querySelector('[data-testid="continue-task"]').click()`);
   await waitFor(win, `document.querySelector('[data-testid="codex-input"]')?.value.includes('继续未完成任务')`);
+  // Capture the draft actually created by the old Continue button. Replaying
+  // this exact persisted draft models restoration after another attempt runs.
+  const oldContinueDraft=await win.webContents.executeJavaScript(`Object.entries(sessionStorage).filter(([key])=>key.startsWith('mana-chat:')&&key.includes(':draft:')&&!key.endsWith(':attempt')).find(([,value])=>{try{return !!JSON.parse(value).continueFromRunId;}catch{return false;}})`);
+  if(!oldContinueDraft)throw new Error('actual Continue button did not persist a source-bound draft');
+  await waitFor(win, `document.querySelector('button[aria-label="发送"]') && !document.querySelector('button[aria-label="发送"]').disabled`);
   await win.webContents.executeJavaScript(`document.querySelector('button[aria-label="发送"]').click()`);
   await waitFor(win, `document.querySelector('[data-testid="codex-confirmation-card"]')`);
+  await win.webContents.executeJavaScript(`sessionStorage.setItem(${JSON.stringify(oldContinueDraft[0])},${JSON.stringify(oldContinueDraft[1])})`);
+  await win.webContents.reload();
+  await waitFor(win, `document.querySelector('[data-testid="codex-confirmation-card"]') && document.querySelector('[data-testid="codex-input"]')?.value.includes('继续未完成任务')`);
+  if(await win.webContents.executeJavaScript(`Boolean(document.querySelector('button[aria-label="发送"]')&&!document.querySelector('button[aria-label="发送"]').disabled)`))throw new Error('restored old draft allowed a second send while the newer attempt was active');
+  if(await novelData.readChapter(novel.dir,'chapter-007.md')!=='灯亮在雨中的小院。\n')throw new Error('restoring old draft changed formal content before approval');
+  await screenshot(win,'continuation-old-draft-active.png');
   await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-testid="codex-confirmation-card"] button')].find(b=>b.innerText.includes('确认写入')).click()`);
   await waitText(win, '继续任务已补足，原有内容保留。');
   await waitFor(win, `!document.querySelector('[data-testid="continue-task"]') && [...document.querySelectorAll('[data-testid="task-objective-status"]')].at(-1)?.innerText.includes('执行证据齐全')`);
@@ -255,6 +333,21 @@ async function runCodexNativeUiE2E(win) {
   if (!continuedContent.startsWith('灯亮在雨中的小院。\n') || continuedContent.length < 1000) throw new Error('continuation overwrote the prior saved content');
   for (const [name, content] of preserved) if (await novelData.readChapter(novel.dir, name) !== content) throw new Error('continuation changed already finished chapter ' + name);
   await screenshot(win, 'task-completion-continued.png');
+  const continuationService=require('../src/main/codex-runtime').getCodexSessionService();
+  const nativeStart=continuationService._startNativeTurn;
+  let staleNativeCalls=0;
+  continuationService._startNativeTurn=async function(...args){staleNativeCalls++;return nativeStart.apply(this,args);};
+  try{
+    await waitFor(win, `document.querySelector('button[aria-label="发送"]') && !document.querySelector('button[aria-label="发送"]').disabled`);
+    await win.webContents.executeJavaScript(`document.querySelector('button[aria-label="发送"]').click()`);
+    await waitFor(win, `document.querySelector('[data-testid="codex-error"]')?.innerText.includes('已有更新尝试或已完成')`);
+    if(staleNativeCalls)throw new Error('old restored Continue draft reached a semantic or author turn after completion');
+    if(await win.webContents.executeJavaScript(`Boolean(document.querySelector('[data-testid="codex-confirmation-card"]'))`))throw new Error('stale source reached approval');
+    if(await novelData.readChapter(novel.dir,'chapter-007.md')!==continuedContent)throw new Error('stale source rewrote completed prose');
+    for(const [name,content] of preserved)if(await novelData.readChapter(novel.dir,name)!==content)throw new Error('stale source changed earlier chapter '+name);
+    await screenshot(win,'continuation-old-draft-completed-rejected.png');
+    console.log('TEST_PASS restored_old_continue_button active_send_disabled_then_completed_source_rejected_before_model_and_write');
+  }finally{continuationService._startNativeTurn=nativeStart;}
   await sendWithSkill(win, '读取当前章节：任务阅读验收', '');
   await waitText(win, '读取章节已完成。');
   await waitFor(win, `[...document.querySelectorAll('[data-testid="task-objective-status"]')].at(-1)?.innerText.includes('执行证据齐全')`);
@@ -270,10 +363,18 @@ async function runCodexNativeUiE2E(win) {
   await waitFor(win, `document.querySelector('[data-testid="continue-task"]') && [...document.querySelectorAll('[data-testid="task-objective-status"]')].at(-1)?.innerText.includes('目标尚未完成')`);
   if (await novelData.readChapter(novel.dir, 'chapter-008.md') !== '新'.repeat(100) + '\n') throw new Error('new chapter shortfall was not saved correctly');
   await screenshot(win, 'editor-workflow-new-chapter-shortfall.png');
+  // Simulate a durable v2 task before exercising the actual Continue button.
+  const runStore=require('../src/main/store/chatRuns');
+  const legacyTask=(await runStore.list()).find(record=>record.taskRequestText==='写下一章，1000字：任务新章范围验收');
+  if(!legacyTask)throw new Error('legacy continuation fixture lacks a saved source task');
+  legacyTask.taskConstraints.intentBinding.version=2;legacyTask.taskResult.constraints.intentBinding.version=2;
+  await runStore.save(legacyTask);
+
   await win.webContents.executeJavaScript(`document.querySelector('[data-testid="continue-task"]').click()`);
   await waitFor(win, `document.querySelector('[data-testid="codex-input"]')?.value.includes('继续未完成任务')`);
   await win.webContents.executeJavaScript(`(() => {const el=document.querySelector('[data-testid="codex-input"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,'继续未完成任务：任务新章范围验收');el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   await new Promise(resolve => setTimeout(resolve, 100));
+  await waitFor(win, `document.querySelector('button[aria-label="发送"]') && !document.querySelector('button[aria-label="发送"]').disabled`);
   await win.webContents.executeJavaScript(`document.querySelector('button[aria-label="发送"]').click()`);
   await waitFor(win, `document.querySelector('[data-testid="codex-confirmation-card"]')`);
   await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-testid="codex-confirmation-card"] button')].find(b=>b.innerText.includes('确认写入')).click()`);
@@ -282,12 +383,53 @@ async function runCodexNativeUiE2E(win) {
   if (await novelData.readChapter(novel.dir, 'chapter-008.md') !== '新'.repeat(100) + '\n' + '续'.repeat(900) + '\n') throw new Error('continued new chapter is incorrect');
   for (const [name, content] of beforeNextChapter) if (await novelData.readChapter(novel.dir, name) !== content) throw new Error('new chapter task modified an earlier chapter ' + name);
   await screenshot(win, 'editor-workflow-new-chapter-continued.png');
-  console.log('TEST_PASS next_chapter_ui shortfall_100_then_continue_1000_without_counting_or_changing_old_chapters');
-  await sendWithSkill(win, '任务状态重启：最终目标5000字', 'mana-fiction-writing');
+  console.log('TEST_PASS legacy_next_chapter_ui shortfall_100_then_continue_1000_without_counting_or_changing_old_chapters');
+  await sendWithSkill(win, '任务状态重启：最终目标5000字', 'mana-novel-workspace');
   await waitText(win, '重启前保留未完成目标。');
   await waitFor(win, `document.querySelector('[data-testid="continue-task"]')`);
-
-  return { failed: 0 };
+  const missingBaselineSource=(await runStore.list()).find(record=>record.requestText==='任务状态重启：最终目标5000字');
+  if(!missingBaselineSource)throw new Error('missing baseline scenario lacks a real unfinished source');
+  missingBaselineSource.taskRequestText+='；保留任务开始前的原始记忆';
+  for(const constraints of [missingBaselineSource.taskConstraints,missingBaselineSource.taskResult.constraints]){constraints.intentBinding.version=2;constraints.preserveOriginalMemories=true;}
+  delete missingBaselineSource.memoryBaselines;delete missingBaselineSource.memoryBaselinesAvailable;
+  await runStore.save(missingBaselineSource);
+  const beforeMissingBaseline=await novelData.readChapter(novel.dir,'chapter-007.md');
+  await win.webContents.executeJavaScript(`document.querySelector('[data-testid="continue-task"]').click()`);
+  await waitFor(win, `document.querySelector('[data-testid="codex-input"]')?.value.includes('继续未完成任务')`);
+  await waitFor(win, `document.querySelector('button[aria-label="发送"]') && !document.querySelector('button[aria-label="发送"]').disabled`);
+  await win.webContents.executeJavaScript(`document.querySelector('button[aria-label="发送"]').click()`);
+  await waitText(win, '原任务缺少开始时的记忆快照');
+  if(await win.webContents.executeJavaScript(`Boolean(document.querySelector('[data-testid="codex-confirmation-card"]'))`))throw new Error('missing historical baseline reached write approval');
+  if(await novelData.readChapter(novel.dir,'chapter-007.md')!==beforeMissingBaseline)throw new Error('failed legacy continuation changed chapter');
+  const failedContinuation=(await runStore.list()).find(record=>record.continuedFromRunId===missingBaselineSource.runId&&record.status==='failed');
+  if(!failedContinuation||failedContinuation.savedResources.length)throw new Error('missing baseline failure lacked durable no-write state');
+  await screenshot(win,'legacy-continuation-missing-memory-baseline.png');
+  console.log('TEST_PASS legacy_missing_memory_baseline_ui failed_before_approval_without_formal_changes');
+  // An explicit new task still works and supplies phase two's restart fixture.
+  const earlierRunIds=new Set((await runStore.list()).map(record=>record.runId));
+  let restartListener,restartTimer;
+  const restartTerminal=new Promise((resolve,reject)=>{
+    restartTimer=setTimeout(()=>reject(new Error('new restart fixture did not reach its own terminal event')),45000);
+    restartListener=event=>{
+      if(earlierRunIds.has(event.runId)||!['turn_completed','turn_failed','turn_interrupted'].includes(event.type))return;
+      const record=continuationService.runRecords.get(event.runId);
+      if(record?.requestText==='任务状态重启：最终目标5000字')resolve(record);
+    };
+    continuationService.on('event',restartListener);
+  });
+  restartTerminal.catch(()=>{});
+  let restartRun;
+  try{
+    await sendWithSkill(win, '任务状态重启：最终目标5000字', 'mana-novel-workspace');
+    restartRun=await restartTerminal;
+    await waitText(win, '重启前保留未完成目标。');
+    await waitFor(win, `document.querySelector('[data-testid="continue-task"]')`);
+  }finally{clearTimeout(restartTimer);continuationService.off('event',restartListener);}
+  assert.equal(restartRun?.status,'completed','the new attempt, rather than an earlier identical reply, must finish before restart');
+  assert.ok(restartRun,'restart fixture must have a completed model turn with its unfinished goal persisted');
+  const restartThread=await require('../src/main/store/chatHistory').getThread(restartRun.conversationId);
+  assert.ok(restartThread.codexBinding?.threadId,'restart fixture must have a native thread binding');
+  return completePhase(phase,{restartBinding:{conversationId:restartThread.id,threadId:restartThread.codexBinding.threadId}});
 }
 
 module.exports = { runCodexNativeUiE2E };

@@ -128,7 +128,7 @@ async function main() {
     await assert.rejects(discoverConnection({ inputUrl: 'https://proxy.invalid/v1', templateId: 'openai', apiKey: 'fake', approvedCandidateUrls: [preview.candidates[0].modelsUrl] }, { fetchImpl: async (url) => { requests.push(url); return new Response('', { status: 404 }); } }));
     ok(requests.length === 1 && requests[0].startsWith('https://proxy.invalid/'), 'cross-origin fallback requires separate confirmation');
     const saved = JSON.parse(await fs.readFile(path.join(root, 'model-config.json'), 'utf8'));
-    ok(saved.schemaVersion === 8 && !JSON.stringify(saved).includes('secret-only-in-secret-store'), 'v8 persisted operations contain no key');
+    ok(saved.schemaVersion === 9 && !JSON.stringify(saved).includes('secret-only-in-secret-store'), 'v8 persisted operations contain no key');
     ok(!JSON.stringify(updates).includes('secret-only-in-secret-store'), 'progress events contain no key');
     const detectionInput = { inputUrl: 'https://api.invalid/v1', apiKey: 'fake', authMode: 'bearer', approvedCandidateUrls: ['https://api.invalid/v1/models'] };
     await assert.rejects(discoverConnection(detectionInput, { fetchImpl: async () => new Response('', { status: 401 }) }), { code: 'discovery_unauthorized' }); checks++;

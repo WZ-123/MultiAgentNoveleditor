@@ -39,7 +39,7 @@ const STATUS_COLOR = {
  *   - novelId: string
  *   - characters: Array<{id, name}> — initial character list
  *   - onClose: () => void
- *   - onComplete: () => void — called when enrichment finishes
+ *   - onComplete: () => void — refresh saved cards after the review closes
  *   - initialSelectedIds: string[] — pre-selected character ids
  */
 export function CharacterEnrichPanel({ novelId, characters, onClose, onComplete, initialSelectedIds }) {
@@ -50,6 +50,7 @@ export function CharacterEnrichPanel({ novelId, characters, onClose, onComplete,
     return initialCharacter?.sourceWork || '';
   });
   const [reviewId, setReviewId] = useState(null);
+  const [restoringReview, setRestoringReview] = useState(!!mana?.novel?.listReview);
   const [running, setRunning] = useState(false);
   const [runId, setRunId] = useState('');
   const [logs, setLogs] = useState([]);
@@ -62,7 +63,7 @@ export function CharacterEnrichPanel({ novelId, characters, onClose, onComplete,
         isOriginal: ch.isOriginal,
         sourceWork: ch.sourceWork || '',
         status: ch.isOriginal === false ? 'pending' : 'skipped',
-        message: ch.isOriginal === true ? '当前标记为原创，请先编辑角色卡' : '尚未确认角色归属',
+        message: ch.isOriginal === true ? '当前标记为原创，请先编辑角色卡' : ch.isOriginal === false ? '' : '尚未确认角色归属',
       };
     }
     return m;
@@ -84,6 +85,17 @@ export function CharacterEnrichPanel({ novelId, characters, onClose, onComplete,
   const [summary, setSummary] = useState(null);
   const [completionNotice, setCompletionNotice] = useState(null);
   const logEndRef = useRef(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setRestoringReview(!!mana?.novel?.listReview);
+    if (mana?.novel?.listReview) mana.novel.listReview(novelId).then((reviews) => {
+      if (!cancelled) setReviewId(reviews.find((review) => review.kind === 'enrichment')?.id || null);
+    }).catch((error) => {
+      if (!cancelled) setLogs((prev) => [...prev, error.message]);
+    }).finally(() => { if (!cancelled) setRestoringReview(false); });
+    return () => { cancelled = true; };
+  }, [mana, novelId]);
 
   // Auto-detect fanwork name from world meta on mount
   useEffect(() => {
@@ -117,7 +129,8 @@ export function CharacterEnrichPanel({ novelId, characters, onClose, onComplete,
         setSummary((s) => s ? { ...s, done: s.total } : s);
         setRunning(false);
         setCompletionNotice({ successCount: successCount || 0, failCount: failCount || 0, message: message || `完成: ${successCount} 成功, ${failCount} 失败` });
-        onComplete?.();
+        // Extraction completion is not a saved review. Refreshing the parent
+        // here unmounts this panel and loses the still-pending review callback.
       } else if (charName && charName !== '_all') {
         setCharStatus((prev) => ({
           ...prev,
@@ -146,7 +159,7 @@ export function CharacterEnrichPanel({ novelId, characters, onClose, onComplete,
       }
     });
     return unsub;
-  }, [mana, runId, onComplete]);
+  }, [mana, runId]);
 
   // Auto-scroll log to bottom
   useEffect(() => {
@@ -154,7 +167,7 @@ export function CharacterEnrichPanel({ novelId, characters, onClose, onComplete,
   }, [logs]);
 
   const startEnrichment = async () => {
-    if (!mana?.novel?.enrichCharacters || running) return;
+    if (!mana?.novel?.enrichCharacters || running || restoringReview || reviewId) return;
     if (selectedIds.size === 0) {
       setLogs((prev) => [...prev, '请至少选择一个角色']);
       return;
@@ -182,6 +195,16 @@ export function CharacterEnrichPanel({ novelId, characters, onClose, onComplete,
       const expectedRunId = `enrich-${novelId || ''}-${Date.now()}`;
       setRunId(expectedRunId);
       const result = await mana.novel.enrichCharacters(novelId, fanworkName.trim() || undefined, selectedArray, expectedRunId);
+      // The IPC result survives events emitted before the effect subscribes.
+      // Bind failures by identity so same-named cards retain separate outcomes.
+      setCharStatus((prev) => {
+        const next = { ...prev };
+        for (const failure of result.failures || []) {
+          const item = next[failure.characterId];
+          if (item) next[failure.characterId] = { ...item, status: 'failed', message: failure.error || '未形成可审阅的补全候选' };
+        }
+        return next;
+      });
       setRunning(false);
       if (result.reviewId) setReviewId(result.reviewId);
       setCompletionNotice({ successCount: result.written || 0, failCount: result.failures?.length || 0, message: result.needReview ? '已准备候选事实，逐项审阅后保存。' : `正式保存 ${result.written || 0}/${result.total || 0} 个角色；字段冲突 ${result.conflicts?.length || 0}，保存失败 ${result.failures?.length || 0}${result.cancelled ? '（已取消）' : ''}` });
@@ -210,8 +233,8 @@ export function CharacterEnrichPanel({ novelId, characters, onClose, onComplete,
   const eligibleIds = useMemo(() => charList.filter((ch) => ch.isOriginal === false).map((ch) => ch.id), [charList]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-      {reviewId && <FactReviewDialog api={mana.novel} ownerId={novelId} reviewId={reviewId} onComplete={(r) => { setReviewId(null); setCompletionNotice({ message: r.state === 'committed' ? '已保存审阅后的候选事实' : '已拒绝本次候选' }); onComplete?.(); }} />}
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" data-testid="character-enrichment">
+      {reviewId && <FactReviewDialog api={mana.novel} ownerId={novelId} reviewId={reviewId} onComplete={() => { setReviewId(null); onClose?.(); onComplete?.(); }} />}
       <div className="bg-vscode-panel-bg border border-vscode-panel-border rounded-lg shadow-xl w-[560px] max-h-[80vh] flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-vscode-panel-border">
@@ -297,7 +320,7 @@ export function CharacterEnrichPanel({ novelId, characters, onClose, onComplete,
                 const isSelected = selectedIds.has(ch.id);
                 const isEligible = ch.isOriginal === false;
                 return (
-                  <div key={ch.id} className="flex items-center gap-2 px-3 py-1.5 text-xs">
+                  <div key={ch.id} data-enrichment-character-id={ch.id} className="flex items-center gap-2 px-3 py-1.5 text-xs">
                     <input
                       type="checkbox"
                       checked={isSelected}
@@ -383,7 +406,7 @@ export function CharacterEnrichPanel({ novelId, characters, onClose, onComplete,
             </button>
             <button
               onClick={startEnrichment}
-              disabled={running || selectedIds.size === 0}
+              disabled={running || restoringReview || !!reviewId || selectedIds.size === 0}
               className="px-3 py-1.5 text-xs bg-blue-700 text-white rounded hover:bg-blue-600 disabled:opacity-40 flex items-center gap-1"
             >
               {running ? <Loader2 size={12} className="animate-spin" /> : <Globe size={12} />}

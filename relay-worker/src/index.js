@@ -2,7 +2,7 @@ import relayCore from './relay-core.cjs';
 import feishuHandlers from './feishu-handlers.cjs';
 import { createCloudflareRelayState } from './cloudflare-state.js';
 
-const { createRelayCore } = relayCore;
+const { createRelayCore, failure, UPLOAD_BODY_LIMIT } = relayCore;
 const { createFeishuRelayHandlers } = feishuHandlers;
 
 function jsonResponse(data, status = 200) {
@@ -25,6 +25,12 @@ function toWorkerResponse(result, env) {
 
 export async function handleCloudflareRequest(request, env) {
   const url = new URL(request.url);
+  // Reject oversize uploads by the declared Content-Length before buffering the
+  // body; the per-route limit is enforced again by the core after parsing.
+  const declaredLength = Number(request.headers.get('content-length') || '');
+  if (Number.isFinite(declaredLength) && declaredLength > UPLOAD_BODY_LIMIT) {
+    return toWorkerResponse(failure(413, 'request_too_large'), env);
+  }
   const body = request.method === 'GET' || request.method === 'HEAD'
     ? new Uint8Array()
     : new Uint8Array(await request.arrayBuffer());

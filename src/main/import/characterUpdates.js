@@ -29,15 +29,26 @@ async function prepareRegeneration(root, extract, fullText) {
   });
   const { initial, files, baselines } = captured;
   // No card, index or memory has been touched before a valid candidate exists.
-  const candidates = assignEntityIds(await extract(fullText), 'character');
+  const candidates = assignEntityIds(await extract(fullText, { existingCharacters: initial }), 'character');
   if (!candidates.length) throw new Error('未提取到有效角色，保留现有角色卡');
   const used = new Set();
   const changes = [];
-  for (const card of candidates) {
-    const matches = initial.filter((old) => old.id === card.id || old.name === card.name);
+  for (let index = 0; index < candidates.length; index++) {
+    let card = candidates[index];
+    const matches = initial.filter((old) => old.id === card.id);
     if (matches.length > 1) throw new Error(`ambiguous regenerated character: ${card.name}`);
     const old = matches[0];
-    if (old) card.id = old.id;
+    if (old) {
+      const proposed = { ...old, ...card, id: old.id, evidence: { ...old.evidence, ...card.evidence }, _analysisCandidates: card._analysisCandidates || {} };
+      // Missing or empty extraction is not an approved deletion of saved facts.
+      for (const [key, value] of Object.entries(old)) {
+        if ((card[key] == null || card[key] === '' || Array.isArray(card[key]) && !card[key].length) && !card._analysisCandidates?.[key]?.length) {
+          if (!['evidence', '_analysisCandidates'].includes(key)) proposed[key] = value;
+          if (old.evidence?.[key]) proposed.evidence[key] = old.evidence[key];
+        }
+      }
+      card = candidates[index] = proposed;
+    }
     const relative = `characters/${entityFileName(card.id)}`;
     if (used.has(relative)) throw new Error('regenerated characters map to duplicate identities');
     used.add(relative);
@@ -46,8 +57,9 @@ async function prepareRegeneration(root, extract, fullText) {
     if (!prior && baseline.before !== null) throw new Error('提取期间目标角色已新增，请重新准备候选');
     changes.push({ ...baseline, group: card.id, logicalBefore: old ? JSON.stringify(old) : null, after: JSON.stringify({ schemaVersion: 1, ...card }, null, 2) });
   }
-  for (const baseline of baselines) if (!used.has(baseline.relative)) changes.push({ ...baseline, group: JSON.parse(baseline.before).id, after: null });
-  const review = await require('./reviewStore').create(root, { kind: 'regeneration', candidates, files, fields: require('./reviewStore').fieldsForChanges(changes),
+  // An omitted or same-named extraction is not authorization to delete a card.
+  // Existing IDs not explicitly represented by candidates remain intact.
+  const review = await require('./reviewStore').create(root, { kind: 'regeneration', candidates, files, sourceBaselines: baselines, fields: require('./reviewStore').fieldsForChanges(changes),
     plan: { changes, state: 'prepared' } });
   return { ...review, reviewId: review.id, characters: candidates.length, removed: changes.filter((c) => c.after === null).length, needReview: true };
 }
@@ -89,11 +101,20 @@ async function buildEnrichment(root, initial, candidates, { runId, abortSignal }
       fields.push({ id: `${base.id}:${key}`, relative, group: base.id, keys: [key], originalValue: current[key], label: `${base.name} · ${require('./reviewStore').fieldLabel(key)}`, candidates: [{ value, sources: [candidate._enrichmentEvidence?.fields?.[key] || candidate._enrichmentEvidence || {}] }] });
     }
     for (const [key, proposals] of Object.entries(candidate._proposedFacts || {})) {
-      if (!['appearance', 'personality', 'background', 'hairColor', 'eyeColor', 'height', 'figure', 'moeTraits', 'quotes'].includes(key) || !proposals.length || fieldConflicts.some((c) => c.field === key)) continue;
+      if (!Array.isArray(proposals) || !proposals.length) continue;
+      const correction = proposals.some(proposal => proposal.operation === 'replace');
+      if (correction) {
+        if (proposals.length !== 1 || !require('./enrichmentProposals').correctionField(base, key) || proposals[0].previousValue !== base[key] || typeof proposals[0].value !== 'string' || !proposals[0].value.trim()) throw new Error(`纠正候选字段或原值无效：${key}`);
+        if (!equal(current[key], base[key])) {
+          conflicts.push({ characterId: base.id, field: key, base: base[key], candidate: proposals[0].value, current: current[key] });
+          continue;
+        }
+      }
+      if ((!correction && !require('./enrichmentProposals').FIELDS.includes(key)) || fieldConflicts.some((c) => c.field === key)) continue;
       const id = `${base.id}:${key}`;
       const existing = fields.find((f) => f.id === id);
       const fact = { id, relative, group: base.id, keys: [key], originalValue: current[key], hasOriginalValue: true,
-        label: `${base.name} · ${require('./reviewStore').fieldLabel(key)}`, candidates: proposals.map((proposal) => ({ value: proposal.value, sources: [proposal] })) };
+        label: `${base.name} · ${require('./reviewStore').fieldLabel(key)}`, candidates: proposals.map((proposal) => ({ value: proposal.value, sources: proposal.sources || [proposal] })) };
       if (existing) fields[fields.indexOf(existing)] = fact; else fields.push(fact);
     }
   }

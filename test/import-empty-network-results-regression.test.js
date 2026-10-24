@@ -10,9 +10,8 @@ async function run() {
   try {
     engine.SOURCES.moegirl.search = async (query) => { calls.push(['moegirl', query]); return []; };
     engine.SOURCES.duckduckgo.search = async (query) => { calls.push(['duckduckgo', query]); return []; };
-    const result = await engine.searchCharacter({
-      charName: '不存在角色',
-      fanworkName: '空结果作品',
+    const result = await engine.searchWeb({
+      query: '不存在角色 空结果作品',
       fanworkSphere: 'east-asian-cn',
       preferredEngine: 'moegirl',
     });

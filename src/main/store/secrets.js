@@ -7,6 +7,13 @@ const { readJson, writeJson } = require('./jsonStore');
 
 const MCP_SECRET_BRIDGE_TIMEOUT_MS = 10_000;
 let secretBridgeSequence = 0;
+let writeQueue = Promise.resolve();
+// Every whole-file read/modify/write uses this queue, including migration.
+function serializeWrite(fn) {
+  const operation = writeQueue.then(fn);
+  writeQueue = operation.catch(() => {});
+  return operation;
+}
 let secretBridgeListening = false;
 const pendingSecretBridgeReads = new Map();
 
@@ -106,55 +113,59 @@ function readRecord(rec) {
   return { value: '', present: true, readable: false, issue: 'legacy-encrypted-record', revision };
 }
 
-async function setSecret(id, value) {
-  const store = await loadStore();
-  store.records = store.records || {};
-  const currentRevision = Number.isInteger(store.records[id]?.revision) && store.records[id].revision > 0
-    ? store.records[id].revision
-    : store.records[id] ? 1 : 0;
-  store.records[id] = localRecord(value, currentRevision + 1);
-  await saveStore(store);
-  return id;
+async function setSecret(id, value, { previousRevision = 0 } = {}) {
+  return serializeWrite(async () => {
+    const store = await loadStore();
+    store.records = store.records || {};
+    const currentRevision = Number.isInteger(store.records[id]?.revision) && store.records[id].revision > 0
+      ? store.records[id].revision
+      : store.records[id] ? 1 : 0;
+    store.records[id] = localRecord(value, Math.max(currentRevision, previousRevision) + 1);
+    await saveStore(store);
+    return id;
+  });
 }
 
 async function migratePlainRecords() {
-  const store = await loadStore();
-  const records = store.records || {};
-  const legacyProviders = await readJson(path.join(paths().root, 'providers.json'), { providers: [] });
-  const providerKeys = new Map((legacyProviders.providers || [])
-    .filter((provider) => provider?.id && provider?.apiKey)
-    .map((provider) => [`provider:${provider.id}:api-key`, String(provider.apiKey)]));
-  let migrated = 0;
-  let unrecoverable = 0;
-  let changed = false;
-  for (const [id, record] of Object.entries(records)) {
-    if (record?.deleted === true) continue;
-    const revision = Number.isInteger(record?.revision) && record.revision > 0 ? record.revision : 1;
-    if (record?.plain === true) {
-      if (record.localOnly !== true) {
-        records[id] = localRecord(record.value || '', revision);
-        changed = true;
+  return serializeWrite(async () => {
+    const store = await loadStore();
+    const records = store.records || {};
+    const legacyProviders = await readJson(path.join(paths().root, 'providers.json'), { providers: [] });
+    const providerKeys = new Map((legacyProviders.providers || [])
+      .filter((provider) => provider?.id && provider?.apiKey)
+      .map((provider) => [`provider:${provider.id}:api-key`, String(provider.apiKey)]));
+    let migrated = 0;
+    let unrecoverable = 0;
+    let changed = false;
+    for (const [id, record] of Object.entries(records)) {
+      if (record?.deleted === true) continue;
+      const revision = Number.isInteger(record?.revision) && record.revision > 0 ? record.revision : 1;
+      if (record?.plain === true) {
+        if (record.localOnly !== true) {
+          records[id] = localRecord(record.value || '', revision);
+          changed = true;
+        }
+        continue;
       }
-      continue;
+      const legacyValue = providerKeys.get(id);
+      if (legacyValue) {
+        records[id] = localRecord(legacyValue, revision + 1);
+        migrated += 1;
+        changed = true;
+      } else {
+        unrecoverable += 1;
+      }
     }
-    const legacyValue = providerKeys.get(id);
-    if (legacyValue) {
-      records[id] = localRecord(legacyValue, revision + 1);
+    for (const [id, legacyValue] of providerKeys) {
+      if (Object.prototype.hasOwnProperty.call(records, id)) continue;
+      records[id] = localRecord(legacyValue, 1);
       migrated += 1;
       changed = true;
-    } else {
-      unrecoverable += 1;
     }
-  }
-  for (const [id, legacyValue] of providerKeys) {
-    if (Object.prototype.hasOwnProperty.call(records, id)) continue;
-    records[id] = localRecord(legacyValue, 1);
-    migrated += 1;
-    changed = true;
-  }
-  store.records = records;
-  if (changed) await saveStore(store);
-  return { migrated, blocked: false, unrecoverable };
+    store.records = records;
+    if (changed) await saveStore(store);
+    return { migrated, blocked: false, unrecoverable };
+  });
 }
 
 async function getSecret(id) {
@@ -177,12 +188,14 @@ async function getSecretStatus(id) {
 }
 
 async function deleteSecret(id) {
-  const store = await loadStore();
-  store.records = store.records || {};
-  const current = store.records[id];
-  const revision = Number.isInteger(current?.revision) && current.revision > 0 ? current.revision + 1 : current ? 2 : 1;
-  store.records[id] = { deleted: true, revision };
-  await saveStore(store);
+  return serializeWrite(async () => {
+    const store = await loadStore();
+    store.records = store.records || {};
+    const current = store.records[id];
+    const revision = Number.isInteger(current?.revision) && current.revision > 0 ? current.revision + 1 : current ? 2 : 1;
+    store.records[id] = { deleted: true, revision };
+    await saveStore(store);
+  });
 }
 
 async function listSecretIds() {

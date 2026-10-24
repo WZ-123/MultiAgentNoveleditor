@@ -42,22 +42,23 @@ function snippetAroundFieldMatch(value, query, maxLength = 200) {
  * @param {object} [options]
  * @param {string[]} [options.categories] - ['chapters','characters','world','timeline'] or subset
  * @param {number} [options.maxResultsPerCategory] - cap per category
- * @returns {Promise<SearchResult[]>}
+ * @returns {Promise<{status: string, results: SearchResult[], failures: object[]}>}
  */
 async function searchNovel(novelDir, query, options = {}) {
-  if (!query || !query.trim()) return [];
+  if (!query || !query.trim()) return { status: 'complete', results: [], failures: [] };
 
   const categories = Array.isArray(options.categories)
     ? options.categories
     : ['chapters', 'characters', 'assets', 'world', 'timeline'];
   const maxPer = options.maxResultsPerCategory || DEFAULT_MAX_PER_CATEGORY;
 
+  const failures = [];
   const tasks = [];
   const addTask = (label, fn) => { tasks.push({ label, fn }); };
 
   if (categories.includes('chapters')) {
     // Chapter content and chapter names are both in 'chapters' category
-    addTask('chapterContent', () => searchChapterContent(novelDir, query, maxPer));
+    addTask('chapterContent', () => searchChapterContent(novelDir, query, maxPer, failures));
     addTask('chapterNames', () => searchChapterNames(novelDir, query, maxPer));
   }
   if (categories.includes('characters')) {
@@ -70,15 +71,17 @@ async function searchNovel(novelDir, query, options = {}) {
     addTask('world', () => searchWorld(novelDir, query, maxPer));
   }
   if (categories.includes('timeline')) {
-    addTask('timeline', () => searchTimeline(novelDir, query, maxPer));
+    addTask('timeline', () => searchTimeline(novelDir, query, maxPer, failures));
   }
 
-  // Run all category searches concurrently (Promise.all with sequential submission since each is already async)
-  const resultsArrays = await Promise.all(tasks.map((t) => t.fn()));
-
-  // Flatten, sort by relevance descending, cap total
-  const all = resultsArrays.flat().sort((a, b) => b.relevance - a.relevance);
-  return all.slice(0, MAX_TOTAL_RESULTS);
+  // Preserve successful scopes and report every failed scope alongside them.
+  const settled = await Promise.allSettled(tasks.map(t => t.fn()));
+  settled.forEach((result, i) => {
+    if (result.status === 'rejected') failures.push({ scope: tasks[i].label, code: result.reason?.code || 'read_failed', message: result.reason?.message || String(result.reason) });
+  });
+  const all = settled.filter(r => r.status === 'fulfilled').flatMap(r => r.value).sort((a, b) => b.relevance - a.relevance);
+  const status = failures.length ? (settled.every(r => r.status === 'rejected') ? 'failed' : 'partial') : 'complete';
+  return { status, results: all.slice(0, MAX_TOTAL_RESULTS), failures };
 }
 
 /**
@@ -102,27 +105,32 @@ async function searchNovel(novelDir, query, options = {}) {
  * @param {number} maxResults
  * @returns {Promise<SearchResult[]>}
  */
-async function searchChapterContent(novelDir, query, maxResults) {
+async function searchChapterContent(novelDir, query, maxResults, failures = []) {
   const chapters = await novelData.listChapters(novelDir);
   if (chapters.length === 0) return [];
 
   const normalizedQuery = query.normalize('NFKC');
   const allResults = [];
+  const chapterFailures = [];
 
   // Process chapters with limited concurrency
   const queue = [...chapters];
   const workers = [];
   for (let i = 0; i < CONCURRENCY_LIMIT && i < queue.length; i++) {
-    workers.push(worker(queue, normalizedQuery, novelDir, allResults));
+    workers.push(worker(queue, normalizedQuery, novelDir, allResults, chapterFailures));
   }
   await Promise.all(workers);
+  failures.push(...chapterFailures);
+  if (chapterFailures.length === chapters.length) {
+    throw Object.assign(new Error('所有章节正文均读取失败'), { code: 'search_scope_failed' });
+  }
 
   // Sort by relevance and cap
   allResults.sort((a, b) => b.relevance - a.relevance);
   return allResults.slice(0, maxResults);
 }
 
-async function worker(queue, query, novelDir, allResults) {
+async function worker(queue, query, novelDir, allResults, failures) {
   while (queue.length > 0) {
     const chapter = queue.shift();
     if (!chapter) break;
@@ -132,7 +140,7 @@ async function worker(queue, query, novelDir, allResults) {
         allResults.push(r);
       }
     } catch (err) {
-      // Skip unreadable chapters silently
+      failures.push({ scope: 'chapterContent', resource: chapter.name, code: err?.code || 'read_failed', message: err?.message || String(err) });
     }
   }
 }
@@ -432,8 +440,11 @@ async function searchWorld(novelDir, query, maxResults) {
  * @param {number} maxResults
  * @returns {Promise<SearchResult[]>}
  */
-async function searchTimeline(novelDir, query, maxResults) {
-  const events = await novelData.listTimeline(novelDir);
+async function searchTimeline(novelDir, query, maxResults, failures = []) {
+  const timelineFailures = [];
+  const events = await novelData.listTimeline(novelDir, { validateRecords: true, onError: failure => timelineFailures.push({ ...failure, scope: 'timeline', resource: 'timeline/events.jsonl' }) });
+  failures.push(...timelineFailures);
+  if (!events.length && timelineFailures.length) throw Object.assign(new Error('时间线没有可读取的记录'), { code: 'invalid_jsonl' });
   if (!Array.isArray(events) || events.length === 0) return [];
 
   const normalizedQuery = query.normalize('NFKC').toLowerCase();

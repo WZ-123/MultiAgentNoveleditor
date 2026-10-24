@@ -7,8 +7,8 @@ async function main(){
  const temp=await fs.mkdtemp(path.join(os.tmpdir(),'mana-intent-context-'));process.env.MANA_USER_DATA_ROOT=path.join(temp,'data');
  const data=require('../src/main/store/novelData');
  const {readResource}=require('../src/main/mcp/novelResources');
- const {deriveRequirements,bindRequirements}=require('../src/main/codex-runtime/taskRequirements');
- const {intentInput,bindTaskIntent}=require('../src/main/codex-runtime/taskIntent');
+ const {deriveFixtureRequirements:deriveRequirements,bindFixtureRequirements:bindRequirements,answer}=require('./fixtures/semantic-task-fixture');
+ const {intentInput,bindTaskIntent}=require('./fixtures/legacy-task-intent');
  const {bindCandidateScope}=require('../src/main/codex-runtime/writingScope');
  const {getToolByName}=require('../src/main/mcp/tools');
  const {syncNativeNovelWorkspace}=require('../src/main/codex-runtime/nativeNovelWorkspace');
@@ -28,37 +28,49 @@ async function main(){
   await test('addressable missing outline resources cannot become mandatory reads',async()=>{
    assert.ok(!input.descriptors.some(r=>r.resourceRef==='outline:nodes'));
    assert.ok(!input.schema.properties.requiredReadResourceRefs.items.enum.includes('outline:nodes'));
-   assert.throws(()=>bindTaskIntent(payload.taskConstraints,{missingRequestedSources:['outline:nodes']},{text:text+'，读取 outline:nodes',descriptors:input.descriptors}),e=>e.code==='task_sources_unavailable');
+   const request=text+'，读取 outline:nodes';
+   assert.throws(()=>bindTaskIntent(payload.taskConstraints,{...answer({request}),missingRequestedSources:['outline:nodes']},{text:request,descriptors:input.descriptors,unavailable:[{resourceRef:'outline:nodes'}]}),e=>e.code==='task_sources_unavailable');
   });
   const manifest=input.descriptors.filter(r=>['character','character-memory','world'].includes(r.kind)).map(r=>r.resourceRef);
-  const interpreted={participants:{selection:'specified',characterRefs:['character:a','character:b'],requestQuote:'只让阿青和阿白参与'},perspective:{mode:'limited',focusCharacterRef:'character:a',requestQuote:'以阿青为第三人称有限视角'},requiredReadResourceRefs:manifest,memoryUpdateRequired:true,atomicMemoryWithChapter:true,preserveOriginalMemories:false,reviewAspects:['timeline','viewpoint']};
+  const interpreted={...answer({request:text}),participants:{selection:'specified',characterRefs:['character:a','character:b']},perspective:{mode:'limited',focusCharacterRef:'character:a'},requiredReadResourceRefs:manifest,memoryUpdateRequired:true,atomicMemoryWithChapter:true,preserveOriginalMemories:false,reviewAspects:['timeline','viewpoint']};
   const c=bindTaskIntent(payload.taskConstraints,interpreted,{text,descriptors:input.descriptors,modelId:'fixture'});
   await test('R2-1 user participants bind before the author and reject a same-sized substitute',async()=>{
    assert.deepEqual(c.requiredWriteResourceRefs,['character-memory:a','character-memory:b']);
    await assert.rejects(bindCandidateScope(entry,c,{participantCharacterRefs:['character:a','character:c'],resourceRefs:[]}),e=>e.code==='task_scope_changed');
    assert.deepEqual((await bindCandidateScope(entry,c,{participantCharacterRefs:['character:a','character:b'],resourceRefs:[]})).participantCharacterRefs,['character:a','character:b']);
   });
+  await test('explicit memory editing binds its resource without inventing scene participants',async()=>{
+   const request='纠正阿青的旧记忆，其他条目不变，先展示差异确认。';
+   const raw={...answer({request}),operation:'edit',savePolicy:'project',writingMode:'none',memoryUpdateRequired:true,preserveOriginalMemories:false,targetResourceRefs:['character-memory:a'],participants:{selection:'unspecified',characterRefs:[]},memoryParticipantCount:null};
+   const bound=bindTaskIntent({},raw,{text:request,descriptors:input.descriptors});
+   assert.equal(bound.memoryScopeBound,true);assert.equal(bound.participantScopeFixed,false);assert.deepEqual(bound.participantCharacterRefs,[]);assert.deepEqual(bound.requiredWriteResourceRefs,['character-memory:a']);
+   assert.deepEqual((await bindCandidateScope(entry,bound,{resourceRefs:['character-memory:a']})).requiredWriteResourceRefs,['character-memory:a']);
+   assert.deepEqual((await bindCandidateScope(entry,bound,{participantCharacterRefs:['character:a'],resourceRefs:['character-memory:a']})).requiredWriteResourceRefs,['character-memory:a']);
+   await assert.rejects(bindCandidateScope(entry,bound,{participantCharacterRefs:['character:a','character:b'],resourceRefs:[]}),e=>e.code==='task_scope_changed');
+   await assert.rejects(bindCandidateScope(entry,bound,{participantCharacterRefs:['character:b'],resourceRefs:[]}),e=>e.code==='task_scope_changed');
+   assert.deepEqual(input.schema.properties.continueFromRunId,{type:'null'});
+  });
   await test('intent identities and quoted user instructions are validated against the project',async()=>{
-   const bad=structuredClone(interpreted);bad.perspective.requestQuote='用户没说过';assert.throws(()=>bindTaskIntent(c,bad,{text,descriptors:input.descriptors}),e=>e.code==='task_intent_invalid');
-   bad.perspective.requestQuote=interpreted.perspective.requestQuote;bad.requiredReadResourceRefs=['character:other-project'];assert.throws(()=>bindTaskIntent(c,bad,{text,descriptors:input.descriptors}),e=>e.code==='task_intent_invalid');
+   const bad=structuredClone(interpreted);bad.perspective.requestSourceRef='用户没说过';assert.throws(()=>bindTaskIntent(c,bad,{text,descriptors:input.descriptors}),e=>e.code==='task_intent_invalid');
+   delete bad.perspective.requestSourceRef;bad.requiredReadResourceRefs=['character:other-project'];assert.throws(()=>bindTaskIntent(c,bad,{text,descriptors:input.descriptors}),e=>e.code==='task_intent_invalid');
   });
   await test('separate character reactions have no single narrative focal character',async()=>{
    const request='读取各自记忆，分别写三人的即时反应，不保存。';
-   const raw={...interpreted,participants:{selection:'all',characterRefs:['character:a','character:b','character:c'],requestQuote:'分别写三人的即时反应'},perspective:{mode:'per_character',focusCharacterRef:null,requestQuote:'分别写三人的即时反应'},memoryUpdateRequired:false,atomicMemoryWithChapter:false};
+   const raw={...answer({request}),operation:'read',savePolicy:'read_only',writingMode:'none',participants:{selection:'all',characterRefs:['character:a','character:b','character:c']},perspective:{mode:'per_character',focusCharacterRef:null},memoryUpdateRequired:false,atomicMemoryWithChapter:false};
    const bound=bindTaskIntent({operation:'read'},raw,{text:request,descriptors:input.descriptors});
    assert.equal(bound.narrativePerspective,null);assert.equal(bound.intentBinding.perspectiveSelection,'per_character');assert.equal(bound.memoryUpdateRequired,false);
    assert.throws(()=>bindTaskIntent({operation:'read'},{...raw,perspective:{...raw.perspective,focusCharacterRef:'character:a'}},{text:request,descriptors:input.descriptors}),e=>e.code==='task_intent_invalid');
   });
   await test('unrecognized operation is semantically bound with a user quote rather than skipped',async()=>{
    const request='只让阿青和阿白参与，读取两人记忆，分别作答，不保存。';
-   const payload=await deriveRequirements({text:request});assert.equal(payload.taskConstraints.operation,'unspecified');
-   const raw={...interpreted,operation:'read',operationRequestQuote:'读取两人记忆',perspective:{mode:'per_character',focusCharacterRef:null,requestQuote:'分别作答'},memoryUpdateRequired:false,atomicMemoryWithChapter:false};
+   const payload=await deriveRequirements({text:request});assert.equal((await require('../src/main/codex-runtime/taskRequirements').deriveRequirements({text:request})).taskConstraints.operation,'unspecified');
+   const raw={...answer({request}),operation:'read',perspective:{mode:'per_character',focusCharacterRef:null},memoryUpdateRequired:false,atomicMemoryWithChapter:false};
    const bound=bindTaskIntent(payload.taskConstraints,raw,{text:request,descriptors:input.descriptors});assert.equal(bound.operation,'read');assert.equal(bound.intentBinding.operation,'read');
-   assert.throws(()=>bindTaskIntent(payload.taskConstraints,{...raw,operationRequestQuote:'用户没有说过'},{text:request,descriptors:input.descriptors}),e=>e.code==='task_intent_invalid');
+   assert.throws(()=>bindTaskIntent(payload.taskConstraints,{...raw,evidence:{operation:'用户没有说过'}},{text:request,descriptors:input.descriptors}),e=>e.code==='task_intent_invalid');
   });
   await test('version-one derived read manifests are rebuilt from the original request',async()=>{
    const migrated=bindTaskIntent({...c,intentBinding:{...c.intentBinding,version:1},requiredReadResourceRefs:['outline:nodes']},interpreted,{text,descriptors:input.descriptors});
-   assert.equal(migrated.intentBinding.version,2);assert.ok(!migrated.requiredReadResourceRefs.includes('outline:nodes'));assert.deepEqual(migrated.participantCharacterRefs,['character:a','character:b']);
+   assert.equal(migrated.intentBinding.version,3);assert.ok(!migrated.requiredReadResourceRefs.includes('outline:nodes'));assert.deepEqual(migrated.participantCharacterRefs,['character:a','character:b']);
   });
   const workspace=await syncNativeNovelWorkspace(entry,path.join(temp,'workspaces'));
   const snapshot={runId:'intent-running',novelId:entry.id,status:'running',version:1,workspaceRoot:workspace.root,taskConstraints:{...c,atomicMemoryWithChapter:false},memoryBaselines:{},items:[],savedResources:[]};await runs.save(snapshot);
@@ -68,7 +80,7 @@ async function main(){
   });
   await test('candidate length feedback counts the new draft rather than existing book text',async()=>{
    snapshot.taskConstraints.minBodyCjk=10;snapshot.taskConstraints.maxBodyCjk=20;snapshot.taskConstraints.wordCountToleranceRatio=0;snapshot.version++;await runs.save(snapshot);
-   const result=await getToolByName('prepare_novel_patch').handler({changes:[{resourceRef:'chapter:chapter-002.md',content:'新'.repeat(8)}]},ctx);
+   const result=await require('./fixtures/candidate-reviewer').withHost(snapshot,entry,workspace,()=>getToolByName('prepare_novel_patch').handler({changes:[{resourceRef:'chapter:chapter-002.md',content:'新'.repeat(8)}]},ctx));
    assert.equal(result.structuredContent.candidateChecks.wordCount.actual,8);assert.equal(result.structuredContent.candidateChecks.wordCount.status,'below_target');assert.equal(result.structuredContent.candidateChecks.wordCount.belowBy,2);
    await assert.rejects(fs.stat(path.join(workspace.root,'chapters/chapter-002.md')),e=>e.code==='ENOENT');
    snapshot.taskConstraints.minBodyCjk=null;snapshot.taskConstraints.maxBodyCjk=null;snapshot.version++;await runs.save(snapshot);
@@ -144,9 +156,10 @@ async function main(){
    const make=id=>({runId:id,entry,taskConstraints:constraints,items:[],reviewFindings:previous,memoryBaselines:{},text:'审查'});
    const first=make('unresolved-fixture');const service={activeRuns:new Map([[first.runId,first]]),_emitEvent(){},async _checkpointRun(){},emit(_type,error){throw error},async runOneShot(options){
     calls++;const view=JSON.parse(options.text.slice(options.text.indexOf('\n')+1));const citationId=view.sources.find(r=>r.resourceRef===ref).lines.find(line=>line.citationId).citationId;
+    const readingAssessment={decision:'ready',rationale:'结构夹具',observations:[{dimension:'continuity',status:'uncertain',evidence:[{citationId}],relationship:'仅核验问题状态传输。',goal:''}]};
     const assessment={issueId:previous[0].issueId,kind:'unresolved',explanation:'状态协议测试',evidence:[{citationId}],changes:[]};
-    if(newIssues)return {modelId:'fixture',text:JSON.stringify({issues:['timeline','viewpoint'].map(category=>({affectedResourceRefs:[ref],category,severity:'suspicion',contradiction:category+'待核实',evidence:[{citationId}]})),resolutions:[],reviews:[{resourceRef:ref,aspects:['timeline','viewpoint'],conclusion:'只测试问题身份。',limitations:[]}]})};
-    return {modelId:'fixture',text:JSON.stringify({issues:[],resolutions:kind==='unresolved'?[assessment]:[assessment,{...assessment,kind}],reviews:[{resourceRef:ref,aspects:['timeline'],conclusion:'本例只测试已知问题状态传输。',limitations:[]}]})};
+    if(newIssues)return {modelId:'fixture',text:JSON.stringify({readingAssessment,issues:['timeline','viewpoint'].map(category=>({affectedResourceRefs:[ref],category,severity:'suspicion',contradiction:category+'待核实',evidence:[{citationId}]})),resolutions:[],reviews:[{resourceRef:ref,aspects:['timeline','viewpoint'],conclusion:'只测试问题身份。',limitations:[]}]})};
+    return {modelId:'fixture',text:JSON.stringify({readingAssessment,issues:[],resolutions:kind==='unresolved'?[assessment]:[assessment,{...assessment,kind}],reviews:[{resourceRef:ref,aspects:['timeline'],conclusion:'本例只测试已知问题状态传输。',limitations:[]}]})};
    }};
    const stop=jobs.attachJobHost(service);
    try {

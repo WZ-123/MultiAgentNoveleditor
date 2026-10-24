@@ -5,6 +5,7 @@ const { ImportRunStore } = require('./importRunStore');
 const state = require('./importState');
 const work = require('./importWork');
 const { paths } = require('../store/paths');
+const { publishCompletedImport } = require('../events/importCompletion');
 const TERMINAL = state.TERMINAL;
 const errorWithCode = state.error;
 class ImportSagaService {
@@ -16,7 +17,7 @@ class ImportSagaService {
     this.merge = options.merge || require('./mergeEngine');
     this.novels = options.novels || require('../store/novels');
     this.stagingRoot = options.stagingRoot || path.join(paths().root, 'import-staging');
-    this.deadlines = { parse: 60000, analyze: 900000, promote: 120000, ...(options.deadlines || {}) };
+    this.deadlines = { parse: 60000, analyze: 3600000, promote: 120000, ...(options.deadlines || {}) };
     this.controllers = new Map(); this.analysisTimers = new Map();
   }
   _snapshot(r) { return state.snapshot(r); }
@@ -25,7 +26,7 @@ class ImportSagaService {
     if (error.code === 'stale_import_operation') return this.get(run.runId);
     const latest = await this.store.get(run.runId);
     const fence = run.work?.token ? { token: run.work.token } : latest.commitDecision?.id === run.mergeSessionId ? { decisionId: run.mergeSessionId } : { expectedRevision: run.revision };
-    try { return await this._command(run.runId, 'fail', { error: { code: error.code, message: error.message || String(error), name: error.name, retryable: error.retryable } }, fence); }
+    try { return await this._command(run.runId, 'fail', { error: { code: error.code, message: error.message || String(error), name: error.name, retryable: error.retryable, ...(error.recovery ? { recovery: error.recovery } : {}) } }, fence); }
     catch (e) { if (e.code === 'stale_import_operation') return this.get(run.runId); throw e; }
   }
   async _deadline(id, phase, fn) {
@@ -89,7 +90,7 @@ class ImportSagaService {
   }
   async resume(id) {
     let run = await this._writable(id);
-    if (TERMINAL.has(run.state)) return run;
+    if (TERMINAL.has(run.state)) return publishCompletedImport(run);
     if (['interrupted', 'failed', 'recovery_required'].includes(run.state)) run = await this._command(run.runId, 'recover', {}, { expectedRevision: run.revision });
     if (run.commitDecision || run.state === 'promoting') return this.finalize(run.runId);
     if (run.state === 'picked' || run.state === 'parsed') {
@@ -112,28 +113,73 @@ class ImportSagaService {
     return run;
   }
   async _beginAnalysis(run) {
+    const restart = run.checkpoints?.at(-1)?.explicitAnalysisRestart === true;
     if (!await this.staging.getStagingProject(run.importId)) return this._fail(run, errorWithCode('staging project is missing', 'staging_missing', true));
     const token = randomUUID(), controller = new AbortController();
     const release = await work.acquire(this.store, run.runId, token);
     const cleanup = async () => { clearTimeout(job.timer); this.analysisTimers.delete(run.runId); this.controllers.delete(run.runId); await release(); };
-    const job = { token, controller, finish: null, timer: null };
+    const job = { token, controller, finish: null, timer: null, failure: null };
+    // The deadline belongs to analyzer work, not caller polling or durable
+    // acknowledgement. Collect eagerly; publish review only through finish().
+    let acknowledge, rejectAcknowledgement;
+    job.acknowledged = new Promise((resolve, reject) => { acknowledge = resolve; rejectAcknowledgement = reject; });
+    job.acknowledged.catch(() => {});
+    let rejectAborted;
+    const aborted = new Promise((_, reject) => { rejectAborted = reject; });
+    aborted.catch(() => {});
+    controller.signal.addEventListener('abort', () => rejectAborted(controller.signal.reason), { once: true });
     try {
       run = await this.store.command(run.runId, 'beginAnalysis', { token, ownerPid: process.pid }, { expectedRevision: run.revision });
       const stagingDir = path.join(this.stagingRoot, run.importId);
       let finishing;
       job.finish = () => finishing ||= (async () => {
-        try { await job.started; const result = await (this.analyzer.executeFinalizeAnalyses || this.analyzer.finalizeAnalyses)(stagingDir); return await this._command(run.runId, 'analysisComplete', result, { token }); }
-        catch (e) { return this._fail(run, e); } finally { await cleanup(); }
+        try {
+          await job.acknowledged;
+          const result = await job.result;
+          if (controller.signal.aborted) throw controller.signal.reason;
+          return await this._command(run.runId, 'analysisComplete', result, { token });
+        } catch (e) { return job.failure ? await job.failure : await this._fail(run, e); }
+        finally { await cleanup(); }
       })();
       job.stop = async () => { controller.abort(errorWithCode('import cancelled', 'cancelled')); await cleanup(); };
       work.jobs.set(work.key(this.store, run.runId), job); this.controllers.set(run.runId, controller);
-      job.timer = setTimeout(() => { controller.abort(errorWithCode('analyze deadline exceeded', 'import_timeout', true)); this._fail(run, controller.signal.reason).finally(cleanup).catch(() => {}); }, this.deadlines.analyze);
+      const startedAt = performance.now();
+      const expire = () => {
+        job.failure ||= (async () => {
+          controller.abort(errorWithCode('analyze deadline exceeded', 'import_timeout', true));
+          try { return await this._fail(run, controller.signal.reason); } finally { await cleanup(); }
+        })();
+        job.failure.catch(() => {});
+      };
+      job.timer = setTimeout(expire, this.deadlines.analyze);
       this.analysisTimers.set(run.runId, job.timer);
-      job.started = (this.analyzer.executeStartAnalyses || this.analyzer.startAnalyses)(stagingDir, { abortSignal: controller.signal });
-      const started = await job.started;
-      return await this._command(run.runId, 'analysisStarted', { ...started, startedAt: new Date().toISOString() }, { token });
-    } catch (e) { await cleanup(); return this._fail(run, e); }
+      job.started = Promise.resolve().then(() => (this.analyzer.executeStartAnalyses || this.analyzer.startAnalyses)(stagingDir, { abortSignal: controller.signal, restart }));
+      const collecting = job.started.then(() => {
+        if (controller.signal.aborted) throw controller.signal.reason;
+        return (this.analyzer.executeFinalizeAnalyses || this.analyzer.finalizeAnalyses)(stagingDir);
+      }).then((result) => {
+        // A synchronous parser/merge can delay timer delivery. Settlement must
+        // also check elapsed work before clearing the timer or publishing it.
+        if (performance.now() - startedAt >= this.deadlines.analyze) {
+          expire(); throw controller.signal.reason;
+        }
+        return result;
+      });
+      job.result = Promise.race([collecting, aborted]).finally(() => {
+        clearTimeout(job.timer); this.analysisTimers.delete(run.runId);
+      });
+      job.result.catch(() => {});
+      const started = await Promise.race([job.started, aborted]);
+      const snapshot = await this._command(run.runId, 'analysisStarted', { ...started, startedAt: new Date().toISOString() }, { token });
+      acknowledge();
+      return snapshot;
+    } catch (e) {
+      rejectAcknowledgement(e);
+      await cleanup();
+      return job.failure ? await job.failure : this._fail(run, e);
+    }
   }
+
   async analyzeImport(id) {
     let run = await this._writable(id);
     if (run.state === 'analyzing' || run.state === 'review') {
@@ -242,7 +288,7 @@ class ImportSagaService {
   }
   async finalize(id, input = {}) {
     let run = await this._writable(id);
-    if (run.state === 'completed') return run;
+    if (run.state === 'completed') return publishCompletedImport(run);
     if (!['review', 'merging', 'promoting'].includes(run.state)) throw errorWithCode('import must be reviewed before finalize', 'invalid_import_state');
     if ((await require('./reviewStore').list(path.join(this.stagingRoot, run.importId))).length) throw errorWithCode('请完成候选事实审阅后再提交', 'unresolved_facts', true);
     try {
@@ -252,7 +298,7 @@ class ImportSagaService {
         let receipt;
         if (this.merge.executeMerge) receipt = await this.merge.executeMerge(run.mergeSessionId, { target: { id: run.targetNovelId, importId: run.importId, root: run.mergeTargetDir }, read: () => this.store.get(run.runId), decide, stale: async (session, error) => this.store.command(run.runId, 'mergeChanged', { error: { code: error.code, message: error.message, phase: 'merging' } }, { expectedRevision: run.revision, effectRoot: this.merge.materialRoot(), effect: async () => { await this.merge.saveMaterial(session); return { summary: await this.merge.getMergeSummary(session.id) }; } }) });
         else { const summary = await this.merge.getMergeSummary(run.mergeSessionId); if (summary.pending || summary.disputed) throw errorWithCode('all conflicts require decisions', 'unresolved_conflicts', true); await decide({ id: run.mergeSessionId, kind: 'merge', sessionId: run.mergeSessionId, novelId: run.targetNovelId, importId: run.importId, targetDir: run.mergeTargetDir }); receipt = await this.merge.finalizeMerge(run.mergeSessionId); }
-        return this._command(run.runId, 'completed', { decisionId: run.mergeSessionId, result: { id: run.targetNovelId, receipt }, mergeReceipt: receipt });
+        return publishCompletedImport(await this._command(run.runId, 'completed', { decisionId: run.mergeSessionId, result: { id: run.targetNovelId, receipt }, mergeReceipt: receipt }));
       }
       run = await this.store.command(run.runId, 'beginPromotion', { target: input.target });
       const authority = { read: () => this.store.get(run.runId), decide: (operation) => this.store.command(run.runId, 'decideCommit', { id: operation.operationId, kind: 'promotion', operation }, run.commitDecision ? {} : { token: run.work.token }) };
@@ -262,7 +308,7 @@ class ImportSagaService {
         return this.staging.promoteToNovel(run.importId, { ...(input.target || run.target || {}), abortSignal });
       });
       const current = await this.store.get(run.runId);
-      return this._command(run.runId, 'completed', { decisionId: current.commitDecision.id, result });
+      return publishCompletedImport(await this._command(run.runId, 'completed', { decisionId: current.commitDecision.id, result }));
     } catch (e) { const result = await this._fail(run, e); if (e.invalidRecord) throw e; return result; }
   }
 }

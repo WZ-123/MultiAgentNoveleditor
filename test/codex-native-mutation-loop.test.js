@@ -16,7 +16,7 @@ async function run() {
     const wire = requestInputText(body.input);
     if (requests.length > 12) return { text: '工具循环超过测试上限。' };
     if (wire.includes('custom_tool_call_output')) return { text: '改写已确认并写入。' };
-    if (wire.includes('score') && wire.includes('violations')) return { customToolName: 'apply_patch', input: `*** Begin Patch\n*** Update File: chapters/${chapterName}\n@@\n-${initial}\n+${revised}\n*** End Patch` };
+    if (wire.includes('semanticVerdict') && wire.includes('violations')) return { customToolName: 'apply_patch', input: `*** Begin Patch\n*** Update File: chapters/${chapterName}\n@@\n-${initial}\n+${revised}\n*** End Patch` };
     if (wire.includes('detectorVersion') || wire.includes('candidates')) return { namespace: 'mcp__novel_tools', toolName: 'check_de_ai_minimality', arguments: { original: initial, candidate: revised, guidance: '只删除套话' } };
     return { namespace: 'mcp__novel_tools', toolName: 'scan_de_ai_patterns', arguments: { resourceRef: `chapter:${chapterName}` } };
   } });
@@ -31,6 +31,8 @@ async function run() {
     await novelData.writeChapterWithMeta(novel.dir, chapterName, initial, {}, { baseContent: '' });
     await modelConfig.saveCredential({ id: 'fixture-key', name: 'Fixture Key', apiKey: 'fixture-secret' });
     await modelConfig.saveConnection({ id: 'fixture', name: 'Fixture', credentialId: 'fixture-key', baseUrl: fake.origin, templateId: 'deepseek', auth: { mode: 'bearer' }, models: [{ id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash fixture', verification: { responses: 'ok', tools: 'ok' } }] });
+    const fixtureCredentialRevision=(await modelConfig.credentialSecret('fixture-key')).revision;
+    for(const mode of ['responses','tools'])await modelConfig.updateModelVerification({connectionId:'fixture',modelId:'deepseek-v4-flash',reasoningEffort:null,mode,ok:true,credentialRevision:fixtureCredentialRevision});
     await modelConfig.setActive({ connectionId: 'fixture', modelId: 'deepseek-v4-flash', reasoningEffort: null });
     const thread = await chatHistory.createThread({ title: '去 AI 味', novelId: novel.id });
     const user = { id: 'user-1', role: 'user', text: '去 AI 味：对当前章节做最小改写', timestamp: Date.now() };

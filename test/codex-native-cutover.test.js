@@ -47,7 +47,8 @@ async function run() {
   assert.equal(second.content.includes('\ufffd'), false);
   assert.equal(first.content + second.content, '甲乙');
   assert.deepEqual(TOOLS.filter((tool) => tool.name !== 'connection_probe').map((tool) => tool.name), [
-    'read_writing_context', 'prepare_novel_patch', 'check_writing_task',
+    'declare_task_requirements', 'read_writing_context', 'prepare_novel_patch', 'check_writing_task',
+    'start_roleplay', 'get_roleplay_state', 'revise_roleplay',
     'list_novel_resources', 'read_novel_resource', 'search_novel_resources', 'report_writing_progress',
     'scan_de_ai_patterns',
     'check_de_ai_minimality', 'check_timeline_feasibility',
@@ -64,7 +65,7 @@ async function run() {
 
   const modelConfig = require('../src/main/modelConfig');
   const migrated = await modelConfig.load();
-  assert.equal(migrated.schemaVersion, 8);
+  assert.equal(migrated.schemaVersion, modelConfig.SCHEMA_VERSION);
   assert.equal(migrated.credentials.length, 1);
   assert.equal(migrated.connections.length, 1);
   assert.equal(migrated.connections[0].models[0].verification.responses, 'unknown');
@@ -96,8 +97,17 @@ async function run() {
     const textProbeTools = fake.requests.at(-1).body.tools.map((tool) => String(tool.name || tool.function?.name || ''));
     assert.equal(textProbeTools.some((name) => /novel_tools|apply_patch|multi_agent/u.test(name)), false, 'text-only verification must not expose novel mutation or agent tools');
     await modelConfig.setActive({ connectionId: 'fixture', modelId: 'fixture-model', reasoningEffort: null });
-    chatFake = await createFakeResponsesServer({ text: 'FAKE_CHAT_OK' });
-    await modelConfig.saveConnection({ id: 'fixture-chat', name: 'Fixture Chat', credentialId: 'fixture-key', baseUrl: chatFake.origin, auth: { mode: 'bearer' }, discovery: { status: 'ok' }, models: [{ id: 'fixture-model', name: 'Fixture model', verification: { responses: 'ok', tools: 'ok' } }] });
+    chatFake = await createFakeResponsesServer({
+      text: 'FAKE_CHAT_OK',
+      respond(body) {
+        if (!JSON.stringify(body.input).includes('Call the connection_probe tool exactly once')) return null;
+        const hasOutput = (body.input || []).some((item) => ['function_call_output', 'custom_tool_call_output'].includes(item.type));
+        return hasOutput ? { text: 'true' } : { namespace: 'mcp__novel_tools', toolName: 'connection_probe', arguments: {} };
+      },
+    });
+    await modelConfig.saveConnection({ id: 'fixture-chat', name: 'Fixture Chat', credentialId: 'fixture-key', baseUrl: chatFake.origin, auth: { mode: 'bearer' }, discovery: { status: 'ok' }, models: [{ id: 'fixture-model', name: 'Fixture model' }] });
+    await service.verifyModel({ connectionId: 'fixture-chat', modelId: 'fixture-model', mode: 'responses' });
+    await service.verifyModel({ connectionId: 'fixture-chat', modelId: 'fixture-model', mode: 'tools' });
     await modelConfig.setActive({ connectionId: 'fixture-chat', modelId: 'fixture-model', reasoningEffort: null });
     const novels = require('../src/main/store/novels');
     const chatHistory = require('../src/main/store/chatHistory');
@@ -111,7 +121,7 @@ async function run() {
     await plainTerminal;
     const plainRequests=chatFake.requests.slice(plainBefore);
     const plainIntent=plainRequests.filter(request=>JSON.stringify(request.body.input).includes('解析用户本次任务的范围'));
-    assert.equal(plainIntent.length,1,'unrecognized project intent must be interpreted once');
+    assert.equal(plainIntent.length,0,'plain dialogue must not dispatch a separate intent parser');
     assert.equal(plainRequests.length-plainIntent.length,1,'plain chat has one author request, without hidden recovery');
     assert.equal(chatFake.requests.at(-1).body.tools.some((tool) => /novel_tools|list_novel_resources/u.test(String(tool.name || ''))), true, 'project chat must expose novel MCP tools without an explicit Skill');
     const textBinding = (await chatHistory.getThread(thread.id)).codexBinding;
@@ -124,20 +134,22 @@ async function run() {
     await toolTerminal;
     const toolRequests=chatFake.requests.slice(toolBefore);
     const intentRequests=toolRequests.filter(request=>JSON.stringify(request.body.input).includes('解析用户本次任务的范围'));
-    assert.equal(intentRequests.length,1,'the scope is interpreted once before authoring');
+    assert.equal(intentRequests.length,0,'the main dialogue interprets the request without a separate parser');
     assert.equal(toolRequests.length-intentRequests.length,1,'the author turn still has one provider request, with no workflow retry');
     const exposedToolNames = chatFake.requests.at(-1).body.tools.map((tool) => String(tool.name || tool.function?.name || ''));
     assert.equal(exposedToolNames.includes('mcp__novel_tools'), true, `explicit writing Skill must expose the novel MCP namespace: ${JSON.stringify(exposedToolNames)}`);
     const toolBinding = (await chatHistory.getThread(thread.id)).codexBinding;
-    assert.equal(toolBinding.threadId, textBinding.threadId, 'adding a Skill must not change project tool mode or rebuild history');
-    assert.equal(toolBinding.providerFingerprint, textBinding.providerFingerprint, 'project capability must remain stable across ordinary and Skill requests');
+    assert.ok(JSON.stringify(toolRequests[0].body.input).includes(plainUser.text),'rebuilt native thread must retain the visible prior dialogue');
+    assert.notEqual(toolBinding.providerFingerprint, textBinding.providerFingerprint, 'changing the selected Skill must replace stale native skill instructions while preserving project tools');
+    assert.notEqual(toolBinding.threadId,textBinding.threadId);
 
     await modelConfig.saveConnection({ id: 'fixture-header', name: 'Header Responses', credentialId: 'fixture-key', baseUrl: fake.origin, queryParams: { 'api-version': 'v6-test' }, auth: { mode: 'header', headerName: 'x-api-key' }, discovery: { status: 'ok' }, models: [{ id: 'fixture-model', name: 'Fixture model' }] });
     await service.verifyModel({ connectionId: 'fixture-header', modelId: 'fixture-model', mode: 'responses' });
     assert.equal(fake.requests.at(-1).headers.authorization, '');
     assert.equal(fake.requests.at(-1).headers.xApiKey, 'fixture-secret');
     assert.match(fake.requests.at(-1).url, /api-version=v6-test/u);
-    await modelConfig.updateModelVerification({ connectionId: 'fixture-header', modelId: 'fixture-model', mode: 'tools', ok: false, errorCode: 'fixture_no_tools' });
+    const headerRoute = await modelConfig.connectionRoute('fixture-header', 'fixture-model');
+    await modelConfig.updateModelVerification({ connectionId: 'fixture-header', modelId: 'fixture-model', mode: 'tools', ok: false, errorCode: 'fixture_no_tools', credentialRevision: headerRoute.credentialRevision, expectedConnection: headerRoute.connection });
     await modelConfig.setActive({ connectionId: 'fixture-header', modelId: 'fixture-model', reasoningEffort: null });
     await assert.rejects(() => service.startTurn({ runId: 'blocked-tools', persistence: 'one-shot', text: '改写当前章节', skillName: 'mana-fiction-writing' }), (error) => error.code === 'model_tools_unavailable');
     const codexHome = path.join(process.env.MANA_USER_DATA_ROOT, 'codex-home');

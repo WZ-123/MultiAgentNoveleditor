@@ -8,7 +8,7 @@ const root = path.resolve(__dirname, '..');
 runElectronCase({
   appRoot: root,
   label: 'data-import-safety-ui',
-  artifactRoot: path.join(root, 'artifacts', 'data-import-safety-audit', 'test-runs'),
+  artifactRoot: process.env.MANA_IMPORT_UI_LOG_DIR ? path.resolve(process.env.MANA_IMPORT_UI_LOG_DIR) : path.join(root, 'artifacts', 'data-import-safety-audit', 'test-runs'),
   flag: '--test-import-saga-ui-regression',
   startupTimeoutMs: 60_000,
   testTimeoutMs: 120_000,

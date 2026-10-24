@@ -36,9 +36,18 @@ async function main() {
     const one = replacements => prepare([{resourceRef:ref,baseHash:resource.sourceHash,replacements}]);
     let savedPreparation, automaticPreparation;
     await test('four literal escape fragments are removed without transcribing the source or changing other bytes', async()=>{
-      const result = await getToolByName('prepare_novel_patch').handler({changes:[{resourceRef:ref,baseHash:resource.sourceHash,replacements:[{oldText:'\\n+',newText:'',all:true}]}]},ctx);
+      const parent={...snapshot,entry:novel,workspace,taskConstraints:require('../src/main/codex-runtime/taskLedger').normalizeTaskConstraints(snapshot.taskConstraints)};
+      const host={activeRuns:new Map([[snapshot.runId,parent]]),preparationControllers:new Map(),_syncDeclaredRequirements:async()=>{},_checkpointRun:async()=>{},_emitEvent:()=>{},runOneShot:async options=>({...require('./fixtures/fake-responses-server').candidateReviewFixture({text:{format:{schema:options.outputSchema}},input:options.text}),modelId:'structural-fixture'})};
+      const stopHost=require('../src/main/codex-runtime/narrativeReviewJobs').attachJobHost(host);
+      let result;
+      try {result = await getToolByName('prepare_novel_patch').handler({changes:[{resourceRef:ref,baseHash:resource.sourceHash,replacements:[{oldText:'\\n+',newText:'',all:true}]}]},ctx);}finally{await stopHost();}
       const patch = result.structuredContent.patch;
       savedPreparation=result.structuredContent;
+      assert.equal(parent.preparationStage.postwrite.phase,'completed');
+      assert.equal(parent.preparationStage.postwrite.revisionCount,1);
+      assert.equal(parent.preparationStage.postwrite.reviews.length,2);
+      assert.equal(parent.preparationStage.postwrite.initialContents[ref],before.split('\\n+').join(''));
+      assert.equal(parent.preparationStage.phase,'native_commit');
       assert.equal(result.structuredContent.saved,false);
       assert.match(patch,/\*\*\* Update File: chapters\/chapter-001.md/u);
       const diff = patch.split('\n').slice(2,-1).join('\n');
@@ -152,7 +161,8 @@ async function main() {
     });
     await test('same-batch memory requirement needs real native transaction identity, not just all resource names',async()=>{
       const {evaluateTaskResult}=require('../src/main/codex-runtime/taskCompletion');
-      const {deriveRequirements,bindRequirements}=require('../src/main/codex-runtime/taskRequirements');
+      const {bindFixtureRequirements:bindRequirements}=require('./fixtures/semantic-task-fixture');
+      const {deriveFixtureRequirements:deriveRequirements}=require('./fixtures/semantic-task-fixture');
       const payload=await deriveRequirements({text:'角色驱动修改本章，把六人记忆与正文在同一补丁保存'});
       let constraints=await bindRequirements(novel,payload.taskConstraints,payload.text);
       assert.equal(constraints.memoryScopeBound,false);
@@ -163,10 +173,6 @@ async function main() {
       assert.equal(natural.taskConstraints.memoryUpdateRequired,true,'分别写入 is positive, not the negative command 别写入');
       assert.equal(natural.taskConstraints.memoryScopeBound,false,'the host must not guess participant identities from total project count');
       assert.equal(natural.taskConstraints.atomicMemoryWithChapter,true);
-      const {positiveInstructions}=await import('../src/domain/writingTaskConstraints.mjs');
-      assert.match(positiveInstructions('把六人的变化分别写入记忆'),/分别写入/u);
-      assert.doesNotMatch(positiveInstructions('读取记忆，但别写入记忆'),/写入/u);
-      assert.doesNotMatch(positiveInstructions('别写入记忆'),/写入/u);
       const saved=await Promise.all([ref,...constraints.requiredWriteResourceRefs].map(async(resourceRef,index)=>({resourceRef,mode:'replace',newHash:(await readResource(novel,resourceRef)).sourceHash,nativeItemId:'split-'+index})));
       const run={entry:novel,taskConstraints:constraints,committedResources:saved,items:[],text:'已保存'};
       assert.ok((await evaluateTaskResult(run,true)).objective.unmet.includes('combined_memory_commit_missing'));
@@ -195,7 +201,7 @@ async function main() {
       await endedRejected;
     });
     await test('participant identities bind selected memories without interpreting prose keywords as a save gate',async()=>{
-      const {bindRequirements,deriveRequirements}=require('../src/main/codex-runtime/taskRequirements');
+      const {bindFixtureRequirements:bindRequirements,deriveFixtureRequirements:deriveRequirements}=require('./fixtures/semantic-task-fixture');
       const {bindCandidateScope}=require('../src/main/codex-runtime/writingScope');
       await data.writeCharacter(novel.dir,{id:'he',name:'何芷'});await data.writeCharacter(novel.dir,{id:'lin',name:'林岚'});
       const payload=await deriveRequirements({text:'用何芷有限视角写下一章，把六人的变化分别写入记忆，与正文同一补丁保存，保留原始记忆，写后自查'});
@@ -212,8 +218,8 @@ async function main() {
         const r=await readResource(novel,'character-memory:'+id);
         changes.push({resourceRef:r.resourceRef,baseHash:r.sourceHash,memoryAppend:{factsKnown:[{summary:'在场听见船主判断'}]}});
       }
-      const intent=require('../src/main/codex-runtime/taskIntent');const input=await intent.intentInput(novel,payload.text,payload.taskConstraints);
-      snapshot.taskConstraints=intent.bindTaskIntent(payload.taskConstraints,{participants:{selection:'all',characterRefs:participants,requestQuote:'六人的变化'},perspective:{mode:'limited',focusCharacterRef:'character:he',requestQuote:'用何芷有限视角写下一章'},requiredReadResourceRefs:[],memoryUpdateRequired:true,atomicMemoryWithChapter:true,preserveOriginalMemories:true,reviewAspects:[]},{text:payload.text,descriptors:input.descriptors});await save();
+      const intent=require('./fixtures/legacy-task-intent');const input=await intent.intentInput(novel,payload.text,payload.taskConstraints);
+      snapshot.taskConstraints=intent.bindTaskIntent(payload.taskConstraints,{...require('./fixtures/semantic-task-fixture').answer({request:payload.text}),participants:{selection:'all',characterRefs:participants},perspective:{mode:'limited',focusCharacterRef:'character:he'},requiredReadResourceRefs:[],memoryUpdateRequired:true,atomicMemoryWithChapter:true,preserveOriginalMemories:true,reviewAspects:[]},{text:payload.text,descriptors:input.descriptors});await save();
       const assembled=await prepareNovelPatch({preparationId:staged.preparationId,changes:changes.slice(1)},ctx);
       assert.equal(assembled.preparationId,staged.preparationId,'draft identity stays stable while assembling');
       assert.equal(assembled.resources.length,7);assert.ok(assembled.patch.includes('*** Add File: chapters/chapter-002.md'));assert.equal(assembled.saved,false);
@@ -231,7 +237,7 @@ async function main() {
       const bound=await bindCandidateScope(novel,subset.taskConstraints,{participantCharacterRefs:['character:he','character:lin'],resourceRefs:[]});
       assert.deepEqual(bound.requiredWriteResourceRefs,['character-memory:he','character-memory:lin']);
       assert.equal(bound.atomicMemoryWithChapter,true);
-      await assert.rejects(bindCandidateScope(novel,subset.taskConstraints,{participantCharacterRefs:['character:lin'],resourceRefs:[]}),e=>e.code==='participant_count_mismatch');
+      await assert.rejects(bindCandidateScope(novel,subset.taskConstraints,{participantCharacterRefs:['character:lin'],resourceRefs:[]}),e=>e.code==='task_scope_changed');
       await assert.rejects(bindCandidateScope(novel,bound,{participantCharacterRefs:['character:he','character:su'],resourceRefs:[]}),e=>e.code==='task_scope_changed');
       await assert.rejects(bindCandidateScope(novel,subset.taskConstraints,{participantCharacterRefs:['character:missing','character:he'],resourceRefs:[]}),e=>e.code==='invalid_participant_scope');
       await assert.rejects(bindCandidateScope(novel,bound,{resourceRefs:[ref]}),e=>e.code==='task_scope_violation','new chapter request cannot silently edit an old chapter');
@@ -246,6 +252,19 @@ async function main() {
       assert.equal((await check([{actualTime:'2026-10-19T00:05:00Z',displayedTime:'2026-10-18T23:58:00Z',offsetMinutes:-7}])).feasible,true);
       assert.equal((await check([{actualTime:'18:05',displayedTime:'约整点',offsetMinutes:-7}])).feasible,null);
     });
+    await test('audit snapshots permit explicit original-memory correction while preservation remains protected',async()=>{
+      const memoryRef='character-memory:lin';const stored=await readResource(novel,memoryRef);
+      snapshot.memoryBaselines={[memoryRef]:JSON.parse(stored.content)};
+      snapshot.taskConstraints={operation:'edit',savePolicy:'project',allowedWriteResourceRefs:[memoryRef],targetResourceRefs:[memoryRef],narrativeAuditRequired:true,preserveOriginalMemories:false};
+      await save();
+      const corrected=JSON.parse(stored.content);corrected.factsKnown[0].summary='核实后的旧事实纠错';
+      const candidate=await prepare([{resourceRef:memoryRef,baseHash:stored.sourceHash,content:JSON.stringify(corrected,null,2)}]);
+      assert.equal(candidate.preparedOnly,true);assert.match(candidate.patch,/核实后的旧事实纠错/);
+      assert.equal((await readResource(novel,memoryRef)).sourceHash,stored.sourceHash,'preparation is not approval');
+      assert.equal(snapshot.memoryBaselines[memoryRef].factsKnown[0].summary,'旧事实','historical evidence remains intact');
+      snapshot.taskConstraints.preserveOriginalMemories=true;await save();
+      await assert.rejects(prepare([{resourceRef:memoryRef,baseHash:stored.sourceHash,content:JSON.stringify(corrected,null,2)}]),e=>e.code==='original_memory_changed');
+    });
     await test('original memories are immutable while task-created entries can be corrected in place without draft metadata',async()=>{
       const {appendMemory}=require('../src/main/mcp/writingTools');
       const {assertMemoryBaseline}=require('../src/main/codex-runtime/memoryBaseline');
@@ -259,8 +278,8 @@ async function main() {
       const stored=await readResource(novel,'character-memory:he');const original=JSON.parse(stored.content);
       const changed=structuredClone(original);changed.factsKnown[0].summary='擅自覆盖原始事实';
       const diff=require('../src/main/mcp/writingTools').nativePatch('character-memories/he.json',stored.content,JSON.stringify(changed,null,2)+'\n').split('\n').slice(1).join('\n');
-      const run={runId:'baseline-approval',workspace:{root:workspace.root,snapshots:new Map([[stored.resourceRef,stored]])},nativeFileItems:new Map(),taskConstraints:{operation:'write',allowedWriteResourceRefs:[]},memoryBaselines:{[stored.resourceRef]:original}};
-      const receiver={notificationQueue:Promise.resolve(),_runForProtocolParams:()=>run,ledger:{record:async()=>{}},runRecords:new Map(),_emitEvent:()=>{},_rejectNativeApproval:CodexSessionService.prototype._rejectNativeApproval};
+      const run={runId:'baseline-approval',workspace:{root:workspace.root,snapshots:new Map([[stored.resourceRef,stored]])},nativeFileItems:new Map(),taskConstraints:{operation:'write',allowedWriteResourceRefs:[],preserveOriginalMemories:true},memoryBaselines:{[stored.resourceRef]:original}};
+      const receiver={activeRuns:new Map([[run.runId,run]]),_syncDeclaredRequirements:async()=>{},notificationQueue:Promise.resolve(),_runForProtocolParams:()=>run,ledger:{record:async()=>{}},runRecords:new Map(),_emitEvent:()=>{},_rejectNativeApproval:CodexSessionService.prototype._rejectNativeApproval};
       await assert.rejects(CodexSessionService.prototype._handleServerRequest.call(receiver,'item/fileChange/requestApproval',{itemId:'bad-memory',fileChanges:[{path:'character-memories/he.json',kind:{type:'update'},diff}]}),e=>e.code==='original_memory_changed');
       assert.equal((await readResource(novel,stored.resourceRef)).sourceHash,stored.sourceHash,'approval guard must leave formal memory intact');
     });

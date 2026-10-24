@@ -19,22 +19,22 @@ function sentenceCount(text) {
 const CONTENT_ADDITION_RULES = [
   {
     id: 'added_dialogue',
-    label: '凭空增加对白',
+    label: '词形计数增加，需上下文核验：对白',
     pattern: /[“”「」『』]/gdu,
   },
   {
     id: 'added_metaphor',
-    label: '凭空增加比喻或解释性类比',
+    label: '词形计数增加，需上下文核验：比喻或解释性类比',
     pattern: /仿佛|如同|好像|宛如|似乎(?:是|在)/gdu,
   },
   {
     id: 'added_atmosphere',
-    label: '凭空增加环境或氛围描写',
+    label: '词形计数增加，需上下文核验：环境或氛围描写',
     pattern: /空气中|光线|月光|阳光|雨声|风声|雾气|尘埃|气息|夜色|寒意|暖意/gdu,
   },
   {
     id: 'added_psychology',
-    label: '凭空增加心理解释',
+    label: '词形计数增加，需上下文核验：心理解释',
     pattern: /心里|心头|内心|意识到|明白了?|感到|觉得|情绪|念头/gdu,
   },
 ];
@@ -42,10 +42,10 @@ const CONTENT_ADDITION_RULES = [
 export function assessDeAiMinimality(sourceText, revisedText, options = {}) {
   const source = compactText(sourceText);
   const revised = compactText(revisedText);
-  const guidance = compactText(options.guidance);
-  const allowParagraphMerge = options.allowParagraphMerge === true
-    || /合并|重分段|机械拆段|一句一段|段落功能/gu.test(guidance);
+  // Natural-language guidance is context for the semantic reviewer, never an authority flag.
+  const allowParagraphMerge = options.allowParagraphMerge === true;
   const violations = [];
+  const signals = [];
   const sourceNotButPatterns = findDeterministicNotButPatterns(sourceText);
   const revisedNotButPatterns = findDeterministicNotButPatterns(revisedText);
 
@@ -54,15 +54,15 @@ export function assessDeAiMinimality(sourceText, revisedText, options = {}) {
   }
 
   if (revisedNotButPatterns.length > 0) {
-    violations.push(sourceNotButPatterns.length > 0
+    signals.push(sourceNotButPatterns.length > 0
       ? {
           id: 'not_but_pattern_persists',
-          label: '候选仍保留「不是……而是/是/却是/只是……」对照骨架',
+          label: '候选包含「不是……而是/是/却是/只是……」对照骨架',
           evidence: revisedNotButPatterns[0].excerpt,
         }
       : {
           id: 'introduced_not_but_pattern',
-          label: '候选新引入「不是……而是/是/却是/只是……」对照骨架',
+          label: '候选包含「不是……而是/是/却是/只是……」对照骨架',
           evidence: revisedNotButPatterns[0].excerpt,
         });
   }
@@ -71,9 +71,9 @@ export function assessDeAiMinimality(sourceText, revisedText, options = {}) {
   const revisedLength = revised.length;
   const expansionLimit = Math.max(sourceLength + 24, Math.ceil(sourceLength * 1.45));
   if (sourceLength >= 12 && revisedLength > expansionLimit) {
-    violations.push({
+    signals.push({
       id: 'excessive_expansion',
-      label: `无必要扩写（${sourceLength}→${revisedLength} 字）`,
+      label: `篇幅增长，需核验必要性（${sourceLength}→${revisedLength} 字）`,
     });
   }
 
@@ -81,25 +81,23 @@ export function assessDeAiMinimality(sourceText, revisedText, options = {}) {
     const before = countMatches(source, rule.pattern);
     const after = countMatches(revised, rule.pattern);
     if (after > before) {
-      violations.push({ id: rule.id, label: rule.label });
+      signals.push({ id: rule.id, label: rule.label, semanticReviewRequired: true });
     }
   }
 
   const sourceParagraphs = paragraphCount(sourceText);
   const revisedParagraphs = paragraphCount(revisedText);
-  if (!allowParagraphMerge && sourceParagraphs >= 3 && revisedParagraphs <= 1) {
-    violations.push({ id: 'flattened_paragraph_rhythm', label: '把原有多段节奏压成单段' });
+  if (!allowParagraphMerge && sourceParagraphs > revisedParagraphs) {
+    violations.push({ id: 'flattened_paragraph_rhythm', label: '候选减少原有段落，结构策略未允许合并' });
   }
 
   const sourceSentences = sentenceCount(sourceText);
   const revisedSentences = sentenceCount(revisedText);
-  if (!allowParagraphMerge && sourceSentences >= 5 && revisedSentences <= Math.floor(sourceSentences / 2)) {
-    violations.push({ id: 'flattened_sentence_rhythm', label: '过度合并原有短句节奏' });
-  }
 
   return {
     ok: violations.length === 0,
-    score: Math.max(0, Number((1 - violations.length * 0.2).toFixed(2))),
+    semanticVerdict: 'not_assessed',
+    signals: signals.map(signal => ({ ...signal, semanticReviewRequired: true })),
     violations,
     metrics: {
       sourceLength,

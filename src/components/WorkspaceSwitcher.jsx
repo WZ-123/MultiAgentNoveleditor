@@ -7,7 +7,7 @@ import { useNovel } from '@/hooks/useNovel.js';
 export function WorkspaceSwitcher({ onImportExternal, onActiveNovelChanged, onBeforeActiveNovelChange }) {
   const { t } = useI18n();
   const mana = typeof window !== 'undefined' ? window.mana : null;
-  const { novels, active, open, close, create, importExisting, remove } = useNovel();
+  const { novels, active, open, close, create, importExisting, remove, importLegacy, migrationReport } = useNovel();
   const [busy, setBusy] = useState(false);
   const [createTitle, setCreateTitle] = useState('');
   const [createAuthorizationMode, setCreateAuthorizationMode] = useState('confirm-each-change');
@@ -173,6 +173,23 @@ export function WorkspaceSwitcher({ onImportExternal, onActiveNovelChanged, onBe
         >
           <div className="flex flex-col gap-3 text-xs">
             <div className="font-bold text-sm">{t('novel.list')}</div>
+            {active && <div className="rounded border border-vscode-panel-border p-2" data-testid="legacy-import-choice">
+              <p>旧版浏览器缓存没有作品归属。确认属于「{active.title}」后，可一次性导入当前空项目；原缓存保留，失败可在同一目标重试。</p>
+              <button type="button" data-testid="legacy-import-confirm" disabled={busy} className="mt-2 rounded bg-vscode-active-item px-2 py-1" onClick={async () => {
+                setBusy(true); setError('');
+                try { const report = await importLegacy(); if (!report) throw new Error('没有可导入的旧缓存'); await onActiveNovelChanged?.(undefined, { forceReload: true }); }
+                catch (err) { setError(err?.message || String(err)); }
+                finally { setBusy(false); }
+              }}>确认旧缓存属于此作品并导入</button>
+              <button type="button" data-testid="legacy-import-resume" disabled={busy} className="mt-2 block rounded border border-vscode-panel-border px-2 py-1" onClick={async () => {
+                setBusy(true); setError('');
+                try { await importLegacy(true); await onActiveNovelChanged?.(undefined, { forceReload: true }); }
+                catch (err) { setError(err?.message || String(err)); }
+                finally { setBusy(false); }
+              }}>按已选定的源快照继续此作品迁移</button>
+              {migrationReport?.novelId === active.id && <p role="status">旧缓存已导入：{migrationReport.migratedChapters} 章。</p>}
+            </div>}
+
 
             <div className="max-h-48 overflow-y-auto border border-vscode-panel-border/60 rounded">
               {novels.length === 0 ? (

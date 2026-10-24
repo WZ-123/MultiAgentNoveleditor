@@ -1,7 +1,7 @@
 'use strict';
 
 const { createFeishuRelayHandlers } = require('./feishu-handlers.cjs');
-const { createRelayCore } = require('./relay-core.cjs');
+const { createRelayCore, failure, UPLOAD_BODY_LIMIT } = require('./relay-core.cjs');
 const { createScfRedisRelayState } = require('./scf-redis-state.cjs');
 
 function buildUrl(event) {
@@ -44,6 +44,18 @@ function environment(source = process.env, stateStore) {
 
 async function handleScfEvent(event, options = {}) {
   const headers = buildHeaders(event);
+  // Reject oversize uploads by the declared Content-Length before buffering the
+  // body; the per-route limit is enforced again by the core after parsing.
+  const declaredLength = Number(headers['content-length'] || '');
+  if (Number.isFinite(declaredLength) && declaredLength > UPLOAD_BODY_LIMIT) {
+    const tooLarge = failure(413, 'request_too_large');
+    return {
+      statusCode: tooLarge.status,
+      headers: tooLarge.headers,
+      body: tooLarge.body,
+      isBase64Encoded: false,
+    };
+  }
   const env = environment(options.env || process.env, options.stateStore);
   const core = createRelayCore({
     env,
@@ -55,7 +67,9 @@ async function handleScfEvent(event, options = {}) {
     headers,
     body: parseBody(event),
     contentType: headers['content-type'] || '',
-    remoteAddress: headers['x-forwarded-for']?.split(',')[0]?.trim() || event.requestContext?.sourceIp || 'unknown',
+    // XFF 首跳由客户端控制、可伪造；最后一跳由网关追加，更接近真实来源。
+    remoteAddress: String(headers['x-forwarded-for'] || '').split(',').pop()?.trim()
+      || event.requestContext?.sourceIp || 'unknown',
   });
   return {
     statusCode: response.status,

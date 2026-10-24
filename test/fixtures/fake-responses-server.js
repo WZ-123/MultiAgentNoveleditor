@@ -9,14 +9,8 @@ function id(prefix) { return `${prefix}_${crypto.randomUUID().replaceAll('-', ''
 function taskIntentFixture(input) {
   const find=value=>{if(typeof value==='string'&&value.startsWith('解析用户本次任务的范围'))return value;if(value&&typeof value==='object')for(const child of Object.values(value)){const result=find(child);if(result)return result;}return null;};
   const prompt=find(input);if(!prompt)return null;
-  const {request,roster,resources,existingConstraints:c}=JSON.parse(prompt.slice(prompt.indexOf('\n')+1));
-  const named=roster.filter(r=>r.name&&request.includes(r.name));
-  const all=/(?:所有|全部|全体)(?:的)?角色/u.test(request)||c.memoryParticipantCount===roster.length&&c.memoryUpdateRequired;
-  const selection=all?'all':named.length?'specified':'unspecified';
-  const focus=named[0];const limited=request.includes('有限视角')&&!!focus;
-  const readRequest=request.replaceAll('当前章节','').replaceAll('当前章','');
-  const requiredReadResourceRefs=/(?:读取|阅读|先读)/u.test(request)?resources.filter(r=>r.kind==='character'&&/(?:角色|人物)/u.test(request)||r.kind==='character-memory'&&request.includes('记忆')||r.kind==='world'&&request.includes('世界观')||r.kind==='chapter'&&/(?:全书|全文|前章|前两章)/u.test(readRequest)).map(r=>r.resourceRef):[];
-  return {text:JSON.stringify({operation:c.operation==='unspecified'&&request.includes('读取')?'read':c.operation,operationRequestQuote:request,participants:{selection,characterRefs:all?roster.map(r=>r.resourceRef):named.map(r=>r.resourceRef),requestQuote:selection==='unspecified'?null:request},perspective:{mode:limited?'limited':'unspecified',focusCharacterRef:limited?focus.resourceRef:null,requestQuote:limited?request:null},requiredReadResourceRefs,missingRequestedSources:[],memoryUpdateRequired:c.memoryUpdateRequired,atomicMemoryWithChapter:c.atomicMemoryWithChapter,preserveOriginalMemories:c.preserveOriginalMemories,reviewAspects:[]})};
+  const context=JSON.parse(prompt.slice(prompt.indexOf('\n')+1));
+  return {text:JSON.stringify(require('./semantic-task-fixture').answer(context))};
 }
 function responseShape(responseId, model, status, output, usage) {
   return {
@@ -106,6 +100,29 @@ function requestInputText(input, maxLength = 200_000) {
   }
   return parts.join('\n');
 }
+// Default structural reviewer for transport tests. This fixture makes no claim
+// about semantic quality; delivery tests can supply respondCandidateReview.
+function candidateReviewFixture(body) {
+  const schema=body.text?.format?.schema;
+  const texts=[];const visit=value=>{if(typeof value==='string')texts.push(value);else if(value&&typeof value==='object')Object.values(value).forEach(visit);};visit(body.input);
+  const rawInput=texts.join('\n');
+  // Full-draft pass in storage/UI tests deliberately retains the candidate.
+  // This is a transport fixture, never evidence of a literary improvement.
+  if(schema?.properties?.changes){
+    for(const text of texts)for(const line of text.split('\n').reverse()){
+      try{const payload=JSON.parse(line);if(payload.previousCandidate){const p=payload.previousCandidate;return {text:JSON.stringify({participantCharacterRefs:p.participantCharacterRefs||[],narrativePerspective:p.narrativePerspective||null,changes:p.changes})};}}catch{}
+    }
+  }
+  if(!schema?.properties?.reviews||!schema.properties.issues||!schema.properties.resolutions)return null;
+  const refs=schema.properties.reviews.items.properties.resourceRef.enum;
+  const citations=schema.properties.issues.items.properties.evidence.items.properties.citationId.enum;
+  return {text:JSON.stringify({...require('./draft-comparisons.cjs')({text:rawInput,outputSchema:schema}),...(schema.properties.readingAssessment?{readingAssessment:require('./reading-assessment.cjs')({text:rawInput,outputSchema:schema})}:{}),...(schema.properties.decision?{decision:'ready',summary:'本地结构夹具，仅供原生保存与批准测试。'}:{}),issues:[],resolutions:[],
+    ...(schema.properties.revisionRoute?{revisionRoute:{target:'writer',fromRound:0,reason:'结构夹具'}}:{}),
+    ...(schema.properties.narrativeAssessment?{narrativeAssessment:{focus:'结构夹具',expanded:[],compressed:[],decision:'ready',rationale:'只验证接口与保存保护，不代表文学验收。',revisionGoal:''}}:{}),
+    reviews:refs.map(resourceRef=>({resourceRef,aspects:['timeline','viewpoint','character','world','style','format',...(schema.properties.ending?['ending']:[])],conclusion:'测试夹具意见，不代表内容验收。',limitations:['未调用真实审查模型。']})),
+    ...(schema.properties.ending?{ending:{status:'passed',rationale:'结构夹具',evidence:[{citationId:citations[0]}]}}:{})})};
+}
+
 async function createFakeResponsesServer(options = {}) {
   const requests = [];
   const modelRequests = [];
@@ -120,7 +137,8 @@ async function createFakeResponsesServer(options = {}) {
       const body = await readJson(request);
       requests.push({ body, url: request.url, headers: { authorization: request.headers.authorization || '', xApiKey: request.headers['x-api-key'] || '', apiKey: request.headers['api-key'] || '' } });
       const intent=taskIntentFixture(body.input);
-      const selected = intent ? (typeof options.respondTaskIntent==='function'?await options.respondTaskIntent(body,intent):intent) : (typeof options.respond === 'function' ? await options.respond(body, requests) : null);
+      const candidate=candidateReviewFixture(body);
+      const selected = candidate ? (typeof options.respondCandidateReview==='function'?await options.respondCandidateReview(body,candidate):candidate) : intent ? (typeof options.respondTaskIntent==='function'?await options.respondTaskIntent(body,intent):intent) : (typeof options.respond === 'function' ? await options.respond(body, requests) : null);
       const events = selected?.customToolName
         ? customToolEvents({ model: body.model, toolName: selected.customToolName, input: selected.input })
         : selected?.toolName
@@ -142,9 +160,9 @@ async function createFakeResponsesServer(options = {}) {
   });
   await new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => { server.removeListener('error', reject); resolve(); });
+    server.listen(Number(options.port) || 0, '127.0.0.1', () => { server.removeListener('error', reject); resolve(); });
   });
   return { origin: `http://127.0.0.1:${server.address().port}`, requests, modelRequests, close: () => new Promise((resolve) => server.close(resolve)) };
 }
 
-module.exports = { completedEvents, createFakeResponsesServer, customToolEvents, readJson, requestInputText, toolEvents,taskIntentFixture };
+module.exports = { completedEvents, createFakeResponsesServer, customToolEvents, readJson, requestInputText, toolEvents,taskIntentFixture,candidateReviewFixture };

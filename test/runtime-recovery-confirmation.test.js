@@ -92,6 +92,7 @@ function harness() {
   }
   const unexpected = name => () => { throw new Error(`Unexpected out-of-scope dependency: ${name}`); };
   const stubs = {
+    './candidateDelivery': {feedback(){},reviewNativeCandidate:async()=>null},
     electron: { app: { isPackaged: false } },
     '../modelConfig': {},
     '../modelConfig/providerTemplates': { templateById: unexpected('templateById') },
@@ -105,6 +106,7 @@ function harness() {
       },
     },
     '../store/chatRuns': {
+      get:async()=>null,
       async save(record) { await h.touch('checkpoint', record); h.savedRecords.push(clone(record)); },
     },
     '../store/skills': {
@@ -163,7 +165,7 @@ function pendingApproval(h) {
   const pending = {
     kind: 'native-file-change', run, itemId: 'item-1',
     nativeChanges: [{ resourceRef: 'chapter:001' }], fingerprint: 'patch-fingerprint',
-    evidence: { sourceHash: 'before', nextHash: 'after' }, nextSelectionState: { baseHash: 'after' },
+    evidence: [{ resourceRef:'chapter:001',sourceHash: 'before', nextHash: 'after' }], nextSelectionState: { baseHash: 'after' },
     resolve(answer) { h.responses.push(answer); h.trace.push(`response:${answer.decision}`); },
   };
   h.service.activeRuns.set(run.runId, run);
@@ -206,8 +208,49 @@ test('same-route replacement clears process-local residency and bootstraps each 
   assert.equal(h.service.knownThreads.size, 0);
   assert.equal(await h.service._ensureProcess(route), second);
   assertBootstrap(second);
-  assert.equal(h.count('skill-store'), 2);
+  assert.equal(h.count('skill-store'), 4, 'check the current store on each ensure; unchanged content keeps native bootstrap cached');
   assert.equal(h.managers.length, 1);
+});
+
+test('execution duties reach the intended thread types without widening sandbox or approval policy', async () => {
+  const h = harness();
+  h.service._threadConfig = async () => ({});
+  const principles = require('../src/main/codex-runtime/executionPrinciples');
+  const start = async payload => {
+    await h.service._startThread(route, { runId: 'duties', ...payload });
+    return h.clients.at(-1).calls.findLast(call => call.method === 'thread/start').params;
+  };
+  const novel = await start({ workspaceRoot: '/isolated/novel' });
+  assert.ok(novel.developerInstructions.includes(principles.writingExecution));
+  assert.equal(novel.approvalPolicy, 'on-request');
+  assert.equal(novel.sandbox, 'read-only');
+  const identity = await start({ includeMcp: false, identityInstructions: '冻结的角色职责', isolatedIdentity: true });
+  assert.equal(identity.baseInstructions, '冻结的角色职责');
+  assert.ok(!identity.developerInstructions.includes(principles.writingExecution));
+  assert.equal(identity.approvalPolicy, 'never');
+  assert.equal(identity.sandbox, 'read-only');
+  for (const payload of [{ includeMcp: false, sourceRoot: '/source' }, { includeMcp: false, webSearch: true }]) {
+    const extraction = await start(payload);
+    assert.ok(!extraction.developerInstructions.includes(principles.writingExecution));
+    assert.equal(extraction.sandbox, 'read-only');
+    assert.equal(extraction.approvalPolicy, 'never');
+  }
+});
+
+test('a binding with older execution duties rebuilds from visible history instead of resuming old instructions', async () => {
+  const h = harness();
+  const payload = { runId: 'new-duties', conversationId: 'conversation-1', persistence: 'chat', includeMcp: false };
+  await h.service._bindConversation(route, payload, { messages: [] });
+  const binding = clone(h.calls.findLast(call => call.stage === 'history-binding').payload[1]);
+  const version = require('../src/main/codex-runtime/executionPrinciples').executionPrinciplesVersion;
+  assert.ok(binding.providerFingerprint.includes(':execution-' + version));
+  binding.providerFingerprint = binding.providerFingerprint.replace(':execution-' + version, ':execution-old');
+  h.calls.length = 0;
+  await h.service._bindConversation(route, payload, { codexBinding: binding, messages: [{ id: 'user-before', role: 'user', content: '保留原任务' }] });
+  assert.equal(h.count('rpc:thread/start'), 1);
+  assert.equal(h.count('rpc:thread/resume'), 0);
+  assert.equal(h.count('rpc:thread/inject_items'), 1);
+  assert.equal(h.count('history-binding'), 1);
 });
 
 test('replacement resumes the persisted thread without creating, importing, or replacing conversation history', async () => {
@@ -381,7 +424,9 @@ for (const stage of ['ledger', 'progress', 'checkpoint', 'history-checkpoint']) 
     assert.deepEqual([...run.userRejectedFileItems], ['item-1']);
     assert.deepEqual(h.responses, [{ decision: 'decline', reason: decline.reason }]);
     assert.equal(h.count('ledger'), stage === 'ledger' ? 2 : 1);
-    assert.ok(h.trace.lastIndexOf('history-checkpoint:done') < h.trace.indexOf('response:decline'));
+    assert.ok(h.trace.indexOf('history-checkpoint:done') < h.trace.indexOf('response:decline'));
+    assert.equal(h.service.activeRuns.has(run.runId),false,'rejection must finish without a provider terminal event');
+    assert.ok(run.userRejection);
     await assert.rejects(h.service.resolveConfirmation(decline), /已失效/);
     assert.equal(h.responses.length, 1);
   });
@@ -502,5 +547,42 @@ for (const action of ['interrupt','exit']) {
     else {h.service.processManager.client.closed=true;h.service.processManager.emit('exit',new Error('simulated exit'));}
     gate.release();assert.deepEqual(await attempt,{decision:'cancel'});
     assert.equal(run.approvedFileItems.size,0);
+  });
+}
+
+test('user denial closes a chat without provider acknowledgement, freezes rejected item and imports its draft on the next branch', async () => {
+  const h=harness();
+  const {run,pending,answer}=pendingApproval(h);
+  run.persistence='chat';run.userMessageId='user-1';
+  run.items=[{id:pending.itemId,type:'fileChange',status:'inProgress'}];
+  pending.evidence=[{resourceRef:'chapter:chapter-001.md',mode:'replace',beforeContent:'原稿',afterContent:'被拒稿'}];
+  h.service.threadRuns.set(run.conversationId,run.runId);
+  h.service.processManager={request:()=>new Promise(()=>{})};
+  await h.service.resolveConfirmation({...answer,accept:false});
+  assert.equal(h.service.activeRuns.has(run.runId),false);
+  assert.equal(h.service.threadRuns.has(run.conversationId),false);
+  assert.equal(h.service.runRecords.get(run.runId).status,'interrupted');
+  assert.equal(run.items[0].status,'user_rejected');
+  assert.equal(run.workflow.phase,'rejected');
+  assert.equal(h.count('history-binding'),1,'denial invalidates the native binding before durable completion');
+  const persisted=h.savedMessages.at(-1);
+  assert.ok(persisted.execution.userRejection);
+  const imported=require(serviceFile).inputItem(persisted);
+  assert.ok(imported.content[0].text.includes('被拒稿'));
+  const saved=h.savedRecords.length;
+  await h.service._onNotification({method:'item/completed',params:{threadId:run.threadId,turnId:run.turnId,item:{id:pending.itemId,type:'fileChange',status:'completed'}}});
+  assert.equal(h.savedRecords.length,saved,'late native completion cannot resurrect or commit a rejected run');
+});
+
+for (const state of ['interrupted','finalizing','replaced']) {
+  test(`late approved patch cannot start commit after ${state}`, async () => {
+    const h=harness(),{run}=pendingApproval(h);
+    run.workspace={root:'/isolated/workspace'};run.completedFileItems=new Set();
+    run.approvedFileItems.set('old-approved-item',{nativeChanges:[],evidence:[],fingerprint:'fixture-native-fingerprint',consumed:false});
+    if(state==='interrupted')run.interruptionRequested=true;
+    else if(state==='finalizing')run.finalizing=true;
+    else h.service.activeRuns.set(run.runId,{...run});
+    await assert.rejects(h.service._commitNativeWorkspace(run,'old-approved-item'),error=>error.code==='turn_interrupted');
+    assert.deepEqual(run.committedResources,[]);
   });
 }

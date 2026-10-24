@@ -22,7 +22,7 @@ async function run() {
   const modelConfig = require('../src/main/modelConfig');
   try {
     const migrated = await modelConfig.load();
-    assert.equal(migrated.schemaVersion, 8);
+    assert.equal(migrated.schemaVersion, 9);
     assert.equal(migrated.credentials.length, 1, 'same secretRef must become one reusable credential');
     assert.equal(migrated.connections.length, 2);
     assert.equal(migrated.activeSelection, null);
@@ -42,6 +42,29 @@ async function run() {
     const preview = discoveryPreview({ inputUrl: 'https://gateway.invalid/v1/responses?api-version=2026-01-01', templateId: 'generic', authMode: 'auto' });
     assert.deepEqual(preview.candidates.map((item) => item.modelsUrl), ['https://gateway.invalid/v1/models?api-version=2026-01-01']);
     assert.equal(preview.queryParams['api-version'], '2026-01-01');
+    for (const [templateId, baseUrl] of [
+      ['kimi', 'https://api.moonshot.cn/v1'],
+      ['kimi-international', 'https://api.moonshot.ai/v1'],
+      ['kimi-coding', 'https://api.kimi.com/coding/v1'],
+      ['kimi-coding-international', 'https://api.kimi.ai/coding/v1'],
+    ]) {
+      const target = discoveryPreview({ inputUrl: `${baseUrl}/responses`, templateId: 'auto' });
+      assert.equal(target.template.id, templateId);
+      assert.deepEqual(target.candidates.map(item => item.modelsUrl), [`${baseUrl}/models`], 'Kimi key must stay on its own service');
+      const found = await discoverConnection({ inputUrl: baseUrl, templateId, apiKey: 'fixture-coding-key', approvedCandidateUrls: [`${baseUrl}/models`] }, { fetchImpl: async (url, options) => {
+        assert.equal(url, `${baseUrl}/models`);
+        assert.equal(options.headers.Authorization, 'Bearer fixture-coding-key');
+        return new Response(JSON.stringify({ data: [{ id: 'fixture-model' }] }), { status: 200 });
+      } });
+      assert.equal(found.baseUrl, baseUrl);
+      const { CodexSessionService } = require('../src/main/codex-runtime/codexSessionService');
+      const thread = await CodexSessionService.prototype._threadConfig.call({}, {
+        connection: { ...found, kind: 'api', templateId }, model: found.models[0],
+      }, '', 'kimi-transport-test');
+      assert.equal(thread.features.code_mode, false, 'Kimi rejects the custom exec tool wrapper');
+      assert.ok(thread.mcp_servers.novel_tools, 'native novel tools remain available');
+      assert.notEqual(thread.features.multi_agent, false, 'agent tools must not be disabled as a workaround');
+    }
     const deepseekPreview = discoveryPreview({ inputUrl: 'https://api.deepseek.com/anthropic', templateId: 'auto', authMode: 'auto' });
     assert.equal(deepseekPreview.candidates[0].baseUrl, 'https://api.deepseek.com');
     assert.equal(deepseekPreview.candidates[0].modelsUrl, 'https://api.deepseek.com/models');
@@ -66,13 +89,15 @@ async function run() {
 
     const beforeSubscription = await modelConfig.load();
     const withSubscription = await modelConfig.saveCodexSubscription([
-      { id: 'gpt-5.6-sol', capabilities: { reasoningEfforts: ['low', 'medium'] } },
+      { id: 'gpt-5.6-sol', isDefault: true, capabilities: { reasoningEfforts: ['low', 'medium'] } },
       { id: 'gpt-5.6-luna', capabilities: { reasoningEfforts: ['low', 'medium', 'high'] } },
     ], beforeSubscription.revision);
     const subscription = withSubscription.connections.find((item) => item.kind === 'codexSubscription');
     assert.ok(subscription, 'subscription login persists a managed connection');
     assert.equal(subscription.credentialId, '');
     assert.equal(subscription.baseUrl, '');
+    assert.equal(subscription.models.find(model => model.id === 'gpt-5.6-sol').isDefault, true);
+    assert.equal(subscription.models.find(model => model.id === 'gpt-5.6-luna').isDefault, false);
     assert.deepEqual(withSubscription.activeSelection, beforeSubscription.activeSelection, 'refresh preserves current selection');
     await modelConfig.setActive({ connectionId: 'codex-subscription', modelId: 'gpt-5.6-luna', reasoningEffort: 'medium' });
     const subscriptionRoute = await modelConfig.activeRoute();
@@ -112,7 +137,7 @@ async function run() {
     await fsp.writeFile(path.join(v6Root, 'model-config.json'), JSON.stringify(v6));
     await fsp.writeFile(path.join(v6Root, 'secrets.json'), JSON.stringify({ schemaVersion: 2, records: {} }));
     const upgraded = await modelConfig.load();
-    assert.equal(upgraded.schemaVersion, 8);
+    assert.equal(upgraded.schemaVersion, 9);
     assert.equal(upgraded.connections[0].kind, 'api');
     assert.deepEqual(JSON.parse(await fsp.readFile(path.join(v6Root, 'migration-backups', 'responses-connections-v1', 'model-config-pre-v7.json'), 'utf8')), v6);
     console.log('model-config-v6: ok');

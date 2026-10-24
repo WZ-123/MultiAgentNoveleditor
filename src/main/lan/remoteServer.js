@@ -217,6 +217,54 @@ function isPathInside(childPath, parentPath) {
   return child === parent || child.startsWith(parent + path.sep);
 }
 
+// Files that hold credentials or license material. They stay readable by the
+// desktop main process but must never be reachable through the fs IPC bridge
+// (LAN or renderer), which only offers redacted APIs for them.
+function protectedFiles() {
+  return [
+    path.resolve(paths().secrets),
+    path.resolve(path.join(paths().root, 'providers.json')),
+  ];
+}
+
+async function protectedPathSet() {
+  const set = new Set(protectedFiles());
+  for (const candidate of [...set]) {
+    try { set.add(await fsp.realpath(candidate)); } catch { /* not present */ }
+  }
+  return set;
+}
+
+// Resolve symlinks along the existing prefix of target so a symlink inside an
+// allowed root cannot escape it (e.g. a synced folder or an imported project
+// directory pointing at arbitrary host paths).
+async function resolveRealPath(target) {
+  let current = target;
+  const tail = [];
+  for (;;) {
+    try {
+      const real = await fsp.realpath(current);
+      let result = real;
+      for (let i = tail.length - 1; i >= 0; i -= 1) result = path.join(result, tail[i]);
+      return result;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') return target;
+      const parent = path.dirname(current);
+      if (parent === current) return target;
+      tail.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+async function realRoots(roots) {
+  const resolved = [...roots];
+  for (const root of roots) {
+    try { resolved.push(await fsp.realpath(root)); } catch { /* keep lexical root */ }
+  }
+  return resolved;
+}
+
 async function assertAllowedPath(rawPath) {
   if (!rawPath || typeof rawPath !== 'string') {
     throw new Error('Path is required');
@@ -225,6 +273,15 @@ async function assertAllowedPath(rawPath) {
   const roots = await getAllowedRoots();
   if (!roots.some((root) => isPathInside(target, root))) {
     throw new Error('LAN remote file access is limited to app data and registered novel folders');
+  }
+  const realTarget = await resolveRealPath(target);
+  const candidates = await realRoots(roots);
+  if (!candidates.some((root) => isPathInside(realTarget, root))) {
+    throw new Error('LAN remote file access is limited to app data and registered novel folders');
+  }
+  const protectedSet = await protectedPathSet();
+  if (protectedSet.has(target) || protectedSet.has(realTarget)) {
+    throw new Error('This file is managed by the desktop app and is not available to remote clients');
   }
 }
 
@@ -405,6 +462,8 @@ function bridgeScript() {
     getWritingProgress: (novelId, conversationId) => invoke('mana:codex:getWritingProgress', { novelId, conversationId }),
     getConversationState: (payload) => invoke('mana:codex:getConversationState', payload || {}),
     getRunState: (payload) => invoke('mana:codex:getRunState', payload || {}),
+    getRoleplayRecord: payload => invoke('mana:codex:getRoleplayRecord', payload || {}),
+    setExecutionMode: payload => invoke('mana:codex:setExecutionMode', payload || {}),
     getResourceContext: (payload) => invoke('mana:codex:getResourceContext', payload || {}),
     interrupt: (payload) => invoke('mana:codex:interrupt', payload || {}),
     resolveConfirmation: (payload) => invoke('mana:codex:resolveConfirmation', payload || {}),
@@ -422,12 +481,15 @@ function bridgeScript() {
     remove: (id) => invoke('mana:novel:remove', { id }),
     listChapters: (id) => invoke('mana:novel:listChapters', { id }),
     listChapterMetas: (id) => invoke('mana:novel:listChapterMetas', { id }),
+    importLegacy: (request) => invoke('mana:novel:importLegacy', request),
     readChapter: (id, name) => invoke('mana:novel:readChapter', { id, name }),
+    readChapterSnapshot: (id, name) => invoke('mana:novel:readChapterSnapshot', { id, name }),
     saveChapter: (id, name, content, metadata, options) => invoke('mana:novel:saveChapter', { id, name, content, metadata, options }),
     deleteChapter: (id, name, options) => invoke('mana:novel:deleteChapter', { id, name, options }),
+    deleteStructure: (id, request) => invoke('mana:novel:deleteStructure', { id, request }),
     listChapterRevisions: (id, name) => invoke('mana:novel:listChapterRevisions', { id, name }),
     readChapterRevision: (id, name, revisionId) => invoke('mana:novel:readChapterRevision', { id, name, revisionId }),
-    restoreChapterRevision: (id, name, revisionId) => invoke('mana:novel:restoreChapterRevision', { id, name, revisionId }),
+    restoreChapterRevision: (id, name, revisionId, options) => invoke('mana:novel:restoreChapterRevision', { id, name, revisionId, options }),
     readChapterMeta: (id, name) => invoke('mana:novel:readChapterMeta', { id, name }),
     computeChapterDisplayName: (id, seq, title) => invoke('mana:novel:computeChapterDisplayName', { id, seq, title }),
     computeNextInsertName: (id, afterFileName) => invoke('mana:novel:computeNextInsertName', { id, afterFileName }),
@@ -438,7 +500,7 @@ function bridgeScript() {
     onActiveChanged: (callback) => onChannel('mana:novel:activeChanged', callback),
     listCharacters: (id) => invoke('mana:novel:listCharacters', { id }),
     readCharacter: (id, charId) => invoke('mana:novel:readCharacter', { id, charId }),
-    writeCharacter: (id, character) => invoke('mana:novel:writeCharacter', { id, character }),
+    writeCharacter: (id, character, options) => invoke('mana:novel:writeCharacter', { id, character, options }),
     deleteCharacter: (id, charId) => invoke('mana:novel:deleteCharacter', { id, charId }),
     listAssets: (id) => invoke('mana:novel:listAssets', { id }),
     readAsset: (id, assetId) => invoke('mana:novel:readAsset', { id, assetId }),
@@ -450,6 +512,7 @@ function bridgeScript() {
     auditAssets: (id) => invoke('mana:novel:auditAssets', { id }),
     listTimeline: (id) => invoke('mana:novel:listTimeline', { id }),
     appendTimeline: (id, event) => invoke('mana:novel:appendTimeline', { id, event }),
+    commitManualDraft: (id, draft) => invoke('mana:novel:commitManualDraft', { id, draft }),
     replaceTimeline: (id, events) => invoke('mana:novel:replaceTimeline', { id, events }),
     readWorld: (id) => invoke('mana:novel:readWorld', { id }),
     writeWorld: (id, world) => invoke('mana:novel:writeWorld', { id, world }),
@@ -461,6 +524,10 @@ function bridgeScript() {
     getReview: (id, reviewId) => invoke('mana:novel:getReview', { id, reviewId }),
     decideReview: (id, reviewId, decisions) => invoke('mana:novel:decideReview', { id, reviewId, decisions }),
     finishReview: (id, reviewId, approved) => invoke('mana:novel:finishReview', { id, reviewId, approved }),
+  styleRegenerationState: (id) => invoke('mana:novel:styleRegenerationState', { id }),
+  styleSamplePreview: (id, options = {}) => invoke('mana:novel:styleSamplePreview', { id, options }),
+  onStyleRegeneration: (callback) => onChannel('mana:novel:styleRegeneration', callback),
+  regenerateStyle: (id, options = {}) => invoke('mana:novel:regenerateStyle', { id, options }),
   regenerateCharacters: (id, confirmed, review = {}) => invoke('mana:novel:regenerateCharacters', { id, confirmed, ...review }),
     search: (id, query, options) => invoke('mana:novel:search', { id, query, options }),
   };
@@ -480,19 +547,24 @@ function bridgeScript() {
     previewConnection: (payload) => invoke('mana:modelConfig:previewConnection', payload),
     discoverConnection: (payload) => invoke('mana:modelConfig:discoverConnection', payload),
     saveConnection: (connection, expectedRevision) => invoke('mana:modelConfig:saveConnection', { connection, expectedRevision }),
+    saveRoleplaySettings: (payload) => invoke('mana:modelConfig:saveRoleplaySettings', payload),
     deleteConnection: (id, expectedRevision) => invoke('mana:modelConfig:deleteConnection', { id, expectedRevision }),
     verifyModel: (payload) => invoke('mana:modelConfig:verifyModel', payload),
     setActive: (connectionId, modelId, reasoningEffort, expectedRevision, interruptActive = false) => invoke('mana:modelConfig:setActive', { connectionId, modelId, reasoningEffort, expectedRevision, interruptActive }),
   };
 
   const chatHistory = {
+    onChanged: (handler) => onChannel('chatHistory:changed', handler),
     listThreads: (novelId) => invoke('mana:chatHistory:listThreads', { novelId }),
     createThread: (payload) => invoke('mana:chatHistory:createThread', payload || {}),
     getThread: (threadId) => invoke('mana:chatHistory:getThread', { threadId }),
     deleteThread: (threadId) => invoke('mana:chatHistory:deleteThread', { threadId }),
     renameThread: (threadId, title) => invoke('mana:chatHistory:renameThread', { threadId, title }),
     appendMessage: (threadId, message) => invoke('mana:chatHistory:appendMessage', { threadId, message }),
-    editMessage: (threadId, messageId, text) => invoke('mana:chatHistory:editMessage', { threadId, messageId, text }),
+    editMessage: (threadId, messageId, text, options) => invoke('mana:chatHistory:editMessage', { threadId, messageId, text, options }),
+    selectBranch: (threadId, messageId, options) => invoke('mana:chatHistory:selectBranch', { threadId, messageId, options }),
+    deleteReply: (threadId, messageId, scope, options) => invoke('mana:chatHistory:deleteReply', { threadId, messageId, scope, options }),
+    undoDelete: (threadId, operationId, options) => invoke('mana:chatHistory:undoDelete', { threadId, operationId, options }),
     revertToNode: (threadId, messageId) => invoke('mana:chatHistory:revertToNode', { threadId, messageId }),
     getStorageStats: () => invoke('mana:chatHistory:getStorageStats'),
     enforceQuota: (maxBytes) => invoke('mana:chatHistory:enforceQuota', { maxBytes }),
@@ -525,7 +597,7 @@ function bridgeScript() {
     discardStaging: (importId) => invoke('mana:import:discardStaging', { importId }),
     promoteToNovel: localOnly,
     cleanup: () => invoke('mana:import:cleanup'),
-    analyze: (importId) => invoke('mana:import:analyze', { importId }),
+    analyze: (importId, options) => invoke('mana:import:analyze', { importId, retry: options?.retry === true }),
     finalizeAnalysis: (importId) => invoke('mana:import:finalizeAnalysis', { importId }),
     checkAnalysis: (importId) => invoke('mana:import:checkAnalysis', { importId }),
     detectConflicts: (importId, novelId) => invoke('mana:import:detectConflicts', { importId, novelId }),
@@ -688,7 +760,47 @@ async function serveDist(req, res, url) {
   }
 }
 
+const AUTH_FAILURE_THRESHOLD = 5;
+const AUTH_BASE_LOCK_MS = 60_000;
+const AUTH_MAX_LOCK_MS = 30 * 60_000;
+const AUTH_FORM_BODY_LIMIT = 64 * 1024;
+const authFailures = new Map();
+
+function authLockedUntil(key) {
+  const entry = authFailures.get(key);
+  if (entry?.lockedUntil && entry.lockedUntil > Date.now()) return entry.lockedUntil;
+  return 0;
+}
+
+function recordAuthFailure(key) {
+  const entry = authFailures.get(key) || { count: 0, lockedUntil: 0 };
+  entry.count += 1;
+  if (entry.count >= AUTH_FAILURE_THRESHOLD) {
+    const over = entry.count - AUTH_FAILURE_THRESHOLD;
+    entry.lockedUntil = Date.now() + Math.min(AUTH_BASE_LOCK_MS * 2 ** over, AUTH_MAX_LOCK_MS);
+  }
+  authFailures.set(key, entry);
+  if (authFailures.size > 1000) {
+    const now = Date.now();
+    for (const [k, v] of authFailures) {
+      if (!v.lockedUntil || v.lockedUntil < now) authFailures.delete(k);
+    }
+  }
+}
+
+function accessCodeMatches(code) {
+  const digest = (value) => crypto.createHash('sha256').update(String(value)).digest();
+  return crypto.timingSafeEqual(digest(code), digest(accessCode));
+}
+
 async function handleAuth(req, res) {
+  const clientKey = req.socket?.remoteAddress || 'unknown';
+  const lockedUntil = authLockedUntil(clientKey);
+  if (lockedUntil) {
+    const waitSeconds = Math.ceil((lockedUntil - Date.now()) / 1000);
+    send(res, 429, loginPage(`失败次数过多，请 ${waitSeconds} 秒后再试`), { 'Content-Type': 'text/html; charset=utf-8' });
+    return;
+  }
   let code = '';
   const contentType = req.headers['content-type'] || '';
   if (contentType.includes('application/json')) {
@@ -696,14 +808,26 @@ async function handleAuth(req, res) {
     code = String(body.code || '').trim();
   } else {
     const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
+    let total = 0;
+    try {
+      for await (const chunk of req) {
+        total += chunk.length;
+        if (total > AUTH_FORM_BODY_LIMIT) throw new Error('Request body too large');
+        chunks.push(chunk);
+      }
+    } catch {
+      send(res, 413, loginPage('请求过大'), { 'Content-Type': 'text/html; charset=utf-8' });
+      return;
+    }
     const params = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
     code = String(params.get('code') || '').trim();
   }
-  if (code !== accessCode) {
+  if (!accessCodeMatches(code)) {
+    recordAuthFailure(clientKey);
     send(res, 401, loginPage('访问码不正确'), { 'Content-Type': 'text/html; charset=utf-8' });
     return;
   }
+  authFailures.delete(clientKey);
   res.writeHead(302, {
     'Cache-Control': 'no-store',
     'Set-Cookie': `${COOKIE_NAME}=${encodeURIComponent(sessionToken)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_MAX_AGE_SECONDS}`,

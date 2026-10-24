@@ -59,6 +59,7 @@
       "!**/*.test.js"
     ],
   "extraResources": [
+    { "from": "resources/writing-guidance", "to": "writing-guidance" },
     {
       "from": ".cache/codex-runtime/staging",
       "to": "codex-runtime"
@@ -130,7 +131,8 @@
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
     "tailwind-merge": "^3.4.0",
-    "tailwindcss": "4.1.18"
+    "tailwindcss": "4.1.18",
+    "js-yaml": "^4.3.1"
   },
   "overrides": {
     "nanoid": "3.3.18",

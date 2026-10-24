@@ -3,14 +3,10 @@
 /**
  * File Parser — parse external novel files (.md, .txt, .epub) into chapters.
  *
- * Chapter detection confidence levels:
- *   HIGH (split)   — 2+ `# ` headings OR 2+ chapter patterns on different lines
- *   MEDIUM (split) — 1 `# ` heading + 1+ chapter patterns
- *   LOW (no split) — only 1 marker found, or just pattern matches on adjacent lines
- *   NONE (no split)— no markers at all
- *
- * When confidence is LOW or NONE, the entire file is returned as a single chapter.
- * NO arbitrary chunk splitting — if we can't identify chapters, we don't pretend.
+ * Same-level chapter markers propose reviewable boundaries. Generic Markdown
+ * headings, mixed levels and fenced code remain intact. Every source byte,
+ * including prefix prose and title lines, stays in chapter content. All inferred
+ * boundaries are marked unconfirmed and shown in the import preview.
  */
 
 const fs = require('node:fs').promises;
@@ -60,82 +56,32 @@ function isChapterStart(line) {
  * Returns [{ title, content, confident }] where confident=false → UI shows warning.
  */
 function splitIntoChapters(text) {
-  const lines = text.split('\n');
-  const headings = [];    // `# ` markers
-  const patterns = [];    // chapter keyword markers
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const hMatch = line.match(/^#\s+(.+)$/);
-    if (hMatch) {
-      headings.push({ title: hMatch[1].trim(), startLine: i });
-      continue;
+  // Headings are structural hints, never proof of chapter semantics. Keep source bytes.
+  const lines = String(text).split(/(?<=\n)/u);
+  const markers = [];
+  let offset = 0;
+  let fence = null;
+  for (const line of lines) {
+    const delimiter = line.trim().match(/^(`{3,}|~{3,})/u)?.[1];
+    if (delimiter) { if (!fence) fence = delimiter[0]; else if (delimiter[0] === fence) fence = null; }
+    if (!fence && !delimiter) {
+      const heading = line.trim().match(/^(#{1,6})\s+(.+)$/u);
+      const title = heading ? heading[2] : line.trim();
+      if (isChapterStart(title)) markers.push({ title, offset, level: heading?.[1].length || 0 });
     }
-    if (isChapterStart(line)) {
-      patterns.push({ title: line.trim(), startLine: i });
-    }
+    offset += line.length;
   }
-
-  // Decide whether to split based on confidence
-  const splitSources = [];
-
-  // Priority 1: `# ` headings (strongest signal)
-  if (headings.length >= 2) {
-    splitSources.push(...headings);
+  // Mixed hierarchy and single headings remain intact for author review.
+  if (markers.length < 2 || new Set(markers.map(item => item.level)).size !== 1) {
+    return [{ title: '', content: text, confident: false }];
   }
-  // Priority 2: chapter patterns on >= 2 non-adjacent lines
-  else if (patterns.length >= 2) {
-    // Two patterns with at least 1 line of content between them = confident
-    const spaced = [];
-    for (let i = 0; i < patterns.length; i++) {
-      const next = patterns[i + 1];
-      if (!next || (next.startLine - patterns[i].startLine) >= 2) {
-        spaced.push(patterns[i]);
-      }
-    }
-    if (spaced.length >= 2) {
-      splitSources.push(...patterns);
-    } else if (headings.length === 1) {
-      // 1 heading + 1 pattern = medium confidence
-      splitSources.push(...headings, ...patterns);
-    } else {
-      // Not confident — return as single chapter
-      return [{ title: '', content: text.trim(), confident: false }];
-    }
-  }
-  // Priority 3: multiple markers, but are any of them spaced?
-  else if (headings.length + patterns.length >= 2) {
-    // Only split if not ALL patterns are adjacent (consecutive lines are likely a list, not chapters)
-    const allAdjacent = patterns.length >= 2 && patterns.every((p, i) => {
-      if (i === 0) return true;
-      return p.startLine - patterns[i - 1].startLine < 2;
-    });
-    if (headings.length > 0 || !allAdjacent) {
-      splitSources.push(...headings, ...patterns);
-    } else {
-      return [{ title: '', content: text.trim(), confident: false }];
-    }
-  }
-  // Priority 4: a single marker = low confidence, split anyway
-  else if (headings.length === 1 || patterns.length === 1) {
-    splitSources.push(...headings, ...patterns);
-  }
-  // No markers at all — single chapter
-  else {
-    return [{ title: '', content: text.trim(), confident: false }];
-  }
-
-  // Sort split sources by line
-  splitSources.sort((a, b) => a.startLine - b.startLine);
-
   const chapters = [];
-  for (let i = 0; i < splitSources.length; i++) {
-    const c = splitSources[i];
-    const nextLine = i + 1 < splitSources.length ? splitSources[i + 1].startLine : lines.length;
-    const contentLines = lines.slice(c.startLine + 1, nextLine);
-    chapters.push({ title: c.title, content: contentLines.join('\n').trim(), confident: true });
-  }
-
+  if (markers[0].offset > 0) chapters.push({ title: '前置正文', content: text.slice(0, markers[0].offset), confident: false });
+  for (let i = 0; i < markers.length; i++) chapters.push({
+    title: markers[i].title,
+    content: text.slice(markers[i].offset, markers[i + 1]?.offset ?? text.length),
+    confident: false,
+  });
   return chapters;
 }
 
@@ -195,8 +141,8 @@ async function parseNovelFile(filePath) {
   const text = await fs.readFile(filePath, 'utf8');
   if ((ext === '.html' || ext === '.htm') && chatboxParser.isLikelyChatboxHtml(text)) {
     const transcript = chatboxParser.parseChatboxHtml(text);
-    if (!transcript.messages.some((msg) => msg.role === 'assistant')) {
-      throw new Error('Chatbox HTML 中没有可整理的 assistant 回复');
+    if (!transcript.messages.some((msg) => String(msg.content || '').trim())) {
+      throw new Error('Chatbox HTML 中没有可整理的对话正文');
     }
     const extracted = await chatboxDraftExtractor.extractFinalDraftFromChatbox(transcript);
     const analysisHints = chatboxParser.buildAnalysisHints(transcript);
@@ -211,6 +157,7 @@ async function parseNovelFile(filePath) {
           sessionTitles: transcript.sessionTitles,
           extractedAt: new Date().toISOString(),
           notes: extracted.notes || '',
+          selectionAudit: extracted.selectionAudit,
           analysisHintChars: analysisHints.length,
         },
       },
@@ -227,13 +174,14 @@ async function parseNovelFiles(filePaths) {
   const mergedImportMeta = {};
   const sorted = [...filePaths].sort((a, b) => a.localeCompare(b));
 
-  for (const fp of sorted) {
+  for (const [sourceIndex, fp] of sorted.entries()) {
     const result = await parseNovelFile(fp);
-    if (result.metadata?.title && !metadata.title) metadata = result.metadata;
+    if (result.metadata?.title && !metadata.title) metadata = { ...result.metadata, analysisHints: metadata.analysisHints || '' };
     if (result.metadata?.analysisHints) {
-      metadata.analysisHints = [metadata.analysisHints, result.metadata.analysisHints].filter(Boolean).join('\n\n---\n\n');
+      metadata.analysisHints = [metadata.analysisHints, `# 导入来源 ${sourceIndex + 1} · ${path.basename(fp)}\n\n${result.metadata.analysisHints}`].filter(Boolean).join('\n\n---\n\n');
     }
     if (result.metadata?.importMeta) {
+      mergedImportMeta.selectionAudits = [...(mergedImportMeta.selectionAudits || []), ...(result.metadata.importMeta.selectionAudit ? [result.metadata.importMeta.selectionAudit] : [])];
       mergedImportMeta.sourceType = mergedImportMeta.sourceType || result.metadata.importMeta.sourceType;
       mergedImportMeta.messageCount = (mergedImportMeta.messageCount || 0) + (result.metadata.importMeta.messageCount || 0);
       mergedImportMeta.extractedAt = mergedImportMeta.extractedAt || result.metadata.importMeta.extractedAt;

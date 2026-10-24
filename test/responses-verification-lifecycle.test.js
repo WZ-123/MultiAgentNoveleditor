@@ -75,7 +75,7 @@ async function main() {
     await assert.rejects(service.verifyModel({ ...args, signal: cancelController.signal }), { code: 'setup_cancelled' });
     clean(service);
     assert.deepEqual(await status(), cancelBaseline, 'cancelled probe must not change verification');
-    await config.updateModelVerification({ ...args, ok: true });
+    await config.updateModelVerification({ ...args, ok: true, credentialRevision: (await config.credentialSecret('key')).revision });
     await config.setActive({ connectionId: 'test', modelId: 'deepseek-v4-flash', reasoningEffort: 'none' });
     service = make();
     service.oneShotTimeoutMs = 20;
@@ -115,17 +115,22 @@ async function main() {
     await config.saveConnection({ ...rotatedRoute.connection, baseUrl: 'http://127.0.0.1:2' });
     await assert.rejects(config.updateModelVerification({ ...args, ok: true, credentialRevision: rotatedRoute.credentialRevision, expectedConnection: rotatedRoute.connection }), { code: 'verification_obsolete' });
     const freshRoute = await config.connectionRoute('test', 'deepseek-v4-flash');
+    // A queued edit cannot run between verification's identity check and commit.
     const secretStore = require('../src/main/store/secrets');
     const originalGetSecretStatus = secretStore.getSecretStatus;
+    let edit;
     secretStore.getSecretStatus = async (...values) => {
       const result = await originalGetSecretStatus(...values);
-      await config.saveConnection({ ...freshRoute.connection, baseUrl: 'http://127.0.0.1:3' });
+      edit = config.saveConnection({ ...freshRoute.connection, baseUrl: 'http://127.0.0.1:3' });
       return result;
     };
     try {
-      await assert.rejects(config.updateModelVerification({ ...args, ok: true, credentialRevision: freshRoute.credentialRevision, expectedConnection: freshRoute.connection }), { code: 'model_config_stale' });
-      assert.equal((await config.load()).connections[0].baseUrl, 'http://127.0.0.1:3');
+      await config.updateModelVerification({ ...args, ok: true, credentialRevision: freshRoute.credentialRevision, expectedConnection: freshRoute.connection });
     } finally { secretStore.getSecretStatus = originalGetSecretStatus; }
+    await assert.rejects(edit, { code: 'model_config_stale' });
+    await config.saveConnection({ ...freshRoute.connection, baseUrl: 'http://127.0.0.1:3' });
+    assert.equal((await config.load()).connections[0].baseUrl, 'http://127.0.0.1:3');
+    assert.equal((await status()).responses, 'unknown');
     service = make();
     service._ensureProcess = async () => ({ request: async () => ({}) });
     service._resumeThread = async () => { throw new Error('reused old exec history'); };

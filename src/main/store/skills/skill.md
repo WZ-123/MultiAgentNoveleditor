@@ -95,7 +95,7 @@ IMPORTANT: The work name MUST be in the query. Without it, same-name characters 
 
 ## Data Merge Rules
 
-- Novel data takes priority: if the character card already has a field, append web data as reference, do not overwrite
+- Keep existing novel facts intact. Offer web facts as separate sourced candidates for field review; do not append reference prose to existing fields. Keep useful facts, evidence and qualifications while removing redundant or lyrical wording; never invent missing facts.
 - Only fill empty fields with web data
 - Write _enrichmentSource on every enrichment (format: sphere=east-asian-cn sources=moegirl,bing)
 - Write _enrichmentStatus: success | extract-empty | search-failed | fetch-failed | extract-failed | skipped

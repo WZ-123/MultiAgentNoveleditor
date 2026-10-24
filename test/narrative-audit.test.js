@@ -49,7 +49,9 @@ test('uncertainties are delivered as limitations rather than fabricated graph co
 });
 test('resolution schema selects actual prior identities and requires before/after edit references',()=>{
  const schema=makeReviewSchema({...bundle,priorFindings:[{issueId:'time:chapter:one'}]});
- assert.deepEqual(schema.properties.resolutions.items.properties.issueId.enum,['time:chapter:one','__none__']);
+ assert.deepEqual(schema.properties.resolutions.items.properties.issueId.enum,['time:chapter:one']);
+ assert.equal(schema.properties.resolutions.maxItems,1);
+ assert.equal(makeReviewSchema(bundle).properties.resolutions.maxItems,0,'no prior issue permits no resolution rows');
  assert.ok(schema.properties.resolutions.items.required.includes('changes'));
  assert.ok(schema.properties.resolutions.items.properties.kind.enum.includes('unresolved'),'an unresolved assessment must not be forced into a closing state');
 });

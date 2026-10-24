@@ -3,11 +3,11 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FileText, Upload, AlertTriangle, Check, X, FolderOpen, Loader2, Sparkles, User, Globe, Book, Pen, Shield, Clock } from 'lucide-react';
 import { ConflictReportPanel } from './ConflictReportPanel.jsx';
 
-export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelId, onImportComplete, onEnterMergeMode }) {
+export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelId, initialScan, onImportComplete, onEnterMergeMode }) {
   const mana = typeof window !== 'undefined' ? window.mana : null;
 
   const [factReviewId, setFactReviewId] = useState(null);
-  const [step, setStep] = useState('select'); // select | parse | target | fanwork-check | pick-dir | confirm | done | analysis | analysis-done | character-review | duplicate
+  const [step, setStep] = useState('select'); // select | target | pick-dir | confirm | done | analysis | analysis-done | duplicate
   const [filePaths, setFilePaths] = useState([]);
   const [parsed, setParsed] = useState(null);
   const [targetMode, setTargetMode] = useState('new');
@@ -18,6 +18,7 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
   const [importRun, setImportRun] = useState(null);
   const [recoverableRuns, setRecoverableRuns] = useState([]);
   const [submitting, setSubmitting] = useState(false);
+  const [openingProject, setOpeningProject] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisTasks, setAnalysisTasks] = useState([]); // [{ id, label, status }, ...]
@@ -28,12 +29,6 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
   const [projectName, setProjectName] = useState('');
   const [projectParentDir, setProjectParentDir] = useState('');
   const [duplicateInfo, setDuplicateInfo] = useState(null); // { isDuplicate, existingImportId, existingTitle, existingImportedAt }
-  // Fanwork detection & character review
-  const [fanworkMeta, setFanworkMeta] = useState({ hasFanwork: null, referencedWorks: ['', '', ''] });
-  const [characterMarks, setCharacterMarks] = useState([]);
-  const [enrichProgress, setEnrichProgress] = useState(null);
-  const [enriching, setEnriching] = useState(false);
-  const [aiFanworkSuggestion, setAiFanworkSuggestion] = useState(null); // { isFanwork, referencedWorks }
   const unsubscribeRef = useRef(null);
   const runIdSetRef = useRef(null);
   const chaptersRef = useRef([]); // persist chapter data across re-renders
@@ -50,6 +45,7 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
     setImportResult(null);
     setImportRun(null);
     setSubmitting(false);
+    setOpeningProject(false);
     setCancelling(false);
     setRecoverableRuns([]);
     setAnalyzing(false);
@@ -61,18 +57,19 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
     setProjectName('');
     setProjectParentDir('');
     setDuplicateInfo(null);
-    setFanworkMeta({ hasFanwork: null, referencedWorks: ['', '', ''] });
-    setCharacterMarks([]);
-    setEnrichProgress(null);
-    setEnriching(false);
-    setAiFanworkSuggestion(null);
     if (unsubscribeRef.current) { unsubscribeRef.current(); unsubscribeRef.current = null; }
     runIdSetRef.current = null;
     chaptersRef.current = [];
   }, []);
 
   useEffect(() => {
-    if (isOpen) reset();
+    if (isOpen) {
+      reset();
+      if (initialScan) {
+        if (initialScan.novelId !== activeNovelId) setError('扫描目标已变化，请重新选择章节');
+        else handleScanExisting(initialScan);
+      }
+    }
   }, [isOpen, reset]);
 
   useEffect(() => {
@@ -86,13 +83,19 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
   async function showCompleted(snapshot) {
     setImportRun(snapshot); setAnalyzing(false); setError('');
     const result = snapshot.result;
-    if (result?.id) {
-      await mana.novel.open(result.id);
-      if (mana.config?.setApp) await mana.config.setApp({ lastNovelId: result.id });
-      setImportResult((prev) => ({ ...prev, importId: snapshot.importId, runId: snapshot.runId, promotedId: result.id, title: result.title }));
-      if (onImportComplete) await onImportComplete({ ...result, chapters: chaptersRef.current });
-    }
+    // Saved authority is sufficient for the success view. Temporary material
+    // and opening the editor are separate, fallible follow-up operations.
+    setImportResult((prev) => ({ ...prev, importId: snapshot.importId, runId: snapshot.runId, promotedId: result?.id, title: result?.title,
+      chapterCount: prev?.chapterCount ?? snapshot.checkpoints?.find((item) => item.phase === 'staged')?.chapterCount ?? chaptersRef.current.length }));
     setStep('done');
+    setOpeningProject(true);
+    try {
+      if (result?.id) {
+        await mana.novel.open(result.id);
+        if (mana.config?.setApp) await mana.config.setApp({ lastNovelId: result.id });
+        if (onImportComplete) await onImportComplete({ ...result, chapters: chaptersRef.current });
+      }
+    } finally { setOpeningProject(false); }
   }
 
   async function handleResumeImport() {
@@ -119,6 +122,21 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
     } catch (err) {
       setError(err?.message || String(err));
     }
+  }
+
+  async function handleScanExisting(request = { novelId: activeNovelId }) {
+    if (!request.novelId || !mana?.import?.scanExisting) return;
+    setLoading(true); setError('');
+    try {
+      const snapshot = await mana.import.scanExisting(request.novelId, request.chapterNames ? { chapterNames: request.chapterNames } : {});
+      setImportRun(snapshot);
+      if (snapshot.state !== 'staged') throw new Error(snapshot.error?.message || '章节扫描准备未完成');
+      setTargetMode('existing'); setTargetNovelId(request.novelId);
+      setImportResult({ importId: snapshot.importId, runId: snapshot.runId });
+      setStep('analysis');
+      await handleStartAnalysis(snapshot.runId);
+    } catch (err) { setError(err.message || String(err)); }
+    finally { setLoading(false); }
   }
 
   async function handleParse() {
@@ -162,7 +180,6 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
       const snapshot = await mana.import.start({
         filePaths,
         parsed,
-        metadata: { fanwork: fanworkMeta },
         targetNovelId: targetMode === 'existing' ? targetNovelId : null,
         target: targetMode === 'new' ? { title: projectName.trim(), dir: getComputedProjectDir() } : null,
       });
@@ -213,14 +230,8 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
       setImportRun(snapshot);
       if (snapshot.state === 'cancelled') { setError(''); setStep('cancelled'); return null; }
       if (snapshot.state !== 'completed') throw new Error(snapshot.error?.message || '项目 promotion 未完成');
-      const result = snapshot.result;
-      if (result?.id) {
-        await mana.novel.open(result.id);
-        if (mana.config?.setApp) {
-          await mana.config.setApp({ lastNovelId: result.id });
-        }
-      }
-      return result;
+      await showCompleted(snapshot);
+      return snapshot.result;
     } catch (err) {
       setError(err?.message || String(err));
       setStep('analysis-done');
@@ -228,10 +239,11 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
     } finally { setSubmitting(false); }
   }
 
-  async function handleStartAnalysis(runId) {
+  async function handleStartAnalysis(runId, retry = false) {
     if (!mana?.import?.resume || !runId) return;
     setAnalyzing(true);
     setError('');
+    if (retry) { setFactReviewId(null); setStep('analysis'); }
 
     const taskDefs = [
       { id: 'characters', label: '提取角色信息' },
@@ -246,7 +258,7 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
 
     try {
       // Step 1: start all subagents, get runIds
-      let snapshot = await mana.import.resume(runId);
+      let snapshot = retry ? (await mana.import.analyze(runId, { retry: true })).importRun : await mana.import.resume(runId);
       setImportRun(snapshot);
       if (snapshot.state === 'cancelled') { setStep('cancelled'); return; }
       if (snapshot.state === 'interrupted' || snapshot.state === 'failed') throw new Error(snapshot.error?.message || '分析启动失败');
@@ -337,61 +349,17 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
         unsubscribeRef.current = null;
       }
 
-      if (result.status === 'partial') { setStep('analysis-done'); return; }
-
-      // After analysis: if fanwork, go to character-review; else auto-promote as before
-      if (fanworkMeta.hasFanwork === true) {
-        // Load AI-suggested fanwork info from world/meta.json as defaults
-        try {
-          const staging = await mana.import.getStaging(snapshot.importId);
-          if (staging?.novelMeta?.fanwork) {
-            const saved = staging.novelMeta.fanwork;
-            if (saved.hasFanwork !== null) {
-              setFanworkMeta(saved);
-            }
-          }
-          // Also read world meta for AI suggestions
-          const worldMeta = staging?.worldMeta;
-          if (worldMeta?.isFanwork != null) {
-            setAiFanworkSuggestion({
-              isFanwork: worldMeta.isFanwork,
-              referencedWorks: worldMeta.referencedWorks || [],
-            });
-          }
-        } catch { /* ignore */ }
-        // Load characters for review
-        await loadCharactersForReview(snapshot.importId);
-        setStep('character-review');
-      } else {
-        // Original novel or user chose to skip: auto-promote as before
-        if (targetMode === 'new' && projectParentDir && projectName.trim()) {
-          const promoted = await handlePromoteToNovel(snapshot.importId);
-          if (promoted) {
-            setImportResult((prev) => ({ ...prev, promotedId: promoted.id }));
-            if (onImportComplete) {
-              onImportComplete({
-                ...promoted,
-                chapters: chaptersRef.current,
-              });
-            }
-            setStep('done');
-          }
-        } else {
-          setStep('analysis-done');
-        }
-      }
+      // All candidates stay behind the same review and explicit commit step.
+      setStep('analysis-done');
     } catch (err) {
       setError(err?.message || String(err));
+    } finally {
+      setAnalyzing(false);
     }
-    setAnalyzing(false);
   }
 
   async function handleContinueAfterAnalysis() {
-    if (fanworkMeta.hasFanwork === true && importResult?.importId) {
-      await loadCharactersForReview(importResult.importId);
-      setStep('character-review');
-      return;
-    }
+    if (factReviewId || analysisResult?.reviewState === 'review') return;
     if (targetMode === 'existing') {
       await handleDetectConflicts();
       return;
@@ -400,7 +368,6 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
     const promoted = await handlePromoteToNovel(importResult.importId);
     if (!promoted?.id) return;
     setImportResult((previous) => ({ ...previous, promotedId: promoted.id }));
-    if (onImportComplete) await onImportComplete({ ...promoted, chapters: chaptersRef.current });
     setStep('done');
   }
 
@@ -409,110 +376,7 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
       setError('请选择一个现有项目');
       return;
     }
-    setStep('fanwork-check');
-  }
-
-  function handleFanworkCheckNext() {
-    if (targetMode === 'existing') {
-      setStep('confirm');
-    } else {
-      setStep('pick-dir');
-    }
-  }
-
-  async function loadCharactersForReview(importId) {
-    if (!mana?.import?.getStagingCharacters) return;
-    try {
-      const chars = await mana.import.getStagingCharacters(importId);
-      // Initialize character marks with defaults
-      const marks = (chars || []).map((ch) => ({
-        id: ch.id || ch.name || String(Math.random()),
-        name: ch.name || ch.id || '?',
-        isOriginal: typeof ch.isOriginal === 'boolean' ? ch.isOriginal : null,
-        selected: true,
-        sourceWork: ch.isOriginal === false ? (ch.sourceWork || '') : '',
-        data: ch,
-      }));
-      setCharacterMarks(marks);
-    } catch (err) {
-      console.error('[import] loadCharactersForReview failed:', err);
-      setCharacterMarks([]);
-    }
-  }
-
-  async function handleStartEnrichment() {
-    if (!importResult?.importId || !mana?.import?.enrichStagingCharacters) return;
-    const workAssignments = {};
-    for (const m of characterMarks) {
-      if (!m.selected || m.isOriginal !== false) continue;
-      const work = m.sourceWork || fanworkMeta.referencedWorks[0] || '';
-      if (!work) continue;
-      if (!workAssignments[work]) workAssignments[work] = [];
-      workAssignments[work].push(m.id);
-    }
-    if (Object.keys(workAssignments).length === 0) {
-      setError('请至少选择一个二创角色并指定所属作品');
-      return;
-    }
-    setEnriching(true);
-    setError('');
-    try {
-      // Persist the user's origin/work assignments before enrichment. The
-      // backend reads character JSON from staging and must see isOriginal=false.
-      const markedCharacters = characterMarks.map((m) => ({
-        ...m.data,
-        isOriginal: m.isOriginal,
-        sourceWork: m.isOriginal ? '' : (m.sourceWork || ''),
-      }));
-      await mana.import.saveStagingCharacters(importResult.importId, markedCharacters);
-      const result = await mana.import.enrichStagingCharacters(importResult.importId, workAssignments);
-      setEnrichProgress({ runId: result.runId, status: 'done', results: result.results });
-      const pending = await mana.import.listReview(importResult.importId);
-      if (pending.length) setFactReviewId(pending[0].id);
-      // Reload characters after enrichment
-      await loadCharactersForReview(importResult.importId);
-    } catch (err) {
-      setError(`联网补全失败: ${err.message || String(err)}`);
-    }
-    setEnriching(false);
-  }
-
-  function handleSkipEnrichment() {
-    handleCharacterReviewDone();
-  }
-
-  async function handleCharacterReviewDone() {
-    if (!importResult?.importId) return;
-    // Save any manual character markings back to staging
-    const toSave = characterMarks.map((m) => ({
-      ...m.data,
-      isOriginal: m.isOriginal,
-      sourceWork: m.isOriginal ? '' : (m.sourceWork || ''),
-    }));
-    try {
-      await mana.import.saveStagingCharacters(importResult.importId, toSave);
-    } catch (err) {
-      setError(`保存角色审阅失败: ${err.message || String(err)}`);
-      return;
-    }
-    if (targetMode === 'existing') {
-      await handleDetectConflicts();
-      return;
-    }
-    // Promote and finish
-    if (targetMode === 'new' && projectParentDir && projectName.trim()) {
-      const promoted = await handlePromoteToNovel(importResult.importId);
-      if (promoted) {
-        setImportResult((prev) => ({ ...prev, promotedId: promoted.id }));
-        if (onImportComplete) {
-          onImportComplete({ ...promoted, chapters: chaptersRef.current });
-        }
-        setStep('done');
-        return;
-      }
-      return;
-    }
-    setStep('done');
+    setStep(targetMode === 'existing' ? 'confirm' : 'pick-dir');
   }
 
   async function restoreImport(importId) {
@@ -522,6 +386,8 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
     try {
       let snapshot = await mana.import.get(importId);
       setImportRun(snapshot);
+      if (snapshot.state === 'completed') { await showCompleted(snapshot); return; }
+      if (snapshot.state === 'cancelled') { setStep('cancelled'); return; }
       if (!snapshot.importId) {
         setStep('analysis');
         snapshot = await mana.import.resume(snapshot.runId); setImportRun(snapshot);
@@ -543,7 +409,6 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
           setTargetMode('new'); setProjectParentDir(normalizedDir.slice(0, normalizedDir.lastIndexOf('/')));
           setProjectName(snapshot.target.title || normalizedDir.slice(normalizedDir.lastIndexOf('/') + 1));
         }
-        if (existing.novelMeta?.fanwork) setFanworkMeta(existing.novelMeta.fanwork);
         const pendingReviews = await mana.import.listReview(importId);
         if (pendingReviews.length) setFactReviewId(pendingReviews[0].id);
         // Recover the persisted analysis result and target, including partial status.
@@ -621,13 +486,11 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
     onClose();
   }
 
-  function handleNewProject() {
-    // Promote staging to new novel (skip merge)
-    setStep('done');
-  }
-
   if (!isOpen) return null;
 
+  // Durable terminal state wins over a local wizard step while open/config
+  // callbacks are still pending. A saved project must never show a create action.
+  const displayStep = importRun?.state === 'completed' ? 'done' : importRun?.state === 'cancelled' ? 'cancelled' : step;
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="bg-vscode-panel-bg border border-vscode-panel-border rounded-lg shadow-xl w-[640px] max-w-[90vw] max-h-[80vh] flex flex-col">
@@ -661,15 +524,16 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
                 {importRun.allowedActions?.includes('cancel') && <button type="button" data-testid="import-run-cancel" disabled={cancelling} onClick={handleSkipAnalysis} className="text-amber-300">取消导入</button>}
               </div>
               {importRun.state !== 'cancelled' && importRun.error?.message && <div className="mt-1 text-rose-300">{importRun.error.message}</div>}
-              {submitting && <div role="status">正在提交项目，请等待实际保存结果…</div>}
+              {(submitting || openingProject) && <div role="status">{importRun.state === 'completed' ? '项目已保存，正在打开项目…' : '正在提交项目，请等待实际保存结果…'}</div>}
               {cancelling && <div role="status">正在核对取消与保存结果…</div>}
               {importRun.cancelOutcome === 'already_committed' && <div className="text-amber-200">取消请求到达时项目已提交；已保留正式项目与保存回执。</div>}
               {importRun.result?.receipt && <details data-testid="import-promotion-receipt"><summary>查看项目保存回执</summary><pre className="whitespace-pre-wrap break-all">{JSON.stringify(importRun.result.receipt, null, 2)}</pre></details>}
             </div>
           )}
 
-          {step === 'select' && (
+          {displayStep === 'select' && (
             <div className="space-y-3">
+              {activeNovelId && <button type="button" data-testid="scan-existing-chapters" disabled={loading} onClick={() => handleScanExisting()} className="w-full rounded border border-vscode-panel-border p-2 text-blue-300 disabled:opacity-40">{loading ? '正在准备章节扫描…' : '扫描当前小说章节'}</button>}
               {recoverableRuns.length > 0 && <div className="border border-vscode-panel-border rounded p-2 space-y-2"><p>未完成的导入，可从已保存的状态继续：</p>{recoverableRuns.map((run) => <button key={run.runId} type="button" data-testid={`import-restore-${run.runId}`} className="block text-blue-300 underline" disabled={loading} onClick={() => restoreImport(run.runId)}>恢复导入：{run.target?.title || run.sourceFiles?.[0]?.split(/[/\\]/).pop() || '未命名项目'}（{run.state}）</button>)}</div>}
               <p className="text-gray-500">选择要导入的小说文件。支持 Markdown (.md)、纯文本 (.txt)、EPUB (.epub) 和 Chatbox HTML (.html) 格式，可多选。</p>
               <button
@@ -705,7 +569,7 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
             </div>
           )}
 
-          {step === 'target' && parsed && (
+          {displayStep === 'target' && parsed && (
             <div className="space-y-3">
               <div className="text-gray-400">
                 解析完成：共 <span className="text-white font-bold">{parsed.chapters.length}</span> 章
@@ -716,15 +580,26 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
                   <span>，作者：{parsed.metadata.author}</span>
                 )}
               </div>
-              <div className="border border-vscode-panel-border rounded p-2 max-h-32 overflow-y-auto">
-                {parsed.chapters.slice(0, 10).map((ch, i) => (
-                  <div key={i} className="text-gray-500 truncate py-0.5">
-                    {i + 1}. {ch.title}
-                  </div>
+              <p className="text-amber-300 text-xs">请核对以下正文、章节边界和版本取舍；标题识别及模型选择均需您确认。继续导入表示采用本次预览，取消可保留原项目。</p>
+              {parsed.metadata?.importMeta?.notes && <p className="text-gray-400 text-xs">{parsed.metadata.importMeta.notes}</p>}
+              <div className="border border-vscode-panel-border rounded p-2 max-h-64 overflow-y-auto" data-testid="import-source-preview">
+                {parsed.chapters.map((ch, i) => (
+                  <details key={i} className="text-gray-300 py-1">
+                    <summary className="cursor-pointer">{i + 1}. {ch.title || '未分章正文'}{ch.confident === false ? '（待核对）' : ''}</summary>
+                    <pre className="whitespace-pre-wrap break-words text-xs mt-2">{ch.content}</pre>
+                  </details>
                 ))}
-                {parsed.chapters.length > 10 && (
-                  <div className="text-gray-600">... 还有 {parsed.chapters.length - 10} 章</div>
-                )}
+                {parsed.metadata?.importMeta?.selectionAudits?.map((audit, i) => <details key={i} className="text-gray-400 text-xs">
+                  <summary>版本选择依据 {i + 1}</summary>
+                  {audit.decisions.map((decision, j) => <div key={j} className="mt-2 border-l border-white/10 pl-2">
+                    <p>{({ select: '采用', retract: '撤回', restore: '恢复' })[decision.action]}：{audit.candidates.find(candidate => candidate.id === decision.candidateId)?.title || '正文候选'}</p>
+                    {decision.evidence.map((evidence, k) => <blockquote key={k} className="whitespace-pre-wrap break-words text-gray-300">用户依据：{evidence.quote}</blockquote>)}
+                  </div>)}
+                  {audit.candidates.map(candidate => <details key={candidate.id} className="mt-2">
+                    <summary>候选：{candidate.title || '正文'}（{audit.selected.includes(candidate.id) ? '已采用' : '未采用'}）</summary>
+                    <pre className="whitespace-pre-wrap break-words">{candidate.content}</pre>
+                  </details>)}
+                </details>)}
               </div>
               <div className="space-y-2">
                 <div className="text-gray-400 font-medium">导入目标:</div>
@@ -768,93 +643,7 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
             </div>
           )}
 
-          {step === 'fanwork-check' && (
-            <div className="space-y-3">
-              <div className="text-gray-400">
-                这部小说是否包含二创/同人元素？角色是否来自已有的文艺作品？
-              </div>
-              <div className="space-y-2">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="radio"
-                    name="hasFanwork"
-                    checked={fanworkMeta.hasFanwork === true}
-                    onChange={() => setFanworkMeta((prev) => ({ ...prev, hasFanwork: true }))}
-                  />
-                  <span className="text-gray-300">是，角色来自已有文艺作品（如动漫、游戏、影视、小说）</span>
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="radio"
-                    name="hasFanwork"
-                    checked={fanworkMeta.hasFanwork === false}
-                    onChange={() => setFanworkMeta((prev) => ({ ...prev, hasFanwork: false, referencedWorks: ['', '', ''] }))}
-                  />
-                  <span className="text-gray-300">否，原创作品，所有角色均为原创</span>
-                </label>
-              </div>
-
-              {fanworkMeta.hasFanwork === true && (
-                <div className="space-y-2 border border-vscode-panel-border rounded p-3">
-                  <div className="text-gray-400 font-medium">引用作品列表（每行一个，支持多部作品）：</div>
-                  {aiFanworkSuggestion?.referencedWorks?.length > 0 && (
-                    <div className="text-blue-400 text-[11px]">
-                      AI 检测到可能引用：{aiFanworkSuggestion.referencedWorks.join('、')}（可在下方修改）
-                    </div>
-                  )}
-                  {fanworkMeta.referencedWorks.map((work, i) => (
-                    <input
-                      key={i}
-                      type="text"
-                      value={work}
-                      onChange={(e) => {
-                        const next = [...fanworkMeta.referencedWorks];
-                        next[i] = e.target.value;
-                        setFanworkMeta((prev) => ({ ...prev, referencedWorks: next }));
-                      }}
-                      placeholder={`作品 ${i + 1}（如：碧蓝航线、原神）`}
-                      className="w-full bg-vscode-sidebar border border-vscode-panel-border rounded px-2 py-1.5 text-sm text-gray-200 outline-none focus:border-blue-500"
-                    />
-                  ))}
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setFanworkMeta((prev) => ({ ...prev, referencedWorks: [...prev.referencedWorks, ''] }))}
-                      className="text-blue-400 hover:text-blue-300 text-[11px]"
-                    >
-                      + 添加作品
-                    </button>
-                    {fanworkMeta.referencedWorks.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => setFanworkMeta((prev) => ({ ...prev, referencedWorks: prev.referencedWorks.slice(0, -1) }))}
-                        className="text-gray-500 hover:text-gray-300 text-[11px]"
-                      >
-                        - 移除最后一个
-                      </button>
-                    )}
-                  </div>
-                  <div className="text-gray-600 text-[10px]">
-                    填写原作名称后，系统会在联网补全阶段根据作品名搜索角色信息。若同时引用多部作品，后续步骤需要为每个角色选择所属作品。
-                  </div>
-                </div>
-              )}
-
-              <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setStep('target')} className="px-3 py-1.5 text-gray-400 hover:text-gray-200">上一步</button>
-                <button
-                  type="button"
-                  onClick={handleFanworkCheckNext}
-                  disabled={fanworkMeta.hasFanwork === null}
-                  className="px-3 py-1.5 bg-blue-700 text-white rounded hover:bg-blue-600 disabled:opacity-40"
-                >
-                  下一步
-                </button>
-              </div>
-            </div>
-          )}
-
-          {step === 'duplicate' && duplicateInfo && (
+          {displayStep === 'duplicate' && duplicateInfo && (
             <div className="space-y-3">
               <div className="flex items-start gap-2 text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded p-3">
                 <AlertTriangle size={16} className="shrink-0 mt-0.5" />
@@ -893,7 +682,7 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
             </div>
           )}
 
-          {step === 'pick-dir' && (
+          {displayStep === 'pick-dir' && (
             <div className="space-y-3">
               <div className="text-gray-400">项目名称与保存位置：</div>
               <div>
@@ -938,7 +727,7 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
             </div>
           )}
 
-          {step === 'confirm' && (
+          {displayStep === 'confirm' && (
             <div className="space-y-3">
               <div className="flex items-start gap-2 text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded p-3">
                 <AlertTriangle size={16} className="shrink-0 mt-0.5" />
@@ -964,7 +753,7 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
             </div>
           )}
 
-          {step === 'analysis' && (
+          {displayStep === 'analysis' && (
             <div className="space-y-4">
               <div className="text-gray-200 font-semibold flex items-center gap-2">
                 <Sparkles size={16} />
@@ -1008,141 +797,14 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
             </div>
           )}
 
-          {step === 'character-review' && importResult && (
-            <div className="space-y-3">
-              <div className="flex items-center gap-2 text-gray-200 font-semibold">
-                <User size={16} />
-                <span>角色归属标记（共 {characterMarks.length} 个角色）</span>
-              </div>
-              <div className="text-gray-500 text-[11px]">
-                请为每个角色标记是否为二创角色。若为二创，系统将根据所选作品进行联网补全。
-                {fanworkMeta.referencedWorks.filter(Boolean).length > 1 && ' 因涉及多部作品，每个二创角色需选择具体所属作品。'}
-              </div>
-
-              {/* Batch actions */}
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setCharacterMarks((prev) => prev.map((m) => ({ ...m, isOriginal: true, sourceWork: '' })))}
-                  className="px-2 py-0.5 bg-vscode-sidebar border border-vscode-panel-border rounded text-[11px] text-gray-400 hover:text-gray-200"
-                >
-                  全部设为原创
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCharacterMarks((prev) => prev.map((m) => ({ ...m, isOriginal: false, sourceWork: m.sourceWork || fanworkMeta.referencedWorks.filter(Boolean)[0] || '' })))}
-                  className="px-2 py-0.5 bg-vscode-sidebar border border-vscode-panel-border rounded text-[11px] text-gray-400 hover:text-gray-200"
-                >
-                  全部设为二创
-                </button>
-              </div>
-
-              {/* Character list */}
-              <div className="border border-vscode-panel-border rounded divide-y divide-vscode-panel-border/50 max-h-64 overflow-y-auto">
-                {characterMarks.map((m) => (
-                  <div key={m.id} className="flex items-center gap-2 px-3 py-2 text-xs">
-                    <input
-                      type="checkbox"
-                      checked={m.selected}
-                      onChange={() => setCharacterMarks((prev) => prev.map((x) => x.id === m.id ? { ...x, selected: !x.selected } : x))}
-                      className="accent-blue-500"
-                    />
-                    <span className="flex-1 truncate text-gray-300 font-medium">{m.name}{m.isOriginal === null ? '（归属待确认）' : ''}</span>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <label className="flex items-center gap-1 cursor-pointer">
-                        <input
-                          type="radio"
-                          name={`type-${m.id}`}
-                          checked={m.isOriginal === true}
-                          onChange={() => setCharacterMarks((prev) => prev.map((x) => x.id === m.id ? { ...x, isOriginal: true, sourceWork: '' } : x))}
-                        />
-                        <span className="text-gray-400">原创</span>
-                      </label>
-                      <label className="flex items-center gap-1 cursor-pointer">
-                        <input
-                          type="radio"
-                          name={`type-${m.id}`}
-                          checked={m.isOriginal === false}
-                          onChange={() => setCharacterMarks((prev) => prev.map((x) => x.id === m.id ? { ...x, isOriginal: false, sourceWork: x.sourceWork || fanworkMeta.referencedWorks.filter(Boolean)[0] || '' } : x))}
-                        />
-                        <span className="text-gray-400">二创</span>
-                      </label>
-                    </div>
-                    {m.isOriginal === false && (
-                      <select
-                        value={m.sourceWork}
-                        onChange={(e) => setCharacterMarks((prev) => prev.map((x) => x.id === m.id ? { ...x, sourceWork: e.target.value } : x))}
-                        className="bg-vscode-sidebar border border-vscode-panel-border rounded px-1 py-0.5 text-gray-300 text-[11px] outline-none shrink-0"
-                        disabled={m.isOriginal}
-                      >
-                        <option value="">-- 选择作品 --</option>
-                        {fanworkMeta.referencedWorks.filter(Boolean).map((w, i) => (
-                          <option key={i} value={w}>{w}</option>
-                        ))}
-                      </select>
-                    )}
-                  </div>
-                ))}
-              </div>
-
-              {enrichProgress?.status === 'done' && (
-                <div className="bg-green-900/20 border border-green-700/40 rounded p-2 text-center">
-                  <div className="text-green-400 text-xs font-semibold">
-                    联网补全完成
-                    {enrichProgress.results?.map((r) => ` | ${r.workName}: 正式保存 ${r.written || 0}/${r.count}，冲突 ${r.conflicts?.length || 0}，失败 ${r.failures?.length || 0}`).join('')}
-                  </div>
-                </div>
-              )}
-
-              <div className="flex justify-between items-center">
-                <button
-                  type="button"
-                  onClick={handleSkipEnrichment}
-                  className="px-3 py-1.5 text-gray-500 hover:text-gray-300"
-                >
-                  跳过补全
-                </button>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setStep('analysis-done')}
-                    disabled={enriching}
-                    className="px-3 py-1.5 text-gray-400 hover:text-gray-200 disabled:opacity-40"
-                  >
-                    上一步
-                  </button>
-                  {enrichProgress?.status === 'done' ? (
-                    <button
-                      type="button"
-                      onClick={handleCharacterReviewDone}
-                      className="px-3 py-1.5 bg-blue-700 text-white rounded hover:bg-blue-600"
-                    >
-                      完成导入
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleStartEnrichment}
-                      disabled={enriching || characterMarks.filter((m) => !m.isOriginal && m.selected && m.sourceWork).length === 0}
-                      className="px-3 py-1.5 bg-amber-700 text-white rounded hover:bg-amber-600 disabled:opacity-40 flex items-center gap-1"
-                    >
-                      {enriching ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
-                      {enriching ? '补全中...' : '开始联网补全角色信息'}
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {factReviewId && importResult?.importId && <FactReviewDialog api={mana.import} ownerId={importResult.importId} reviewId={factReviewId} onComplete={async (r) => {
+          {!['done', 'cancelled'].includes(displayStep) && factReviewId && importResult?.importId && <FactReviewDialog api={mana.import} ownerId={importResult.importId} reviewId={factReviewId} onRetry={analysisResult?.domains?.some(d => d.status !== 'complete') ? () => handleStartAnalysis(importRun.runId, true) : undefined} onComplete={async (r) => {
             setFactReviewId(null);
             if (r.state === 'cancelled') { setError('候选事实已拒绝，继续导入将保留原资料。'); }
             const pending = await mana.import.listReview(importResult.importId);
             if (pending.length) setFactReviewId(pending[0].id);
             else { const staged = await mana.import.getStaging(importResult.importId); setAnalysisResult((prev) => ({ ...prev, ...(staged.analysis || {}), reviewState: r.state })); }
           }} />}
-          {step === 'analysis-done' && importResult && (
+          {displayStep === 'analysis-done' && importResult && (
             <div className="space-y-3">
               <div className={`flex items-center gap-2 ${analysisResult?.status === 'partial' ? 'text-amber-300' : 'text-green-400'}`}>
                 <Check size={16} />
@@ -1151,6 +813,7 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
               {analysisResult?.status === 'partial' && (
                 <div className="text-amber-300 text-xs border border-amber-800 p-3 rounded" data-testid="import-partial-analysis">
                   分析仅部分完成。未完整的类别保留原资料；请审阅后决定是否继续导入。
+                  {analysisResult.domains?.some(d => d.status !== 'complete') && <button type="button" disabled={analyzing} className="block underline" onClick={() => handleStartAnalysis(importRun.runId, true)}>重试未完成的分析</button>}
                   {analysisResult.reviewState === 'review' && <button type="button" className="underline" onClick={() => setFactReviewId(analysisResult.reviewId)}>继续逐项审阅候选事实</button>}
                   {(analysisResult.domains || []).filter((d) => d.status !== 'complete').map((d) => (
                     <div key={d.taskId}>{{ characters: '角色', factions: '势力', timeline: '时间线', world: '世界观', outline: '大纲', style: '文风' }[d.taskId] || d.taskId}: {d.status === 'failed' ? '失败' : '部分结果'} {(d.errors || []).map((e) => e.error).join('；')}</div>
@@ -1183,25 +846,25 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
                 <button
                   type="button"
                   onClick={handleContinueAfterAnalysis}
-                  disabled={submitting || loading || importRun?.state === 'cancelled'}
+                  disabled={submitting || loading || !!factReviewId || analysisResult?.reviewState === 'review' || importRun?.state === 'cancelled'}
                   className="w-full px-3 py-1.5 bg-amber-700 text-white rounded hover:bg-amber-600 disabled:opacity-40"
                 >
-                  {fanworkMeta.hasFanwork === true ? '下一步 → 角色归属标记' : (loading ? '检测中...' : '继续 → 冲突检测与合并模式')}
+                  {loading ? '检测中...' : '继续 → 冲突检测与合并模式'}
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={handleContinueAfterAnalysis}
-                  disabled={submitting || loading || importRun?.state === 'cancelled'}
+                  disabled={submitting || loading || !!factReviewId || analysisResult?.reviewState === 'review' || importRun?.state === 'cancelled'}
                   className="w-full px-3 py-1.5 bg-blue-700 text-white rounded hover:bg-blue-600"
                 >
-                  {fanworkMeta.hasFanwork === true ? '下一步 → 角色归属标记' : '审阅后创建项目'}
+                  审阅后创建项目
                 </button>
               )}
             </div>
           )}
 
-          {step === 'done' && importResult && (
+          {displayStep === 'done' && importResult && (
             <div className="space-y-3">
               <div className="flex items-center gap-2 text-green-400">
                 <Check size={16} />
@@ -1209,13 +872,13 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
               </div>
               <div className="text-gray-400 space-y-1">
                 <div>共 <span className="text-white">{importResult.chapterCount}</span> 章已成功导入。</div>
-                {targetMode === 'new' && importResult.promotedId ? (
+                {!importRun?.targetNovelId && (importRun?.result?.id || importResult.promotedId) ? (
                   <div>
-                    新项目「<span className="text-white">{importRun?.result?.title || importResult.title || parsed?.metadata?.title || '导入的小说'}</span>」已创建并打开，可以直接在编辑器中查看和编辑章节内容。
+                    新项目「<span className="text-white">{importRun?.result?.title || importResult.title || parsed?.metadata?.title || '导入的小说'}</span>」已创建，保存结果见回执；可以在编辑器中查看和编辑章节内容。
                   </div>
-                ) : targetMode === 'existing' ? (
+                ) : (importRun?.targetNovelId || targetMode === 'existing') ? (
                   <div>
-                    临时项目已创建，可以在下一步进行冲突检测与合并。
+                    项目资料已保存，保存结果见本次回执。
                   </div>
                 ) : (
                   <div>
@@ -1223,14 +886,19 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
                   </div>
                 )}
               </div>
-              <div className="flex justify-end">
-                <button type="button" onClick={() => { onClose(); }} className="px-3 py-1.5 bg-blue-700 text-white rounded hover:bg-blue-600">完成</button>
+              <p className="text-gray-400 text-xs">需要联网补全人设时，可到角色卡单独或批量启动。</p>
+              <div className="flex justify-end gap-3">
+                {importRun?.result?.id && <button type="button" disabled={loading || submitting || openingProject} onClick={async () => {
+                  setLoading(true);
+                  try { await showCompleted(importRun); } catch (err) { setError(err.message); } finally { setLoading(false); }
+                }} className="text-blue-300 disabled:opacity-40">打开已保存项目</button>}
+                <button type="button" disabled={loading || submitting || openingProject} onClick={() => { onClose(); }} className="px-3 py-1.5 bg-blue-700 text-white rounded hover:bg-blue-600 disabled:opacity-40">完成</button>
               </div>
             </div>
           )}
-          {step === 'cancelled' && <div className="space-y-3" data-testid="import-cancelled"><p>导入已取消，未创建正式项目。暂存资料仍保留，可重新发起一次导入。</p><button type="button" onClick={onClose}>关闭</button></div>}
+          {displayStep === 'cancelled' && <div className="space-y-3" data-testid="import-cancelled"><p>导入已取消，未创建正式项目。暂存资料仍保留，可重新发起一次导入。</p><button type="button" onClick={onClose}>关闭</button></div>}
 
-          {step === 'conflict-report' && conflictSummary && (
+          {displayStep === 'conflict-report' && conflictSummary && (
             <ConflictReportPanel
               conflicts={conflicts}
               summary={conflictSummary}
@@ -1240,7 +908,6 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
                   onEnterMergeMode(importResult.importId, targetNovelId);
                 }
               }}
-              onNewProject={handleNewProject}
               onDiscard={handleDiscardImport}
             />
           )}

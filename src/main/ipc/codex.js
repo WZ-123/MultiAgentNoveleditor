@@ -50,7 +50,15 @@ function registerCodexIpc() {
   ipcMain.handle('mana:codex:accountLogin', safe(async (payload) => {
     const result = await service.accountLogin(payload);
     const url = result.authUrl || result.verificationUrl;
-    if (url) await shell.openExternal(url);
+    if (url) {
+      // Only ever hand http(s) URLs to the OS opener.
+      let safeUrl = null;
+      try {
+        const parsed = new URL(String(url));
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') safeUrl = parsed.toString();
+      } catch { /* invalid URL: skip opening */ }
+      if (safeUrl) await shell.openExternal(safeUrl);
+    }
     return result;
   }));
   ipcMain.handle('mana:codex:accountCancel', safe((payload) => service.accountCancel(payload)));
@@ -65,6 +73,8 @@ function registerCodexIpc() {
   ipcMain.handle('mana:codex:getConversationState', safe((payload) => service.getConversationState(payload)));
   ipcMain.handle('mana:codex:getRunState', safe((payload) => service.getRunState(payload)));
   ipcMain.handle('mana:codex:getResourceContext', safe((payload) => service.getResourceContext(payload)));
+  ipcMain.handle('mana:codex:setExecutionMode', safe(payload=>service.setExecutionMode(payload)));
+  ipcMain.handle('mana:codex:getRoleplayRecord', safe(payload=>service.getRoleplayRecord(payload)));
   ipcMain.handle('mana:codex:interrupt', safe((payload) => service.interrupt(payload)));
   ipcMain.handle('mana:codex:resolveConfirmation', safe((payload) => service.resolveConfirmation(payload)));
   ipcMain.handle('mana:codex:getWritingAuthorization', safe((payload) => service.getWritingAuthorization(payload)));

@@ -18,7 +18,11 @@ const { getSessionManager } = require('./src/main/license/sessionManager.js');
 const { getRendererDevOrigin } = require('./src/main/lan/rendererDevOrigin.js');
 
 const APP_NAME = 'MultiAgentNovelAssistant';
-const isAutomatedTest = process.argv.some((argument) => String(argument).startsWith('--test-')) || process.env.MANA_AUTOMATED_TEST === '1';
+// Test escape hatches (license skip, renderer root override) must never be
+// reachable in a packaged build: anyone who can launch the binary with
+// environment variables would otherwise bypass license verification.
+const isAutomatedTest = !app.isPackaged
+  && (process.argv.some((argument) => String(argument).startsWith('--test-')) || process.env.MANA_AUTOMATED_TEST === '1');
 const isNativeUiTest = process.argv.includes('--test-codex-native-ui');
 const isResponsesConfigUiTest = process.argv.includes('--test-responses-config-v6');
 const isCodexSubscriptionUiTest = process.argv.includes('--test-codex-subscription-ui');
@@ -31,13 +35,15 @@ if (isAutomatedTest) {
   app.on('web-contents-created', (_event, contents) => contents.setAudioMuted(true));
 }
 
+const rendererRoot = isAutomatedTest && process.env.MANA_TEST_RENDERER_ROOT ? path.resolve(process.env.MANA_TEST_RENDERER_ROOT) : path.join(__dirname, 'dist');
+
 function isTrustedRendererTarget(targetUrl, currentUrl = '') {
   try {
     const target = new URL(targetUrl);
     if (target.protocol === 'file:') {
-      const distRoot = path.resolve(__dirname, 'dist') + path.sep;
+      const distRoot = rendererRoot + path.sep;
       const targetPath = path.resolve(fileURLToPath(target));
-      return targetPath === path.resolve(__dirname, 'dist', 'index.html') || targetPath.startsWith(distRoot);
+      return targetPath === path.join(rendererRoot, 'index.html') || targetPath.startsWith(distRoot);
     }
     if (!currentUrl) return false;
     const current = new URL(currentUrl);
@@ -61,7 +67,7 @@ async function createWindow() {
   const win = new BrowserWindow({
     width: 1200,
     height: 800,
-    show: true,
+    show: !isAutomatedTest,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: !isAutomatedTest },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -75,7 +81,47 @@ async function createWindow() {
     else await win.loadURL('data:text/html;charset=utf-8,<h2>Editor dev server is not configured</h2><p>Please start this project with npm run dev.</p>');
     win.webContents.openDevTools();
   } else {
-    await win.loadFile(path.join(__dirname, 'dist', 'index.html'));
+    await win.loadFile(path.join(rendererRoot, 'index.html'));
+  }
+  if (process.argv.includes('--test-custom-skills-ui')) {
+    try { const result = await require('./test/custom-skills-ui-e2e').runCustomSkillsUi(win); app.exit(result.failed ? 1 : 0); }
+    catch (error) { console.error('TEST_FAIL custom_skills_ui:', error.stack || String(error)); app.exit(1); }
+  }
+  if (process.argv.includes('--test-character-view-layout-ui')) {
+    try { const result = await require('./test/character-view-layout-ui.cjs').runCharacterViewLayoutUi(win); app.exit(result.failed ? 1 : 0); }
+    catch (error) { console.error('TEST_FAIL character_view_layout_ui:', error.stack || String(error)); app.exit(1); }
+  }
+  if (process.argv.includes('--test-character-layout-ui')) {
+    try { const result = await require('./test/character-layout-ui.cjs').runCharacterLayoutUi(win); app.exit(result.failed ? 1 : 0); }
+    catch (error) { console.error('TEST_FAIL character_layout_ui:', error.stack || String(error)); app.exit(1); }
+  }
+  if (process.argv.includes('--test-style-live-ui')) {
+    try { const result = await require('./test/style-live-ui.cjs')(win); app.exit(result.failed ? 1 : 0); }
+    catch (error) { console.error('TEST_FAIL style_live_ui:', error.stack || String(error)); app.exit(1); }
+  }
+  if (process.argv.includes('--test-style-workflow-ui')) {
+    try { const result = await require('./test/style-workflow-ui.cjs')(win); app.exit(result.failed ? 1 : 0); }
+    catch (error) { console.error('TEST_FAIL style_workflow_ui:', error.stack || String(error)); app.exit(1); }
+  }
+  if (process.argv.includes('--test-manual-drafts-ui')) {
+    try { const result = await require('./test/manual-drafts-ui-e2e').runManualDraftsUi(win); app.exit(result.failed ? 1 : 0); }
+    catch (error) { console.error('TEST_FAIL manual_drafts_ui:', error.stack || String(error)); app.exit(1); }
+  }
+  if (process.argv.includes('--test-structure-search-ui')) {
+    try { const result = await require('./test/structure-search-ui-e2e').runStructureSearchUi(win); app.exit(result.failed ? 1 : 0); }
+    catch (error) { console.error('TEST_FAIL structure_search_ui:', error.stack || String(error)); app.exit(1); }
+  }
+  if (process.argv.includes('--test-source-authority-live-ui')) {
+    try { const result = await require('./test/source-authority-live-ui').runSourceAuthorityLiveUi(win); app.exit(result.failed ? 1 : 0); }
+    catch (error) { console.error('TEST_FAIL source_authority_live_ui:', error.stack || String(error)); app.exit(1); }
+  }
+  if (process.argv.includes('--test-source-authority-ui')) {
+    try { const result = await require('./test/source-authority-ui-e2e').runSourceAuthorityUi(win); app.exit(result.failed ? 1 : 0); }
+    catch (error) { console.error('TEST_FAIL source_authority_ui:', error.stack || String(error)); app.exit(1); }
+  }
+  if (process.argv.includes('--test-import-enrichment-live')) {
+    try { const result = await require('./test/import-enrichment-live-ui').runImportEnrichmentLiveUi(win); app.exit(result.failed ? 1 : 0); }
+    catch (error) { console.error('TEST_FAIL import_enrichment_live:', error.stack || String(error)); app.exit(1); }
   }
   if (process.argv.includes('--test-import-saga-ui-regression')) {
     try {

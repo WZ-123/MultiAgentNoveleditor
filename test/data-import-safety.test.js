@@ -8,15 +8,22 @@ const Module = require('node:module');
 const root = require('node:fs').mkdtempSync(path.join(os.tmpdir(), 'mana-data-import-safety-'));
 process.env.MANA_USER_DATA_ROOT = path.join(root, 'user-data');
 const handlers = new Map();
-let capturedRequests = [];
+let capturedRequests = [], capturedSources = [];
 let mode = 'complete', active = 0, peak = 0, contextObserved = false, searchCalls = 0;
 const outputs = {
-  characters: [{ id: 'same', name: '甲', age: '18', evidence: '甲十八岁' }, { id: 'same', name: '乙' }],
+  characters: [{ id: 'same', name: '甲', age: '18', evidence: '甲十八岁' }, { id: 'same-b', name: '乙' }],
   factions: [{ name: '远方同盟', goals: '守护' }], timeline: [{ title: '开门', event: '甲推开门', evidence: '甲推开门' }],
   world: { timeSetting: '纪元十年', location: '河谷', society: '城邦', rules: '不可飞行', isFanwork: true, referencedWorks: ['测试原作'], places: [{ name: '河谷', type: '区域', description: '河岸' }] },
   outline: '## 故事梗概\n\n甲推开门。', style: '## 叙述视角\n\n第三人称。',
 };
 function taskFor(text) {
+  if (text.includes('任务：提取角色。')) return 'characters';
+  if (text.includes('任务：提取组织')) return 'factions';
+  if (text.includes('任务：提取实际发生')) return 'timeline';
+  if (text.includes('任务：提取世界观。')) return 'world';
+  if (text.includes('任务：整理有原文')) return 'outline';
+  if (text.includes('任务：分析原文的叙述')) return 'style';
+  if (text.includes(require('../src/main/import/styleAnalysis').STYLE_INSTRUCTION)) return 'style';
   if (text.includes('以下小说文本中出现了哪些角色')) return 'characters';
   if (text.includes('以下小说文本中出现了哪些势力')) return 'factions';
   if (text.includes('以下小说文本中发生了哪些重要事件')) return 'timeline';
@@ -25,33 +32,57 @@ function taskFor(text) {
   if (text.includes('分析以下小说的写作风格')) return 'style';
   return 'web';
 }
-const provider = { sendMessage: async ({ messages, abortSignal }) => {
+const provider = { sendMessage: async ({ messages, abortSignal, inspectResult, maxTurns, sourceDocuments }) => {
   active++; peak = Math.max(peak, active);
   try {
     await new Promise((resolve) => setTimeout(resolve, 2));
     if (abortSignal?.aborted) throw abortSignal.reason;
-    const text = messages[0].content[0].text, task = taskFor(text);
+    const text = messages[0].content[0].text, styleObservation=text.includes('你是并行文风观察任务'),styleVerification=sourceDocuments?.some(d=>d.name==='observations.txt'),task=styleObservation||styleVerification?'style':taskFor(text);
     capturedRequests.push(text);
     if (text.includes('前面章节已出现的角色：甲')) contextObserved = true;
     if (mode === 'failed') throw new Error('fixture provider failed');
     let output = outputs[task];
     if (task === 'web') output = { appearance: '蓝发，绿眼，身高160cm', hairColor: '蓝发', eyeColor: '绿眼', height: '160cm', personality: '认真严谨且乐于帮助别人，总是在别人遇到困难时主动伸出援手，坚守自己的信念', evidence: {} };
     if (mode === 'long-web' && task === 'web') output.background = text.includes('末页背景原文') ? '末页背景原文' : '';
-    if (mode === 'truncated' && task === 'characters') return { content: [{ type: 'text', text: '[{"id":"x","name":"可恢复"},{"id":"' }] };
+    if (!inspectResult && mode === 'truncated' && task === 'characters') return { content: [{ type: 'text', text: '[{"id":"x","name":"可恢复"},{"id":"' }] };
     if (mode === 'partial' && task === 'world') throw new Error('world task failed');
+    if (mode === 'markdown-only' && !['outline', 'style'].includes(task)) throw new Error('fixture structured domain unavailable');
+    if (inspectResult) {
+      const source = sourceDocuments[0].text; capturedSources.push(source); contextObserved=true;
+      if(styleObservation||styleVerification){const lines=source.split('\n'),line=lines.findIndex(l=>l.trim()&&!l.startsWith('【'))+1;const body=styleObservation?{observations:[{text:'第三人称观察',evidence:{ranges:[[line,line]]}}],authorConstraints:[]}:{data:outputs.style,claims:require('./fixtures/style-profile.cjs').claims(source),authorConstraints:[],evidence:{ranges:[[line,line]]},verification:{status:'supported',sourceChecked:true}};const repair=await inspectResult({text:JSON.stringify(body),threadId:'fixture-style',turnId:'1',items:[{type:'commandExecution',status:'completed'}]});assert.equal(repair,null);return {content:[{type:'text',text:JSON.stringify(body)}]};}
+
+      const quote = source.slice(0,8);
+      const cited = obj => ({...obj,evidence:Object.fromEntries(Object.keys(obj).filter(k=>k!=='evidence').map(k=>[k,{quote}]))});
+      const value = typeof output==='string' ? output : Array.isArray(output) ? output.map(cited) : cited(output);
+      let count=1;
+      for(let round=0;round<maxTurns;round++) {
+        const body = mode==='truncated' && task==='characters' ? '[{"name":"可恢复"},{' : JSON.stringify({data:value,authorConstraints:[],evidence:{quote},verification:{status:'supported',sourceChecked:true}});
+        const next=await inspectResult({text:body,threadId:'fixture-'+task,turnId:String(round),items:[{type:'commandExecution',status:'completed'}]});
+        if(!next)return {content:[{type:'text',text:body}]};
+        capturedRequests.push(next);
+        if(next.startsWith('来源分片 ')){count++;contextObserved=true;}
+      }
+      throw new Error('fixture verification exhausted');
+    }
     return { content: [{ type: 'text', text: typeof output === 'string' ? output : JSON.stringify(output) }] };
   } finally { active--; }
 } };
 const originalLoad = Module._load;
 Module._load = function(request, parent, isMain) {
   if (request === 'electron') return { ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) }, webContents: { getAllWebContents: () => [] } };
+  if (parent?.filename.endsWith('nativeCharacterResearch.js') && request === '../codex-runtime') return {getCodexSessionService:()=>({runOneShot:async request=>{
+    capturedRequests.push(request.text);
+    return require('./fixtures/native-web-candidate').completeResearch(request,mode==='long-web'?{background:'末页背景原文'}:{appearance:'蓝发，绿眼，身高160cm'});
+  }})};
   if (request.endsWith('/nativeProvider')) return { createNativeCodexProvider: async () => ({ provider, tier: 'fixture' }) };
   if (parent?.filename.endsWith('characterEnricher.js') && request === './culturalSphere') return { detectSphere: async () => ({ sphere: 'global', label: 'fixture', source: 'fixture' }), searchLanguage: () => 'zh' };
-  if (parent?.filename.endsWith('characterEnricher.js') && request === './searchEngine') return {
-    searchCharacter: async ({ charName }) => { searchCalls++; if (charName === '失败者') throw new Error('search failed'); return { results: [{ source: 'fixture', title: charName }], errors: [], sourceDetails: [] }; },
-    fetchBestPage: async (results) => ({ title: results[0].title, source: 'fixture', url: 'https://example.invalid/测试原作', text: `${results[0].title} 测试原作 蓝发，绿眼，身高160cm 认真严谨且乐于帮助别人，总是在别人遇到困难时主动伸出援手，坚守自己的信念。`.repeat(8) + (mode === 'long-web' ? '资料段落。'.repeat(6000) + '末页背景原文' : '') }),
-    fetchWebPage: async () => ({ ok: false }), sourcePriority: () => [],
-  };
+  if (parent?.filename.endsWith('characterEnricher.js') && request === '../modelConfig') return {activeRoute:async()=>({connection:{kind:'api',baseUrl:'https://example.invalid'},model:{id:'fixture'}})};
+  if (parent?.filename.endsWith('nativeCharacterResearch.js') && request === './nativeResearchTools') return {createResearchTools:()=>require('./fixtures/native-web-candidate').researchTools(async(tool,args)=>{
+    if(tool==='search_web'){searchCalls++;if(args.query.includes('"name":"失败者"'))throw Error('search failed');}
+    const text='正确角色 测试原作 蓝发，绿眼，身高160cm 认真严谨且乐于帮助别人，总是在别人遇到困难时主动伸出援手，坚守自己的信念。'.repeat(8)+(mode==='long-web'?'资料段落。'.repeat(6000)+'末页背景原文':'');
+    if(tool==='fetch_web')capturedSources.push(text);
+    return {url:'https://example.invalid/测试原作',title:'正确角色',text};
+  })};
   return originalLoad.call(this, request, parent, isMain);
 };
 const data = require('../src/main/store/novelData');
@@ -168,6 +199,12 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     await data.writeCharacter(target.dir, { id: 'old', name: '甲', personality: '用户新编辑' });
     await assert.rejects(updates.commitRegeneration(target.dir, review.reviewId, true), /审阅后资源已变化/);
     assert.equal((await data.readCharacter(target.dir, 'old')).personality, '用户新编辑');
+    const retained = await updates.prepareRegeneration(target.dir, async (_text, context) => {
+      assert.equal(context.existingCharacters.find(c => c.id === 'old').personality, '用户新编辑');
+      return [{id:'old',name:'甲',personality:''}];
+    }, '文本');
+    await updates.commitRegeneration(target.dir, retained.reviewId, true);
+    assert.equal((await data.readCharacter(target.dir, 'old')).personality, '用户新编辑', 'unproposed empty fields retain saved facts');
     const rejected = await updates.prepareRegeneration(target.dir, async () => [{ id: 'model', name: '甲' }], '文本');
     await updates.commitRegeneration(target.dir, rejected.reviewId, false);
     await assert.rejects(updates.commitRegeneration(target.dir, rejected.reviewId, true), /cancelled/);
@@ -176,10 +213,13 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     assert.equal(result.characters, 3); assert.ok(result.receipt.resources.length >= 3);
     assert.equal((await data.readCharacter(target.dir, 'old')).name, '甲');
     assert.ok((await fs.readFile(memory, 'utf8')).includes('kept'));
-    assert.equal((await data.readCharacterIndex(target.dir)).characters.length, 3);
+    assert.equal((await data.readCharacterIndex(target.dir)).characters.length, 5);
+    assert.equal((await data.readCharacter(target.dir, 'old')).personality, '用户新编辑');
+    assert.equal((await data.readCharacter(target.dir, 'other')).name, '旧乙');
+    assert.equal((await data.readCharacter(target.dir, 'model')).name, '甲');
     assert.deepEqual((await updates.commitRegeneration(target.dir, approved.reviewId, true)).receipt, result.receipt);
   });
-  await test('analysis entry bounds total concurrency, uses previous chunks, preserves world and duplicate IDs through promotion', async () => {
+  await test('analysis entry bounds domain concurrency, supplies complete source files and preserves world/identities through promotion', async () => {
     mode = 'complete'; peak = 0;
     const staged = await stage('甲推开门。'.repeat(18000));
     await analyzer.startAnalyses(staged.dir); const result = await analyzer.finalizeAnalyses(staged.dir);
@@ -189,10 +229,19 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     await approveFacts(staged.dir, result.reviewId);
     assert.ok(peak <= 3); assert.ok(contextObserved);
     const cards = await data.listCharacters(staged.dir); assert.equal(cards.length, 2); assert.equal(new Set(cards.map((c) => c.id)).size, 2);
+    const checkedReview = await reviews.get(staged.dir, result.reviewId);
+    const checkedSource = checkedReview.fields.flatMap(field => field.candidates.flatMap(candidate => candidate.sources || [])).find(source => source.sourceFile);
+    assert.match(checkedSource.sourceFile, /^\.mana\/analysis-sources\/[a-f0-9]{64}\.txt$/);
+    const sourceBytes = await fs.readFile(path.join(staged.dir, checkedSource.sourceFile), 'utf8');
+    assert.equal(path.basename(checkedSource.sourceFile, '.txt'), require('../src/main/store/resourceIdentity').contentHashExact(sourceBytes));
     const world = await data.readWorld(staged.dir); for (const word of ['纪元十年', '河谷', '城邦', '不可飞行']) assert.ok(world.lore.includes(word));
     const meta = await data.readWorldMeta(staged.dir); assert.equal(meta.isFanwork, true); assert.deepEqual(meta.referencedWorks, ['测试原作']);
     const promoted = await staging.promoteToNovel(staged.importId, { dir: path.join(root, 'promoted') });
+    assert.equal(await data.readOutlineMaster(promoted.dir), outputs.outline);
+    assert.equal((await require('../src/main/mcp/novelResources').readResource(promoted, 'outline:master')).content, outputs.outline);
+    await assert.rejects(fs.access(path.join(promoted.dir, 'outlines/main.md')), { code: 'ENOENT' });
     assert.deepEqual(await data.readWorld(promoted.dir), world); assert.deepEqual(await data.readWorldMeta(promoted.dir), meta);
+    assert.equal(await fs.readFile(path.join(promoted.dir, checkedSource.sourceFile), 'utf8'), sourceBytes);
     const manifest = JSON.parse(await fs.readFile(path.join(promoted.dir, '.mana', 'import-manifest.json'), 'utf8'));
     assert.ok(manifest.resources.some((item) => item.path === 'world/meta.json'));
   });
@@ -205,7 +254,7 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     const deadline = Date.now() + 10000;
     while (true) {
       const checkpoint = await fs.readFile(progressFile, 'utf8').then(JSON.parse, () => null);
-      if (checkpoint?.chunks?.length >= 2 && checkpoint.chunks.every((c) => c.length === 6)) break;
+      if (Object.keys(checkpoint?.domains || {}).length === 6) break;
       if (Date.now() > deadline) throw new Error('initial source checkpoint missing');
       await new Promise((r) => setTimeout(r, 10));
     }
@@ -213,7 +262,7 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     await write(hints, '原始设定。'.repeat(9000) + '新线索末尾');
     await analyzer.startAnalyses(staged.dir);
     const result = await analyzer.finalizeAnalyses(staged.dir);
-    assert.ok(capturedRequests.some((text) => text.includes('新线索末尾')), 'changed hints must invalidate complete old chunk results');
+    assert.ok(capturedSources.some((text) => text.includes('新线索末尾')), 'changed hints must invalidate complete old chunk results');
     assert.ok(capturedRequests.every((text) => text.length <= 60000));
     assert.ok((await fs.readFile(path.join(staged.dir, '.mana/analysis-source.txt'), 'utf8')).includes('新线索末尾'));
     await write(hints, '审阅期间再次编辑');
@@ -222,15 +271,36 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     await assert.rejects(reviews.finish(staged.dir, review.id, true), { code: 'stale_import_review' });
     assert.equal((await data.listCharacters(staged.dir)).length, 0);
   });
+  await test('only outline and style success still requires independent content decisions and preserves source evidence', async () => {
+    const staged = await stage('作者限定：未知身份不能确定。\n完整来源结尾必须保留。');
+    await write(path.join(staged.dir, 'outlines/outline.md'), '作者原总纲\n');
+    mode = 'markdown-only';
+    try {
+      await analyzer.startAnalyses(staged.dir);
+      const result = await analyzer.finalizeAnalyses(staged.dir);
+      assert.equal(result.reviewState, 'review');
+      const review = await reviews.get(staged.dir, result.reviewId);
+      assert.deepEqual(review.fields.map(f => f.label), ['大纲', '文风']);
+      for (const field of review.fields) assert.ok(field.candidates[0].sources[0].citations.some(c => c.quoteExists && c.sourceStart >= 0));
+      assert.equal(await fs.readFile(path.join(staged.dir, 'outlines/outline.md'), 'utf8'), '作者原总纲\n');
+      await assert.rejects(reviews.finish(staged.dir, review.id, true), { code: 'unresolved_facts' });
+      await reviews.decide(staged.dir, review.id, { 'outlines/outline.md:content': 'reject', 'style/memory.md:content': 0 });
+      await reviews.finish(staged.dir, review.id, true);
+      assert.equal(await fs.readFile(path.join(staged.dir, 'outlines/outline.md'), 'utf8'), '作者原总纲\n');
+      const rawStyle=await data.readStyleMemory(staged.dir),profile=require('../src/main/import/styleProfile').readProfile(rawStyle);assert.equal(profile.body,outputs.style);assert.equal(profile.status,'supported');assert.equal(rawStyle,review.fields.find(f=>f.label==='文风').candidates[0].value);
+    } finally { mode = 'complete'; }
+  });
   await test('all failure never writes empty success; truncated JSON stays partial and keeps original domain', async () => {
     const staged = await stage('长'.repeat(100000));
     await write(path.join(staged.dir, 'world/lore.md'), '旧世界');
     mode = 'failed'; await analyzer.startAnalyses(staged.dir); await assert.rejects(analyzer.finalizeAnalyses(staged.dir), /全部失败/);
     assert.equal((await data.readWorld(staged.dir)).lore, '旧世界');
     mode = 'truncated'; await analyzer.startAnalyses(staged.dir); const partial = await analyzer.finalizeAnalyses(staged.dir);
-    assert.equal(partial.status, 'partial'); assert.equal(partial.domains.find((d) => d.taskId === 'characters').status, 'partial');
+    assert.equal(partial.status, 'partial'); assert.equal(partial.domains.find((d) => d.taskId === 'characters').status, 'failed');
     const recovery = JSON.parse(await fs.readFile(path.join(staged.dir, partial.recoveryFile), 'utf8'));
-    assert.ok(recovery.results.some((r) => r.taskId === 'characters' && r.value?.[0]?.name === '可恢复'));
+    assert.ok(recovery.results.some((r) => r.taskId === 'characters' && r.status === 'failed'));
+    const progress = JSON.parse(await fs.readFile(path.join(staged.dir,'.mana/analysis-progress.json'),'utf8'));
+    assert.ok(progress.rounds.characters.some(r=>r.text.includes('可恢复')));
     assert.equal((await data.listCharacters(staged.dir)).length, 0);
     mode = 'complete';
   });
@@ -242,13 +312,18 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     await write(path.join(staged.dir, 'factions/alliance.json'), JSON.stringify({ id: 'alliance', name: '同盟' }));
     await write(path.join(staged.dir, 'timeline/events.jsonl'), '{"id":"one","event":"抵达"}\n');
     await write(path.join(staged.dir, 'outlines/main.md'), '导入总纲');
+    await write(path.join(staged.dir, 'outlines/outline.md'), '规范导入总纲');
     await write(path.join(staged.dir, 'outlines/volume-001/section-001/chapter-001.md'), '分层章纲');
     await write(path.join(staged.dir, 'style/memory.md'), '导入文风');
     const target = await novels.createNovel({ dir: path.join(root, 'merge-target'), title: '合并目标' });
+    await write(path.join(target.dir, 'outlines/main.md'), '仅旧路径目标总纲');
     await data.writeWorld(target.dir, { lore: '旧世界', places: [{ name: '河谷', description: '旧描述' }] });
     await data.writeStyleMemory(target.dir, '用户文风');
     let merge = require('../src/main/import/mergeEngine');
     const created = await merge.createMergeSession(staged.dir, target.id, target.dir);
+    assert.equal(created.items.filter(item => item.outlineMaster).length, 1);
+    assert.equal(created.items.find(item => item.outlineMaster).relative, 'outlines/main.md');
+    assert.equal(created.items.find(item => item.outlineMaster).leftContent, '规范导入总纲');
     assert.ok(created.items.some((item) => item.type === 'character')); assert.ok(created.items.some((item) => item.relative === 'world/places.json'));
     assert.ok(created.items.some((item) => item.relative === 'chapters/chapter-001.md'));
     for (const item of created.items) await merge.resolveConflict(created.sessionId, item.id, item.relative === 'style/memory.md' ? 'right' : 'left', { userNote: '取舍保留' });
@@ -269,13 +344,34 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     assert.ok(receipt.written >= 5); assert.equal(receipt.novelId, target.id);
     assert.equal((await data.readCharacter(target.dir, 'new')).name, '新人');
     assert.equal((await data.readWorld(target.dir)).places.find((p) => p.name === '河谷').description, '新地点描述');
-    assert.equal(await data.readOutlineMaster(target.dir), '导入总纲');
+    assert.equal(await data.readOutlineMaster(target.dir), '规范导入总纲');
+    assert.equal(await fs.readFile(path.join(target.dir, 'outlines/main.md'), 'utf8'), '规范导入总纲');
+    await assert.rejects(fs.access(path.join(target.dir, 'outlines/outline.md')), { code: 'ENOENT' });
     assert.equal(await data.readOutlineChapter(target.dir, 1, 1, 1), '分层章纲');
     assert.equal(await data.readStyleMemory(target.dir), '用户文风');
     assert.ok((await data.readChapter(target.dir, 'chapter-001.md')).includes('甲推开门'));
     assert.equal(JSON.parse(await fs.readFile(path.join(target.dir, 'factions/alliance.json'), 'utf8')).name, '同盟');
     assert.equal((await data.listTimeline(target.dir)).length, 1);
     assert.deepEqual(await merge.finalizeMerge(created.sessionId), receipt);
+  });
+  await test('merge requires a new explicit review when master authority changes from legacy to canonical', async () => {
+    const staged = await stage();
+    await write(path.join(staged.dir, 'outlines/outline.md'), '已审阅导入总纲');
+    const target = await novels.createNovel({ dir: path.join(root, 'merge-master-switch'), title: '总纲入口切换' });
+    await write(path.join(target.dir, 'outlines/main.md'), '旧入口原文');
+    const merge = require('../src/main/import/mergeEngine');
+    const created = await merge.createMergeSession(staged.dir, target.id, target.dir);
+    for (const item of created.items) await merge.resolveConflict(created.sessionId, item.id, 'left');
+    await write(path.join(target.dir, 'outlines/outline.md'), '作者新增规范入口');
+    await assert.rejects(merge.finalizeMerge(created.sessionId), { code: 'stale_import_review' });
+    const pending = (await merge.getMergeSession(created.sessionId)).items.find(item => item.outlineMaster);
+    assert.equal(pending.status, 'pending'); assert.equal(pending.relative, 'outlines/outline.md');
+    assert.equal(pending.rightContent, '作者新增规范入口');
+    assert.equal(await fs.readFile(path.join(target.dir, 'outlines/main.md'), 'utf8'), '旧入口原文');
+    await merge.resolveConflict(created.sessionId, pending.id, 'left');
+    await merge.finalizeMerge(created.sessionId);
+    assert.equal(await data.readOutlineMaster(target.dir), '已审阅导入总纲');
+    assert.equal(await fs.readFile(path.join(target.dir, 'outlines/main.md'), 'utf8'), '旧入口原文');
   });
   await test('committed storage receipt survives a failed UI checkpoint and never replays over later edits', async () => {
     const folder = path.join(root, 'partial-plan'); await fs.mkdir(folder);
@@ -288,30 +384,27 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     assert.equal((await plans.commitPlan(folder, plan, async () => {})).written, 2);
     assert.equal(await fs.readFile(path.join(folder, 'a.txt'), 'utf8'), 'external');
   });
-  await test('fact conflicts preserve values, relationships and chunk provenance instead of choosing longer', async () => {
-    const merged = merger.mergeCharacters([{ chunkIndex: 0, characters: [{ name: '甲', age: '18', personality: '谨慎', relationships: [{ with: '乙', type: '朋友' }] }] }, { chunkIndex: 1, characters: [{ name: '甲', age: '两百多岁', personality: '非常冲动', relationships: [{ with: '乙', type: '仇敌' }] }] }])[0];
-    assert.equal(merged.age, null); assert.equal(merged._analysisConflicts.age.length, 2); assert.equal(merged.relationships.length, 0); assert.equal(merged._analysisCandidates.age[1].sources[0].chunkIndex, 1);
-  });
   await test('real enrichment entry executes helpers, isolates failures, validates identity and supports cancellation', async () => {
     const initialCalls = searchCalls;
     const cards = [{ id: 'good', name: '正确角色', sourceWork: '测试原作', isOriginal: false }, { id: 'bad', name: '失败者', sourceWork: '测试原作', isOriginal: false }];
     const results = await enricher.enrichCharacters(cards, { isFanwork: true, referencedWorks: ['测试原作'] });
-    assert.equal(results[0]._enrichmentStatus, 'success'); assert.equal(results[1]._enrichmentStatus, 'failed'); assert.ok(searchCalls > initialCalls);
+    assert.equal(results[0]._enrichmentStatus, 'partial'); assert.equal(results[1]._enrichmentStatus, 'failed'); assert.ok(searchCalls > initialCalls);
     const mixedTarget = await novels.createNovel({ dir: path.join(root, 'mixed-enrichment') });
     for (const card of cards) await data.writeCharacter(mixedTarget.dir, card);
     const preparedMixed = await updates.saveEnrichment(mixedTarget.dir, await data.listCharacters(mixedTarget.dir), results);
     assert.equal(preparedMixed.written, 0); assert.equal(preparedMixed.failures.length, 1); assert.equal(preparedMixed.failures[0].characterId, 'bad'); assert.ok(preparedMixed.reviewId);
-    const override = await enricher.enrichCharacters([cards[0]], null, 'zh-CN', { fanworkNameOverride: '测试原作' }); assert.equal(override[0]._enrichmentStatus, 'success');
-    assert.equal(enricher._validateWebInfo('同名角色', '正确作品', { appearance: '合理但错误的设定' }, { title: '同名角色', text: '其他作品' }), false);
-    const grounded = enricher._groundWebInfo({ hairColor: '红发', appearance: '模型虚构', evidence: {} }, '原文只有蓝发'); assert.equal(grounded.hairColor, ''); assert.equal(grounded.appearance, '');
+    const override = await enricher.enrichCharacters([cards[0]], null, 'zh-CN', { fanworkNameOverride: '测试原作' }); assert.equal(override[0]._enrichmentStatus, 'partial');
+    assert.equal(enricher._validateWebInfo,undefined,'legacy field identity gate removed');
+    const invalid=require('./fixtures/native-web-candidate').candidate({name:'甲'},{hairColor:{value:'红发',quotes:['不存在的引文']}},'原文只有蓝发');
+    assert.equal(invalid.hairColor,undefined);assert.equal(invalid._proposedFacts.hairColor[0].sources[0].quoteExists,false);
     const controller = new AbortController(); const cancelled = enricher.enrichCharacters(cards, null, 'zh-CN', { fanworkNameOverride: '测试原作', abortSignal: controller.signal }); controller.abort(new DOMException('cancelled', 'AbortError'));
     await assert.rejects(cancelled, /cancelled/);
   });
-  await test('web extraction covers the fetched page tail in bounded requests and retains unconfirmed provenance', async () => {
+  await test('native dynamic reading covers the full page tail in bounded prompts and retains unconfirmed provenance', async () => {
     mode = 'long-web'; capturedRequests = [];
     const result = await enricher.enrichCharacters([{ id: 'tail', name: '正确角色', sourceWork: '测试原作', isOriginal: false }], null, 'zh-CN', { fanworkNameOverride: '测试原作' });
     assert.ok(result[0]._proposedFacts?.background?.some((p) => p.value === '末页背景原文'));
-    assert.ok(capturedRequests.some((text) => text.includes('末页背景原文')));
+    assert.ok(capturedSources.some((text) => text.includes('末页背景原文')));
     assert.ok(capturedRequests.every((text) => text.length + 6 <= 60000));
     mode = 'complete';
   });
@@ -334,6 +427,16 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     const service = new ImportSagaService(); mode = 'partial';
     let run = await service.start({ parsed: { chapters: [{ title: '甲', content: '甲推开门。'.repeat(30) }] } });
     run = await service.resume(run.runId); run = await service.resume(run.runId); assert.equal(run.state, 'review'); assert.equal(run.analysisResult.status, 'partial');
+    const stagedRoot = path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging', run.importId);
+    const oldReview = (await reviews.list(stagedRoot))[0];
+    mode = 'complete';
+    const retryStart = await handlers.get('mana:import:analyze')(null, { importId: run.importId, retry: true });
+    assert.equal(retryStart.ok, true); assert.equal(retryStart.value.importRun.state, 'analyzing');
+    run = await service.resume(run.runId);
+    assert.ok(run.analysisResult.domains.every(domain => domain.status === 'complete'));
+    assert.equal((await reviews.get(stagedRoot, oldReview.id)).state, 'superseded');
+    assert.equal((await reviews.list(stagedRoot)).length, 1);
+    await assert.rejects(reviews.decide(stagedRoot, oldReview.id, {}), /closed/);
     const target = await novels.createNovel({ dir: path.join(root, 'saga-merge') });
     await assert.rejects(service.createMerge(run.runId, target.id), { code: 'unresolved_facts' });
     for (const review of await reviews.list(path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging', run.importId))) await approveFacts(review.root, review.id);

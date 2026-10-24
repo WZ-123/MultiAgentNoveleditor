@@ -33,6 +33,7 @@ async function main() {
 
   const mana = {
     novel: {
+      commitManualDraft: async (_id, draft) => require('../src/main/store/manualDrafts').commitManualDraft(novelDir, draft),
       listCharacters: async () => novelData.listCharacters(novelDir),
       writeCharacter: async (_id, character) => novelData.writeCharacter(novelDir, character),
       deleteCharacter: async (_id, charId) => novelData.deleteCharacter(novelDir, charId),
@@ -59,9 +60,10 @@ async function main() {
       mana,
       novelId,
       dataType: 'characters',
+      draft: { id: 'test-characters', novelId, dataType: 'characters', revision: 0, baseline: await novelData.listCharacters(novelDir) },
       editText: JSON.stringify([
         { id: 'hero', name: '主角', role: '主角', age: '21', personality: '更冷静' },
-        { name: '新角色', role: '配角' },
+        { id: '新角色', name: '新角色', role: '配角' },
       ], null, 2),
     });
 
@@ -79,6 +81,7 @@ async function main() {
       mana,
       novelId,
       dataType: 'world',
+      draft: { id: 'test-world', novelId, dataType: 'world', revision: 0, baseline: await novelData.readWorld(novelDir) },
       editText: JSON.stringify({ lore: '# 新世界观', places: [{ name: '新城', type: '城市' }] }, null, 2),
     });
     const world = await novelData.readWorld(novelDir);
@@ -92,6 +95,7 @@ async function main() {
       mana,
       novelId,
       dataType: 'timeline',
+      draft: { id: 'test-timeline', novelId, dataType: 'timeline', revision: 0, baseline: await novelData.listTimeline(novelDir) },
       editText: JSON.stringify([
         { id: 'evt-1', when: '第一天', description: '新事件1', participants: ['hero'] },
         { id: 'evt-2', when: '第二天', description: '新事件2', participants: ['new-char'] },
@@ -108,6 +112,7 @@ async function main() {
       mana,
       novelId,
       dataType: 'style',
+      draft: { id: 'test-style', novelId, dataType: 'style', revision: 0, baseline: await novelData.readStyleMemory(novelDir) },
       editText: '新的文风记录',
     });
     const style = await novelData.readStyleMemory(novelDir);
@@ -121,6 +126,7 @@ async function main() {
       mana,
       novelId,
       dataType: 'outline',
+      draft: { id: 'test-outline', novelId, dataType: 'outline', revision: 0, baseline: await fs.readFile(outlinePath, 'utf8'), resourcePath: outlinePath },
       editText: '# 新大纲\n\n第一章',
       outlineCurrentFile: { path: outlinePath },
     });

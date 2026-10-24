@@ -33,6 +33,7 @@ const timelineEventSchema = { type:'object', properties:{ when:{type:'string',de
 
 const TOOLS = [
   ...require('./writingTools').WRITING_TOOLS,
+  ...require('./roleplayTools').ROLEPLAY_TOOLS,
   {
     name: 'connection_probe',
     description: 'Deterministic no-op used only to verify a complete Responses tool loop.',
@@ -61,6 +62,10 @@ const TOOLS = [
       const bytes = Buffer.from(resource.content, 'utf8');
       const base = { resourceRef: resource.resourceRef, workspacePath: resourceRelativePath(resource.resourceRef), kind: resource.kind, hash: resource.sourceHash, chineseCharacterCount: chineseCharacterCount(resource.content), bodyChineseCharacterCount: bodyChineseCharacterCount(resource.content), totalBytes: bytes.length };
       if (args.mode === 'metadata') return textResult({ ...base, mode: 'metadata' });
+      // Default style reads expose the verified logical resource, not a page
+      // of its base64 archive. Explicit source ranges/pages retain raw bytes
+      // for exact patching and remain subject to interval-based read evidence.
+      if(resource.kind==='style'&&args.offset==null&&args.limit==null&&args.startLine==null&&args.endLine==null)return textResult({...base,mode:'content',offset:0,nextCursor:null,representation:'style_profile_v2',...require('../import/styleProfile').contextProfile(resource.content),writingContract:structuredClone(require('../codex-runtime/fictionCraft').contract)});
       if (args.startLine != null || args.endLine != null) {
         const lines = resource.content.split('\n');
         const startLine = Math.max(1, Number(args.startLine) || 1);
@@ -112,11 +117,11 @@ const TOOLS = [
   },
   {
     name: 'check_de_ai_minimality',
-    description: 'Deterministically reject de-AI rewrites that add content or flatten the original rhythm.',
-    inputSchema: { type: 'object', properties: { original: { type: 'string' }, candidate: { type: 'string' }, guidance: { type: 'string' } }, required: ['original', 'candidate'], additionalProperties: false },
+    description: 'Check empty content and explicit paragraph structure policy; return non-binding style signals for semantic review against the original and user guidance. Signals do not prove added content or poor prose.',
+    inputSchema: { type: 'object', properties: { original: { type: 'string' }, candidate: { type: 'string' }, guidance: { type: 'string' }, allowParagraphMerge: { type: 'boolean', description: 'Structured paragraph decision after interpreting the user request; false unless re-paragraphing is authorized. Guidance text itself never authorizes merging.' } }, required: ['original', 'candidate'], additionalProperties: false },
     async handler(args) {
       const { assessDeAiMinimality } = await import('../../services/deAiMinimality.mjs');
-      return textResult(assessDeAiMinimality(args.original, args.candidate, { guidance: args.guidance || '' }));
+      return textResult(assessDeAiMinimality(args.original, args.candidate, { guidance: args.guidance || '', allowParagraphMerge: args.allowParagraphMerge === true }));
     },
   },
   {

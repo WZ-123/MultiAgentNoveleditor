@@ -5,7 +5,7 @@ const path = require('node:path');
 const modelConfig = require('../src/main/modelConfig');
 
 const ROOT = path.resolve(__dirname, '..');
-const SHOTS = path.join(ROOT, 'qa-screenshots');
+const SHOTS = process.env.MANA_DEEPSEEK_LIVE_SHOTS || path.join(ROOT, 'qa-screenshots');
 
 function delay(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 
@@ -30,7 +30,9 @@ async function readExistingDeepSeekKey() {
   const sourceRoot = String(process.env.MANA_DEEPSEEK_KEY_SOURCE_ROOT || '').trim();
   if (!sourceRoot) throw new Error('MANA_DEEPSEEK_KEY_SOURCE_ROOT missing');
   const config = JSON.parse(await fsp.readFile(path.join(sourceRoot, 'model-config.json'), 'utf8'));
-  const credential = config.credentials?.find((item) => /deepseek/i.test(`${item.id} ${item.name}`));
+  const connections = (config.connections || []).filter(item => item.kind !== 'codexSubscription' && /^https:\/\/api\.deepseek\.com\/?$/i.test(item.baseUrl || ''));
+  const connection = connections.find(item => item.id === config.activeSelection?.connectionId) || connections[0];
+  const credential = config.credentials?.find(item => item.id === connection?.credentialId);
   if (!credential?.secretRef) throw new Error('No reusable DeepSeek credential found in source root');
   const secretStore = JSON.parse(await fsp.readFile(path.join(sourceRoot, 'secrets.json'), 'utf8'));
   const record = secretStore.records?.[credential.secretRef];
@@ -85,22 +87,25 @@ async function runDeepSeekLiveProviderUiE2E(win) {
   assert(snapshot.activeSelection?.connectionId === connection.id && snapshot.activeSelection?.modelId === flash.id, 'Flash was not activated');
   assert(snapshot.activeSelection?.reasoningEffort === 'none', 'Flash no-reasoning mode was not actually verified and activated');
   assert(flash?.verification.verifiedEfforts?.includes('none'), 'Flash no-reasoning verification did not persist');
+  const route = await modelConfig.activeRoute();
+  assert(route.credentialRevision > 0 && route.model.verification.credentialRevision === route.credentialRevision, 'real verification must bind to the actual stored credential revision');
 
   await win.webContents.executeJavaScript(`document.querySelector('[title="AI 聊天"]').click()`, true);
   await waitFor(win, `document.querySelector('[data-testid="codex-input"]') && !document.querySelector('[data-testid="codex-input"]').disabled`);
   await win.webContents.executeJavaScript(`(() => {
     const input = document.querySelector('[data-testid="codex-input"]');
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
-    setter.call(input, '只回复：DeepSeek V4 Flash 生产连接已可用');
+    setter.call(input, '只回复：真实 API 连接已可用');
     input.dispatchEvent(new Event('input', { bubbles: true }));
     document.querySelector('button[aria-label="发送"]').click();
   })()`, true);
-  await waitFor(win, `[...document.querySelectorAll('[data-testid="codex-message-assistant"]')].some((item) => item.innerText.includes('DeepSeek V4 Flash 生产连接已可用')) && !document.querySelector('button[aria-label="停止"]')`, 180_000);
+  await waitFor(win, `[...document.querySelectorAll('[data-testid="codex-message-assistant"]')].some((item) => item.innerText.includes('真实 API 连接已可用')) && !document.querySelector('button[aria-label="停止"]')`, 180_000);
   const body = await win.webContents.executeJavaScript(`document.body.innerText`, true);
   assert(!body.includes('turn_failed') && !body.includes('404 Not Found'), 'real Flash chat surfaced a runtime error');
   results.screenshots.push(await screenshot(win, 'deepseek-v4-flash-live-chat.png'));
+  await fsp.writeFile(path.join(SHOTS, 'deepseek-live-provider-result.json'), JSON.stringify({ ...results, model: flash.id, baseUrl: connection.baseUrl, reasoningEffort: route.reasoningEffort, credentialRevision: route.credentialRevision, verifiedCredentialRevision: route.model.verification.credentialRevision, responses: flash.verification.responses, tools: flash.verification.tools }, null, 2) + '\n');
   console.log(`deepseek-live-provider-ui: ok (${results.passed} checks)`);
   return results;
 }
 
-module.exports = { runDeepSeekLiveProviderUiE2E };
+module.exports = { readExistingDeepSeekKey, runDeepSeekLiveProviderUiE2E };

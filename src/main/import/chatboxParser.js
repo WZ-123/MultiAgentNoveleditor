@@ -31,9 +31,6 @@ function stripHtmlToText(html) {
     .replace(/<\/div\s*>/gi, '\n')
     .replace(/<\/h[1-6]\s*>/gi, '\n')
     .replace(/<[^>]+>/g, '')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n[ \t]+/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
     .trim());
 }
 
@@ -97,11 +94,10 @@ function isLikelyChatboxHtml(html) {
   if (!/<html\b/i.test(source)) return false;
   if (/chatboxai\.app/i.test(source) && /<b>\s*(?:USER|ASSISTANT)\s*:\s*<\/b>/i.test(source)) return true;
   return /<div\s+class=["'][^"']*\bmb-4\b/i.test(source)
-    && /<b>\s*USER\s*:\s*<\/b>/i.test(source)
-    && /<b>\s*ASSISTANT\s*:\s*<\/b>/i.test(source);
+    && /<b>\s*(?:USER|ASSISTANT)\s*:\s*<\/b>/i.test(source);
 }
 
-function buildAnalysisHints(transcript, maxChars = 30000) {
+function buildAnalysisHints(transcript) {
   const lines = [];
   if (transcript?.title) lines.push(`# ${transcript.title}`);
   const sectionTitles = (transcript?.sessionTitles || []).filter(Boolean);
@@ -109,14 +105,14 @@ function buildAnalysisHints(transcript, maxChars = 30000) {
     lines.push(`\n## 对话分段标题\n${sectionTitles.map((title) => `- ${title}`).join('\n')}`);
   }
   lines.push('\n## 用户提供的设定、大纲和修改意见');
-  for (const message of transcript?.messages || []) {
+  lines.push('来源按原始顺序编号。后续明确修订仅替代其指向的旧决定，其余约束仍有效；无法确定版本关系时保留冲突供审阅。全文由分析器按传输预算分片，不截断来源。');
+  for (const [index, message] of (transcript?.messages || []).entries()) {
     if (message.role !== 'user') continue;
     const content = String(message.content || '').trim();
     if (!content) continue;
-    lines.push(`\n### ${message.sectionTitle || '未分段'}\n${content}`);
-    if (lines.join('\n').length > maxChars) break;
+    lines.push(`\n### 用户消息 ${index + 1} · ${message.sectionTitle || '未分段'}\n${content}`);
   }
-  return lines.join('\n').slice(0, maxChars).trim();
+  return lines.join('\n').trim();
 }
 
 module.exports = {

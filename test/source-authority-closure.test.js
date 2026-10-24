@@ -1,0 +1,178 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const os = require('node:os');
+async function main() {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mana-source-authority-'));
+  process.env.MANA_USER_DATA_ROOT = path.join(root, 'profile');
+  const data = require('../src/main/store/novelData');
+  const novels = require('../src/main/store/novels');
+  const { parseFrontmatter, serializeFrontmatter } = require('../src/main/store/frontmatter');
+  const { canonicalCandidate, prepareChanges } = require('../src/main/mcp/mutationService');
+  const { readResource } = require('../src/main/mcp/novelResources');
+  const legacy = require('../src/main/store/legacyMigration');
+  let count = 0;
+  async function test(name, fn) { await fn(); count++; console.log('PASS source-authority ' + name); }
+  try {
+    const a = await novels.createNovel({ title: '隔离甲', dir: path.join(root, 'a') });
+    const b = await novels.createNovel({ title: '隔离乙', dir: path.join(root, 'b') });
+    await test('explicit blanks, short revisions, extension fields and attribution survive canonical save and patch', async () => {
+      const original = { id:'a', name:'甲', quotes:'', aliases:[], personality:'', bio:'用户最新修订', attributes:{语言特点:'低声说话'}, extra:{safe:1}, __raw:{bio:'已经过时的旧简介。'.repeat(10), quotes:'旧台词', aliases:['旧别名'], extraOld:{kept:true}} };
+      const normalized = data.normalizeCharacter(original);
+      assert.equal(normalized.bio, original.bio); assert.equal(normalized.quotes,''); assert.equal(normalized.personality,''); assert.deepEqual(normalized.aliases,[]);
+      assert.deepEqual(normalized.extraOld,{kept:true}); assert.deepEqual(normalized.extra,{safe:1});
+      assert.equal(data.normalizeCharacter({...original,bio:'对手说：“你真无耻。”'}).quotes,'');
+      assert.deepEqual(data.normalizeCharacter(normalized), normalized);
+      const candidate = canonicalCandidate('character:a',JSON.stringify(original));
+      await data.writeCharacter(a.dir,JSON.parse(candidate)); assert.deepEqual(await data.readCharacter(a.dir,'a'),JSON.parse(candidate));
+      await data.patchCharacter(a.dir,'a',{bio:'',quotes:'',aliases:[],attributes:{__delete:['语言特点']},__delete:['extraOld']});
+      const read = await data.readCharacter(a.dir,'a'); assert.equal(read.bio,''); assert.equal(read.quotes,''); assert.deepEqual(read.aliases,[]); assert.deepEqual(read.attributes,{}); assert.equal(read.extraOld,undefined);
+      const migrated=data.normalizeCharacter({id:'old',__raw:JSON.stringify({name:'旧卡',bio:'原简介',custom:42,attributes:{外貌:'旧外貌'}})});
+      assert.equal(migrated.bio,'原简介'); assert.equal(migrated.custom,42); assert.equal(migrated.appearance,''); assert.equal(migrated.attributes.外貌,'旧外貌');
+    });
+    await test('invalid memories reject before candidate approval or formal write; omission and empty are distinct', async () => {
+      for(const invalid of [null,[],{characterId:'a',factsKnown:'她知道钥匙在船上'},{characterId:'a',factsKnown:null},{characterId:'a',factsKnown:['旧文本']}]) {
+        assert.throws(()=>data.normalizeCharacterMemory(invalid,'a'));
+        assert.throws(()=>canonicalCandidate('character-memory:a',JSON.stringify(invalid)));
+      }
+      await data.writeCharacterMemory(a.dir,{characterId:'a',factsKnown:[{id:'key',summary:'钥匙在船上',custom:1}],custom:{keep:true}});
+      await assert.rejects(data.patchCharacterMemory(a.dir,'a',{factsKnown:'不应丢弃'}));
+      const previous = await data.readCharacterMemory(a.dir,'a'); assert.equal(previous.factsKnown[0].summary,'钥匙在船上');
+      const r = await readResource(a,'character-memory:a');
+      await assert.rejects(prepareChanges(a,{reason:'错误记忆',changes:[{resourceRef:r.resourceRef,mode:'replace',baseHash:r.sourceHash,content:{characterId:'a',factsKnown:'坏类型'}}]}));
+      await data.writeCharacterMemory(a.dir,{...previous,factsKnown:[]}); assert.deepEqual((await data.readCharacterMemory(a.dir,'a')).factsKnown,[]);
+      assert.deepEqual((await data.readCharacterMemory(a.dir,'absent')).factsKnown,[]);
+      const badFile=path.join(a.dir,'characters','.memories',require('node:crypto').createHash('sha256').update('bad').digest('hex')+'.json'); await fs.mkdir(path.dirname(badFile),{recursive:true});
+      for(const malformed of [null,false,{characterId:'bad',factsKnown:'旧事实'}]) { await fs.writeFile(badFile,JSON.stringify(malformed));await assert.rejects(data.readCharacterMemory(a.dir,'bad')); }
+    });
+    await test('ordinary Markdown and unsupported YAML preserve all bytes; recognized metadata roundtrips scalar types', async () => {
+      for(const text of ['---\n这是一封必须保留的信。\n---\n后续正文。','---\nnote: 信件内容\n---\n后续正文。','引文\n---\ntitle: 内嵌\n---\n正文','---\ntitle: 有标题\n嵌入文档\n---\n正文','---\ntitle: X\nlist: [a,b]\n---\n正文']) {
+        assert.equal(parseFrontmatter(text).metadata,null);
+        await data.writeChapter(a.dir,'chapter-001.md',text); assert.equal(await data.readChapter(a.dir,'chapter-001.md'),text);
+        const read=await data.readChapterWithMeta(a.dir,'chapter-001.md');await data.writeChapterWithMeta(a.dir,'chapter-001.md',read.content,read.metadata,{baseContent:read.content});
+        assert.equal(await data.readChapterRaw(a.dir,'chapter-001.md'),text);
+      }
+      assert.equal(parseFrontmatter('---\n  title: 旧缩进格式\n  custom: 保留\n---\n正文').metadata.custom,'保留');
+      assert.equal(parseFrontmatter('---\ntitle: 标题\nunknown:\n  child: 值\n---\n正文').metadata,null);
+      const text='\uFEFF---\r\ntitle： "001"\r\nvolume: 2\r\ncustom: \'it\'\'s kept\'\r\n---\r\n\r\n\r\n正文';
+      const parsed=parseFrontmatter(text); assert.equal(parsed.metadata.title,'001');assert.equal(parsed.metadata.volume,2);assert.equal(parsed.metadata.custom,"it's kept");assert.equal(parsed.body,'\r\n正文');
+      await data.writeChapter(a.dir,'chapter-001.md',text);await data.writeChapterWithMeta(a.dir,'chapter-001.md','新正文',parsed.metadata,{baseContent:parsed.body});
+      assert.equal(await data.readChapterRaw(a.dir,'chapter-001.md'),text.slice(0,text.length-parsed.body.length)+'新正文');
+      await data.writeChapterWithMeta(a.dir,'chapter-001.md','再修正文',{title:'新标题'},{baseContent:'新正文'});
+      assert.equal((await data.readChapterWithMeta(a.dir,'chapter-001.md')).metadata.custom,"it's kept");
+      const round=parseFrontmatter(serializeFrontmatter({title:'001',custom:'a\nb',volume:-2},'正文')); assert.deepEqual(round.metadata,{title:'001',custom:'a\nb',volume:-2});
+    });
+    await test('renderer default migration never writes, historical targets and unreadable caches are explicit', async () => {
+      const moduleText=await fs.readFile(path.resolve('src/services/legacyMigration.js'),'utf8');
+      const service=await import('data:text/javascript;base64,'+Buffer.from(moduleText).toString('base64'));
+      const values=new Map([['mana-chapters-v1',JSON.stringify([{content:'旧稿'}])]]);
+      global.localStorage={getItem:key=>values.get(key)||null,key:index=>[...values.keys()][index],get length(){return values.size;}};
+      let calls=0;global.window={mana:{novel:{importLegacy:async()=>{calls++;return {};}}}};
+      try {
+        assert.equal(await service.migrateLegacyToNovel('new-A'),null);assert.equal(await service.migrateLegacyToNovel('new-B'),null);assert.equal(calls,0);
+        values.set('mana-migrated-to-novel-old-owner','1');
+        await assert.rejects(service.migrateLegacyToNovel('new-B',{confirmed:true}),/其他作品/);assert.equal(calls,0);
+        global.localStorage.getItem=()=>{throw new Error('storage unavailable');};assert.throws(()=>service.inspectLegacySource(),/storage unavailable/);
+      } finally {delete global.localStorage;delete global.window;}
+    });
+    const source={chaptersRaw:JSON.stringify([{content:'原旧章一'},{content:'原旧章二'}]),styleRaw:'旧文风\n'};
+    await test('opening/inspection cannot migrate; explicit destination owns source once and transaction failure is retryable', async () => {
+      await assert.rejects(legacy.importLegacy({novelId:b.id,source,confirmed:false})); assert.equal((await data.listChapters(b.dir)).length,0);
+      const write=data.writeChapter; let writes=0;
+      data.writeChapter=async(...args)=>{if(++writes===2)throw new Error('injected write failure');return write(...args);};
+      try {await assert.rejects(legacy.importLegacy({novelId:b.id,source,confirmed:true}),/injected/);} finally {data.writeChapter=write;}
+      assert.equal((await data.listChapters(b.dir)).length,0);assert.equal(await data.readStyleMemory(b.dir),'');
+      await assert.rejects(legacy.importLegacy({novelId:a.id,source,confirmed:true}),/绑定/);
+      await assert.rejects(legacy.importLegacy({novelId:b.id,source:{...source,styleRaw:'已改变来源'},confirmed:true}),/来源已改变/);
+      const receipt=await legacy.importLegacy({novelId:b.id,confirmed:true,resume:true});assert.equal(receipt.migratedChapters,2);
+      assert.equal(await data.readChapterRaw(b.dir,'chapter-001.md'),'原旧章一');assert.equal(await data.readStyleMemory(b.dir),'旧文风\n');
+      assert.deepEqual(await legacy.importLegacy({novelId:b.id,source,confirmed:true}),receipt);
+      assert.deepEqual(await legacy.importLegacy({novelId:b.id,confirmed:true,resume:true}),receipt);
+      await data.writeChapter(b.dir,'chapter-001.md','用户后来修订');await legacy.importLegacy({novelId:b.id,source,confirmed:true});assert.equal(await data.readChapterRaw(b.dir,'chapter-001.md'),'用户后来修订');
+    });
+    await test('read failure never becomes an empty target or completed claim', async () => {
+      await fs.rm(path.join(process.env.MANA_USER_DATA_ROOT,'legacy-browser-source.json'));
+      const list=data.listChapters; data.listChapters=async()=>{throw new Error('read denied');};
+      try {await assert.rejects(legacy.importLegacy({novelId:a.id,source,confirmed:true}),/read denied/);} finally {data.listChapters=list;}
+      await assert.rejects(fs.stat(path.join(process.env.MANA_USER_DATA_ROOT,'legacy-browser-source.json')),e=>e.code==='ENOENT');
+      const read=data.readStyleMemory;data.readStyleMemory=async()=>{throw new Error('style read denied');};
+      // Empty, new target ensures both preflight reads are reached.
+      const c=await novels.createNovel({title:'隔离丙',dir:path.join(root,'c')});
+      try {await assert.rejects(legacy.importLegacy({novelId:c.id,source,confirmed:true}),/style read denied/);}finally{data.readStyleMemory=read;}
+      await assert.rejects(fs.stat(path.join(process.env.MANA_USER_DATA_ROOT,'legacy-browser-source.json')),e=>e.code==='ENOENT');
+      await fs.writeFile(path.join(process.env.MANA_USER_DATA_ROOT,'legacy-browser-source.json'),'null');
+      await assert.rejects(legacy.importLegacy({novelId:c.id,source,confirmed:true}),/记录损坏/);
+      assert.equal(await fs.readFile(path.join(process.env.MANA_USER_DATA_ROOT,'legacy-browser-source.json'),'utf8'),'null');
+    });
+    await test('an unassigned imported title cannot prepend an empty Markdown heading to intact source', async () => {
+      const source = '# 第1章 档案\n\n林青十八岁。林清年龄未提及。\n';
+      const staging = require('../src/main/import/stagingProject');
+      const staged = await staging.createStagingProject({ chapters: [{ title: '', content: source }] });
+      const dir = path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging', staged.importId);
+      assert.equal(await fs.readFile(path.join(dir, 'chapters/chapter-001.md'), 'utf8'), source);
+      assert.equal((await data.readChapterMeta(dir, 'chapter-001.md')).title, '第1章 档案');
+    });
+    await test('all early and final user decisions reach persistent source with lossless budgeted chunks', async () => {
+      const {buildAnalysisHints}=require('../src/main/import/chatboxParser');
+      const transcript={messages:[{role:'user',content:'早期有效约束：不得删除甲。\n'+'早期设定。'.repeat(17000)},{role:'user',content:'最终修改：保留所有旧角色，不要换名字。'}]};
+      const hints=buildAnalysisHints(transcript,30000);assert.ok(hints.includes(transcript.messages[0].content));assert.ok(hints.includes(transcript.messages[1].content));assert.ok(hints.includes('用户消息 2'));
+      const chunks=require('../src/main/import/resultMerger').splitIntoChunks(hints,40000);assert.equal(chunks.map(c=>c.text).join(''),hints);assert.ok(chunks.every(c=>c.text.length<=40000));
+      const staged=await require('../src/main/import/stagingProject').createStagingProject({chapters:[{title:'片段',content:'正文'}],metadata:{analysisHints:hints}});
+      const dir=path.join(process.env.MANA_USER_DATA_ROOT,'import-staging',staged.importId);assert.equal(await fs.readFile(path.join(dir,'sources','analysis-hints.md'),'utf8'),hints);
+      const extractor=require('../src/main/import/chatboxDraftExtractor'),originalExtract=extractor.extractFinalDraftFromChatbox;
+      extractor.extractFinalDraftFromChatbox=async()=>({chapters:[{title:'暂存正文',content:'正文'}]});
+      try {
+        const files=[];
+        for(const [index,decision] of ['早期仍有效决定','最终修订意见'].entries()) {
+          const file=path.join(root,`source-${index}.html`);files.push(file);
+          await fs.writeFile(file,`<html><title>来源${index}</title><body>chatboxai.app<div class="mb-4"><b>USER:</b><div class="break-words">${decision}</div></div><hr/></div></body></html>`);
+        }
+        const combined=await require('../src/main/import/fileParser').parseNovelFiles(files);
+        assert.equal(combined.metadata.analysisHints.split('早期仍有效决定').length-1,1);
+        assert.equal(combined.metadata.analysisHints.split('最终修订意见').length-1,1);
+        assert.ok(combined.metadata.analysisHints.includes('导入来源 1 · source-0.html'));
+        assert.ok(combined.metadata.analysisHints.includes('导入来源 2 · source-1.html'));
+      } finally {extractor.extractFinalDraftFromChatbox=originalExtract;}
+
+    });
+    await test('ending assessment passes only independent current complete evidence; refusal, unknown and changed versions stay open', async () => {
+      const {assessReview}=require('../src/main/codex-runtime/reviewLedger');
+      const {evaluateTaskResult}=require('../src/main/codex-runtime/taskCompletion');
+      const jobs=require('../src/main/codex-runtime/narrativeReviewJobs');
+      await data.writeChapter(a.dir,'chapter-002.md','他归还钥匙，与旧友告别。所有约定已兑现。');
+      const resource=await readResource(a,'chapter:chapter-002.md'),ref=resource.resourceRef;
+      const run={entry:a,taskConstraints:{operation:'write',targetResourceRefs:[ref],requiresCompleteEnding:true,narrativeAuditRequired:true,reviewRequired:true},committedResources:[{resourceRef:ref,mode:'replace',newHash:resource.sourceHash}],items:[{type:'reviewSourceDelivery',origin:'host',status:'completed',result:{structuredContent:{resourceRef:ref,hash:resource.sourceHash,content:resource.content,offset:0,mode:'content'}}}],text:'完成'};
+      const bundle={targets:[ref],sources:[resource],citations:jobs.citationCatalogue([resource]),taskConstraints:run.taskConstraints};
+      assert.ok(jobs.makeReviewSchema(bundle).properties.ending.required.includes('evidence'));assert.ok(jobs.makeReviewSchema(bundle).properties.reviews.items.properties.aspects.items.enum.includes('ending'));
+      const report={issues:[],coveredResourceRefs:[ref],reviews:[{resourceRef:ref,aspects:['ending'],conclusion:'主要约定兑现，归还钥匙构成收束。',limitations:[]}],ending:{status:'passed',rationale:'结尾回应钥匙约定',evidence:[{resourceRef:ref,quote:resource.content,location:'L1'}]}};
+      for(const status of ['passed','failed','unknown']) {
+        report.ending.status=status;
+        run.reviewRecord=await assessReview(a,{...run,text:'```json\n'+JSON.stringify(report)+'\n```',resolutionAuthority:'independent_review'});
+        run.reviewSubmission={origin:'host_readonly_analysis',report};
+        const result=await evaluateTaskResult(run,true);assert.equal(result.goalVerified,status==='passed');assert.equal(result.contentReview.ending.status,status);
+        const history=require('../src/main/store/chatHistory'),runs=require('../src/main/store/chatRuns');
+        const thread=await history.createThread({novelId:a.id,title:'结局继续-'+status});
+        const runId='ending-'+status;
+        await history.ensureRuntimeMessage(thread.id,{id:'message-'+status,role:'assistant',text:'结局评阅',runtimeTaskRunId:runId});
+        await runs.save({runId,version:1,novelId:a.id,conversationId:thread.id,taskId:'logical-ending',status:'completed',taskConstraints:run.taskConstraints,taskResult:result,savedResources:run.committedResources});
+        const saved=await runs.get(runId);assert.equal(saved.taskResult.contentReview.ending.status,status);
+        const payload={novelId:a.id,conversationId:thread.id,text:'继续未完成任务',continueFromRunId:runId};
+        const continueTask=require('../src/main/codex-runtime/taskContinuation').prepareTaskContinuation;
+        if(status==='passed') await assert.rejects(continueTask(payload),e=>e.code==='continuation_unavailable');
+        else {
+          const next=await continueTask(payload);assert.equal(next.taskId,'logical-ending');assert.equal(next.taskConstraints.requiresCompleteEnding,true);
+          assert.equal(next.continuation.savedResources[0].newHash,resource.sourceHash);
+          if(status==='unknown') assert.equal(require('../src/main/codex-runtime/ordinaryWriting').shouldPrepare({...next,persistence:'chat'},next.taskConstraints),false);
+        }
+
+      }
+      report.ending.status='passed';run.reviewRecord=await assessReview(a,{...run,text:'```json\n'+JSON.stringify(report)+'\n```',resolutionAuthority:'independent_review'});
+      await data.writeChapter(a.dir,'chapter-002.md','结局已改，约定尚未兑现。');
+      const changed=await evaluateTaskResult(run,true);assert.equal(changed.goalVerified,false);assert.equal(changed.contentReview.ending.status,'stale');
+      const unattested=await assessReview(a,{...run,text:'```json\n'+JSON.stringify(report)+'\n```'});assert.equal(unattested.ending.status,'required_not_evaluated');
+    });
+    console.log('source-authority-closure: ok ('+count+' scenarios)');
+  } finally { await fs.rm(root,{recursive:true,force:true}); }
+}
+main().catch(error=>{console.error(error);process.exitCode=1;});

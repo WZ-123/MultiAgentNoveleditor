@@ -15,6 +15,11 @@ async function create(root, input) {
   review.fields = require('./reviewOperations').bindFields(review.plan.changes, review.fields);
   review.plan.id = review.id;
   await writeJson(file(root, review.id), review);
+  if (review.kind === 'analysis') {
+    for (const prior of await list(root)) if (prior.id !== review.id && prior.kind === 'analysis') {
+      await writeJson(file(root, prior.id), { ...prior, state: 'superseded', supersededBy: review.id });
+    }
+  }
   return review;
 }
 async function readReview(root, id) {
@@ -23,6 +28,22 @@ async function readReview(root, id) {
   return review;
 }
 async function get(root, id) { return storage.transaction(root, () => readReview(root, id)); }
+function timelineSources(event, sources = []) {
+  const existing = new Set(sources.map(source => JSON.stringify(source)));
+  const expanded = Object.entries(event?._analysisCandidates || {}).filter(([field]) => field !== 'id').flatMap(([, candidates]) => candidates.flatMap(candidate => candidate.sources || []));
+  return [...sources, ...expanded.filter(source => {
+    const key = JSON.stringify(source);
+    if (existing.has(key)) return false;
+    existing.add(key); return true;
+  })];
+}
+async function presentReview(root, id) {
+  const review = await get(root, id);
+  // Older ledgers already contain the checked field sources inside the event
+  // candidate. Expose those saved records without rewriting the ledger.
+  for (const field of review.fields) if (field.jsonl) for (const candidate of field.candidates) candidate.sources = timelineSources(candidate.value, candidate.sources || []);
+  return review;
+}
 async function list(root) {
   return storage.transaction(root, async () => {
     let names; try { names = await fs.readdir(path.join(root, '.mana', 'reviews')); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
@@ -57,7 +78,21 @@ async function finish(root, id, approved) {
       if (review.kind === 'analysis') { const f = path.join(root, '.mana', 'analysis-summary.json'); const summary = await readJson(f, {}); await writeJson(f, { ...summary, reviewState: 'cancelled', characters: 0, factions: 0, timeline: 0, lore: 0, outline: 0, style: 0 }); }
       return review;
     }
+    if (review.kind === 'style-regeneration') {
+      for (const source of review.sourceBaselines || []) {
+        if ((await require('./resourcePlan').snapshot(root, source.relative)).beforeHash !== source.beforeHash) throw Object.assign(new Error(`审阅后章节已变化：${source.relative}`), { code: 'stale_import_review' });
+      }
+      // Manual sampling binds only the explicitly chosen chapter resources.
+      // Automatic/legacy samples also bind the list used for distribution.
+      if (!(review.sampling?.schemaVersion === 1 && review.sampling.mode === 'manual')) {
+        const current = (await fs.readdir(path.join(root, 'chapters'))).filter(n => n.endsWith('.md')).sort();
+        if (JSON.stringify(current) !== JSON.stringify(review.sourceFiles)) throw Object.assign(new Error('审阅后章节列表已变化，请重新总结'), { code: 'stale_import_review' });
+      }
+    }
     if (review.kind === 'regeneration') {
+      for (const source of review.sourceBaselines || []) {
+        if ((await require('./resourcePlan').snapshot(root, source.relative)).beforeHash !== source.beforeHash) throw Object.assign(new Error(`审阅后资源已变化：${source.relative}`), { code: 'stale_import_review' });
+      }
       const allowed = new Set([...review.files, ...review.plan.changes.map((c) => path.basename(c.relative))]);
       const current = (await fs.readdir(path.join(root, 'characters'))).filter((n) => n.endsWith('.json') && !n.endsWith('.memory.json'));
       if (current.some((n) => !allowed.has(n))) throw Object.assign(new Error('审阅期间新增了角色，请重新准备候选'), { code: 'stale_import_review' });
@@ -76,7 +111,10 @@ async function finish(root, id, approved) {
         const lore = plan.changes.find((c) => c.relative === 'world/lore.md');
         const places = plan.changes.find((c) => c.relative === 'world/places.json');
         const prior = JSON.parse(meta.before || '{}');
-        if (lore) lore.after = ['lore', 'timeSetting', 'location', 'society', 'rules'].every((key) => (world[key] || '') === (prior[key] || ''))
+        const loreUnchanged = ['lore', 'timeSetting', 'location', 'society', 'rules'].every((key) => (world[key] || '') === (prior[key] || ''));
+        const placesUnchanged = JSON.stringify(world.places || []) === JSON.stringify(prior.places || []);
+        if ((!lore && !loreUnchanged) || (!places && !placesUnchanged)) throw Object.assign(new Error('世界观审阅缺少正文版本基线，请重新分析后审阅'), { code: 'stale_import_review' });
+        if (lore) lore.after = loreUnchanged
           ? lore.before : require('./worldSchema').worldLore(world);
         if (places) places.after = JSON.stringify({ schemaVersion: 1, places: world.places }, null, 2);
       }
@@ -93,7 +131,7 @@ async function finish(root, id, approved) {
     function confirmed(value) {
       if (Array.isArray(value)) return value.map(confirmed);
       if (!value || typeof value !== 'object') return value;
-      return Object.fromEntries(Object.entries(value).filter(([key]) => !key.startsWith('_analysis') && !['_proposedFacts', '_pageSnapshot', '_enrichmentEvidence', '_enrichmentCompleteness', '_enrichmentConflicts'].includes(key)).map(([key, child]) => [key, confirmed(child)]));
+      return Object.fromEntries(Object.entries(value).filter(([key]) => !key.startsWith('_analysis') && !['_identityStatus', '_proposedFacts', '_pageSnapshot', '_enrichmentEvidence', '_enrichmentCompleteness', '_enrichmentConflicts'].includes(key)).map(([key, child]) => [key, confirmed(child)]));
     }
     for (const c of plan.changes) {
       if (!c.after || c.after === c.before) continue;
@@ -122,8 +160,8 @@ async function finish(root, id, approved) {
       summary.characters = (await data.listCharacters(root)).length;
       summary.timeline = (await data.listTimeline(root)).length;
       const world = await data.readWorld(root); summary.lore = world.lore.length;
-      summary.style = (await data.readStyleMemory(root)).length;
-      summary.outline = (await storage.read(path.join(root, 'outlines', 'main.md')) || '').length;
+      summary.style = require('./styleProfile').readProfile(await data.readStyleMemory(root)).body.length;
+      summary.outline = (await data.readOutlineMaster(root)).length;
       summary.factions = (await fs.readdir(path.join(root, 'factions'))).filter((n) => n.endsWith('.json')).length;
       await writeJson(summaryFile, summary);
     }
@@ -134,7 +172,7 @@ async function finish(root, id, approved) {
 function fieldLabel(field) {
   return ({ name: '姓名', aliases: '别名', gender: '性别', age: '年龄', role: '故事定位', appearance: '外貌', personality: '性格', background: '背景', relationships: '人物关系', storyArc: '角色经历', protagonist: '是否主角', sourceWork: '原作', originalName: '原作姓名', description: '描述', type: '类别', goals: '目标', members: '成员', conflicts: '冲突', lore: '世界设定', timeSetting: '时代背景', location: '主要地点', society: '社会结构', rules: '世界规则', isFanwork: '是否二创', referencedWorks: '原作列表', possibleFanworkOf: '原作判断', hairColor: '发色', eyeColor: '瞳色', height: '身高', figure: '体型', moeTraits: '特征', quotes: '台词', skins: '时装与形态' })[field] || field;
 }
-function fieldsForChanges(changes) {
+function fieldsForChanges(changes, { analysisMarkdown = {} } = {}) {
   const fields = [];
   function visit(value, keys, relative) {
     if (!value || typeof value !== 'object') return;
@@ -150,8 +188,17 @@ function fieldsForChanges(changes) {
   }
   for (const c of changes) {
     if (!c.after) continue;
+    if (['outlines/outline.md', 'outlines/main.md', 'style/memory.md'].includes(c.relative) && Object.hasOwn(analysisMarkdown, c.relative)) {
+      fields.push({ id: `${c.relative}:content`, relative: c.relative, keys: [], text: true,
+        label: c.relative.startsWith('outlines/') ? '大纲' : '文风', hasOriginalValue: true, originalValue: c.before,
+        candidates: [{ value: c.after, sources: [analysisMarkdown[c.relative]] }] });
+      continue;
+    }
     if (c.relative.endsWith('.jsonl')) {
-      c.after.split('\n').filter(Boolean).forEach((line, index) => fields.push({ id: `${c.relative}:${index}`, relative: c.relative, keys: [index], jsonl: true, label: `事件 ${index + 1}`, candidates: [{ value: JSON.parse(line), sources: [JSON.parse(line).evidence || null] }] }));
+      c.after.split('\n').filter(Boolean).forEach((line, index) => {
+        const event = JSON.parse(line);
+        fields.push({ id: `${c.relative}:${index}`, relative: c.relative, keys: [index], jsonl: true, label: `事件 ${index + 1}`, candidates: [{ value: event, sources: timelineSources(event, [event.evidence || null]) }] });
+      });
       continue;
     }
     if (!c.relative.endsWith('.json') || c.relative === 'world/places.json') continue;
@@ -171,4 +218,4 @@ function route(root, id, action, input) {
   return importId ? new (require('./importSaga').ImportSagaService)().reviewImport(importId, id, action, input)
     : action === 'decide' ? decide(root, id, input) : finish(root, id, input);
 }
-module.exports = { create, get, list, decide: (root, id, input) => route(root, id, 'decide', input), finish: (root, id, input) => route(root, id, 'finish', input), executeDecide: decide, executeFinish: finish, fieldsForChanges, fieldLabel };
+module.exports = { create, get: presentReview, list, decide: (root, id, input) => route(root, id, 'decide', input), finish: (root, id, input) => route(root, id, 'finish', input), executeDecide: decide, executeFinish: finish, fieldsForChanges, fieldLabel };

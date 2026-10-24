@@ -1,3 +1,4 @@
+import { styleBody, styleEdit } from '../domain/styleEnvelope.mjs';
 import React, { useState } from 'react';
 import { Check, Edit3, Sparkles, RotateCcw, AlertCircle, AlertTriangle, Info } from 'lucide-react';
 
@@ -25,12 +26,12 @@ export function MergeConflictItem({ item, onResolve, onReset, onAiMerge, aiMergi
   const isResolved = item.status === 'resolved';
 
   function handleEdit() {
-    setEditText(item.resolvedContent || item.leftContent || '');
+    const text=item.resolvedContent || item.leftContent || '';setEditText(item.type==='style'?styleBody(text):text);
     setEditing(true);
   }
 
   function handleSaveEdit() {
-    onResolve('edited', editText);
+    onResolve('edited', item.type==='style'?styleEdit(editText,item.resolvedContent||item.leftContent||''):editText);
     setEditing(false);
   }
 
@@ -66,7 +67,7 @@ export function MergeConflictItem({ item, onResolve, onReset, onAiMerge, aiMergi
         <div>
           <div className="text-[11px] font-semibold text-blue-400 mb-0.5">导入版本:</div>
           <div className="bg-vscode-sidebar border border-vscode-panel-border rounded p-2 text-[11px] font-mono whitespace-pre-wrap max-h-40 overflow-y-auto text-gray-300">
-            {item.leftContent || '(空)'}
+            {(item.type==='style'?styleBody(item.leftContent):item.leftContent) || '(空)'}
           </div>
         </div>
 
@@ -74,7 +75,7 @@ export function MergeConflictItem({ item, onResolve, onReset, onAiMerge, aiMergi
         <div>
           <div className="text-[11px] font-semibold text-green-400 mb-0.5">现有版本:</div>
           <div className="bg-vscode-sidebar border border-vscode-panel-border rounded p-2 text-[11px] font-mono whitespace-pre-wrap max-h-40 overflow-y-auto text-gray-300">
-            {item.rightContent || '(空)'}
+            {(item.type==='style'?styleBody(item.rightContent):item.rightContent) || '(空)'}
           </div>
         </div>
 
@@ -83,7 +84,7 @@ export function MergeConflictItem({ item, onResolve, onReset, onAiMerge, aiMergi
           <div>
             <div className="text-[11px] font-semibold text-amber-400 mb-0.5">合并结果:</div>
             <div className="bg-amber-500/5 border border-amber-500/30 rounded p-2 text-[11px] font-mono whitespace-pre-wrap max-h-40 overflow-y-auto text-gray-200">
-              {item.resolvedContent}
+              {item.type==='style'?styleBody(item.resolvedContent):item.resolvedContent}
             </div>
           </div>
         )}

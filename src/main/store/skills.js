@@ -3,6 +3,9 @@
 const fsp = require('node:fs/promises');
 const fs = require('node:fs');
 const path = require('node:path');
+const yaml = require('js-yaml');
+const transactions = require('./projectTransactions');
+const { atomicWriteFile } = require('./resourceIdentity');
 const { paths } = require('./paths');
 const { readJson, writeJson, listJsonFiles } = require('./jsonStore');
 
@@ -20,18 +23,36 @@ function safeName(value) {
   if (!raw) throw new Error('Skill 名称无效');
   return raw.startsWith('mana-user-') ? raw : `mana-user-${raw}`;
 }
-function stripFrontMatter(content) { return String(content || '').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/u, '').trim(); }
+function stripFrontMatter(content) {
+  // Only remove a Skill header; ordinary Markdown separators belong to the body.
+  const text = String(content ?? '');
+  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n(?:\r?\n)?/u.exec(text);
+  return match && /^name:/mu.test(match[1]) && /^description:/mu.test(match[1]) ? text.slice(match[0].length) : text;
+}
 function frontMatter(name, description, content) {
-  return ['---', `name: ${name}`, `description: ${String(description || name).replace(/[\r\n]+/gu, ' ').slice(0, 200)}`, '---', '', stripFrontMatter(content), ''].join('\n');
+  const metadata = { name, description: String(description || name) };
+  const header = yaml.dump(metadata, { forceQuotes: true, quotingType: '"', lineWidth: -1, noRefs: true }).trimEnd();
+  const parsed = yaml.load(header);
+  if (parsed?.name !== name || parsed?.description !== metadata.description) throw new Error('Skill 元数据编码失败');
+  return ['---', header, '---', '', stripFrontMatter(content)].join('\n');
+}
+function assertId(id) {
+  if (typeof id !== 'string' || !/^mana-user-[a-z0-9._-]+$/u.test(id)) throw new Error('Skill 身份无效');
+  return id;
 }
 async function loadIndex() { return readJson(indexFile(), { schemaVersion: SCHEMA_VERSION, skills: [] }); }
 async function saveIndex(index) { await writeJson(indexFile(), { schemaVersion: SCHEMA_VERSION, skills: index.skills || [] }, { mode: 0o600 }); }
-async function writeMigratedSkill(name, description, content, source) {
-  const skillName = safeName(name);
-  const dir = path.join(root(), skillName);
-  await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
-  await fsp.writeFile(path.join(dir, 'SKILL.md'), frontMatter(skillName, description, content), { encoding: 'utf8', mode: 0o600 });
-  return { name: skillName, description: String(description || skillName), enabled: true, builtIn: false, source };
+async function writeSkill(name, displayName, description, content, source) {
+  const serialized = frontMatter(name, description, content);
+  await atomicWriteFile(path.join(root(), assertId(name), 'SKILL.md'), serialized, { mode: 0o600 });
+  return { name, displayName, description: String(description || name), enabled: true, builtIn: false, source };
+}
+async function writeMigratedSkill(name, description, content, source, occupied) {
+  const base = safeName(name);
+  let candidate = base, suffix = 2;
+  while (occupied.has(candidate) || fs.existsSync(path.join(root(), candidate))) candidate = `${base}-${source}-${suffix++}`;
+  occupied.add(candidate);
+  return writeSkill(candidate, String(name), description, content, source);
 }
 async function unusedBackupTarget(directory, name) {
   for (let index = 0; index < 100; index += 1) {
@@ -49,29 +70,31 @@ async function makeTreeReadOnly(target) {
   }
   await fsp.chmod(target, 0o500).catch(() => {});
 }
-async function migrateLegacy() {
+async function migrateLegacyNow() {
   const marker = path.join(paths().root, 'migrations', 'codex-native-v1.json');
   if (await readJson(marker, null)) return;
   await fsp.mkdir(root(), { recursive: true, mode: 0o700 });
-  const migrated = [];
+  const existing = await loadIndex();
+  const migrated = [...(existing.skills || [])];
+  const occupied = new Set(migrated.map(item => item.name));
   const legacyIndex = await readJson(paths().skillsIndex, { skills: [] });
   for (const entry of legacyIndex.skills || []) {
     const file = path.join(paths().skills, `${entry.id}.md`);
     let content = '';
     try { content = await fsp.readFile(file, 'utf8'); } catch { continue; }
-    migrated.push(await writeMigratedSkill(entry.id, entry.description || entry.name, content, 'skill'));
+    migrated.push(await writeMigratedSkill(entry.id, entry.description || entry.name, content, 'skill', occupied));
   }
   for (const file of await listJsonFiles(paths().subagentsUser)) {
     const value = await readJson(file, null);
     if (!value?.id) continue;
     const content = ['# 原自定义 Subagent', '', value.systemPrompt || value.prompt || value.instructions || '', '', '## 允许工具提示', '', (value.allowedTools || []).map((tool) => `- ${tool}`).join('\n') || '- 仅使用当前 Codex 会话允许的 novel-tools。'].join('\n');
-    migrated.push(await writeMigratedSkill(value.id, value.description || value.displayName || value.id, content, 'subagent'));
+    migrated.push(await writeMigratedSkill(value.id, value.description || value.displayName || value.id, content, 'subagent', occupied));
   }
   for (const file of await listJsonFiles(paths().pipelinesUser)) {
     const value = await readJson(file, null);
     if (!value?.id) continue;
     const nodes = (value.nodes || []).map((node) => `- ${node.id || node.name}: ${node.description || node.instruction || ''}; dependsOn=${JSON.stringify(node.dependsOn || node.dependencies || [])}`).join('\n');
-    migrated.push(await writeMigratedSkill(value.id, value.description || value.name || value.id, `# 原自定义工作流\n\n按以下节点与依赖关系执行；由 Codex 自主规划工具调用和原生 subagent。\n\n${nodes}`, 'dag'));
+    migrated.push(await writeMigratedSkill(value.id, value.description || value.name || value.id, `# 原自定义工作流\n\n按以下节点与依赖关系执行；由 Codex 自主规划工具调用和原生 subagent。\n\n${nodes}`, 'dag', occupied));
   }
   await saveIndex({ skills: migrated });
   const backup = path.join(paths().root, 'migration-backups', 'codex-native-v1');
@@ -85,6 +108,7 @@ async function migrateLegacy() {
   }
   await writeJson(marker, { schemaVersion: 1, marker: 'codex-native-v1', migratedAt: new Date().toISOString(), migrated: migrated.map((item) => ({ name: item.name, source: item.source })) }, { mode: 0o600 });
 }
+async function migrateLegacy() { return transactions.exclusive(root(), migrateLegacyNow); }
 async function listSkills() {
   await migrateLegacy();
   const index = await loadIndex();
@@ -95,36 +119,52 @@ async function listSkills() {
 async function getSkill(id) { return (await listSkills()).find((skill) => skill.id === id || skill.name === id) || null; }
 async function saveSkill(skill) {
   await migrateLegacy();
-  if (BUILTIN_NAMES.includes(skill?.id) || skill?.builtIn) throw new Error('内置 Skill 只读');
-  const entry = await writeMigratedSkill(skill?.id || skill?.name, skill?.description, skill?.content, 'user');
-  entry.enabled = skill?.enabled !== false;
-  const index = await loadIndex();
-  index.skills = (index.skills || []).filter((item) => item.name !== entry.name);
-  index.skills.push(entry);
-  await saveIndex(index);
-  return { id: entry.name, ...entry, content: await fsp.readFile(path.join(root(), entry.name, 'SKILL.md'), 'utf8') };
+  return transactions.transaction(root(), async () => {
+    if (BUILTIN_NAMES.includes(skill?.id) || skill?.builtIn) throw new Error('内置 Skill 只读');
+    const index = await loadIndex();
+    const originalId = skill?.originalId;
+    const previous = originalId ? index.skills.find(item => item.name === assertId(originalId)) : null;
+    if (originalId && !previous) throw new Error('原 Skill 不存在，请重新加载');
+    const displayName = String(skill?.displayName ?? skill?.id ?? skill?.name ?? '').trim();
+    if (!displayName) throw new Error('Skill 名称不能为空');
+    const name = previous?.name || safeName(skill?.id || skill?.name || displayName);
+    const displayKey = value => String(value).trim().normalize('NFKC').toLowerCase();
+    if (index.skills.some(item => item !== previous && (item.name === name || displayKey(item.displayName || item.name) === displayKey(displayName)))
+      || (!previous && fs.existsSync(path.join(root(), name)))) throw new Error('Skill 名称冲突：已有同名或同存储名称的 Skill，请使用其他名称');
+    const entry = await writeSkill(name, displayName, skill?.description, skill?.content, previous?.source || 'user');
+    entry.enabled = skill?.enabled == null ? previous?.enabled !== false : skill.enabled !== false;
+    index.skills = index.skills.filter(item => item !== previous);
+    index.skills.push(entry);
+    await saveIndex(index);
+    return { id: name, ...entry, content: await fsp.readFile(path.join(root(), name, 'SKILL.md'), 'utf8') };
+  });
 }
 async function deleteSkill(id) {
   await migrateLegacy();
-  if (BUILTIN_NAMES.includes(id)) throw new Error('内置 Skill 不能删除');
-  const name = safeName(id);
-  const index = await loadIndex();
-  index.skills = (index.skills || []).filter((item) => item.name !== name);
-  await saveIndex(index);
-  await fsp.rm(path.join(root(), name), { recursive: true, force: true });
+  return transactions.transaction(root(), async () => {
+    if (BUILTIN_NAMES.includes(id)) throw new Error('内置 Skill 不能删除');
+    const name = assertId(id);
+    const index = await loadIndex();
+    if (!index.skills.some(item => item.name === name)) throw new Error('Skill 不存在');
+    index.skills = index.skills.filter(item => item.name !== name);
+    await transactions.writeFile(path.join(root(), name, 'SKILL.md'), null);
+    await saveIndex(index);
+  }).then(async () => { await fsp.rmdir(path.join(root(), id)).catch(error => { if (!['ENOENT', 'ENOTEMPTY'].includes(error.code)) throw error; }); });
 }
 async function setSkillEnabled(id, enabled) {
   await migrateLegacy();
-  if (BUILTIN_NAMES.includes(id)) throw new Error('内置 Skill 始终启用');
-  const name = safeName(id);
-  const index = await loadIndex();
-  const entry = (index.skills || []).find((item) => item.name === name);
-  if (!entry) throw new Error('Skill 不存在');
-  entry.enabled = enabled === true;
-  await saveIndex(index);
-  return entry;
+  return transactions.transaction(root(), async () => {
+    if (BUILTIN_NAMES.includes(id)) throw new Error('内置 Skill 始终启用');
+    const name = assertId(id);
+    const index = await loadIndex();
+    const entry = index.skills.find(item => item.name === name);
+    if (!entry) throw new Error('Skill 不存在');
+    entry.enabled = enabled === true;
+    await saveIndex(index);
+    return entry;
+  });
 }
-async function exportSkill(id) { const skill = await getSkill(id); if (!skill) throw new Error('Skill 不存在'); return { schemaVersion: 2, type: 'codex-skill', name: skill.name, description: skill.description, content: skill.content }; }
-async function importSkill(bundle) { if (!bundle || !['codex-skill', 'mana-skill'].includes(bundle.type)) throw new Error('无效 Skill 文件'); return saveSkill({ id: bundle.name || bundle.id, description: bundle.description, content: bundle.content, enabled: true }); }
+async function exportSkill(id) { const skill = await getSkill(id); if (!skill) throw new Error('Skill 不存在'); return { schemaVersion: 2, type: 'codex-skill', name: skill.name, displayName: skill.displayName || skill.name, description: skill.description, content: skill.content }; }
+async function importSkill(bundle) { if (!bundle || !['codex-skill', 'mana-skill'].includes(bundle.type)) throw new Error('无效 Skill 文件'); return saveSkill({ id: bundle.name || bundle.id, displayName: bundle.displayName || bundle.name || bundle.id, description: bundle.description, content: bundle.content, enabled: true }); }
 
 module.exports = { BUILTIN_NAMES, SCHEMA_VERSION, deleteSkill, exportSkill, getSkill, importSkill, listSkills, migrateLegacy, saveSkill, setSkillEnabled };

@@ -38,6 +38,10 @@ function bindFields(changes, fields) {
     if (field.binding) return { ...field, binding: { ...field.binding, operationId: field.binding.operationId || operationId(field.relative, field.binding) } };
     const change = changes.find((c) => c.relative === field.relative);
     if (!change) throw new Error('review resource missing');
+    if (field.text) {
+      if (!['outlines/outline.md', 'outlines/main.md', 'style/memory.md'].includes(field.relative) || field.keys.length || field.candidates.some(c => typeof c.value !== 'string')) throw new Error('invalid text review field');
+      return field;
+    }
     const before = baseline(change, changes), candidate = parse(change);
     const entityPath = field.jsonl ? field.keys : field.entityPath || entityPathFor(candidate, field.keys);
     if (!entityPath) return field;
@@ -68,6 +72,12 @@ function apply(plan, fields, decisions, rejectedGroups) {
     if (!change.after || rejectedGroups.has(change.group || change.relative)) continue;
     const relevant = fields.filter((f) => f.relative === change.relative);
     if (!relevant.length) continue;
+    if (relevant.some(f => f.text)) {
+      if (relevant.length !== 1 || !relevant[0].text) throw new Error('ambiguous text review field');
+      const field = relevant[0], choice = decisions[field.id];
+      change.after = choice === 'reject' ? change.before : field.candidates[choice].value;
+      continue;
+    }
     const candidate = parse(change), before = baseline(change, plan.changes);
     // Only selected operations can change an existing fact. Normalization may
     // add empty defaults to a candidate; those are not authorized deletions.

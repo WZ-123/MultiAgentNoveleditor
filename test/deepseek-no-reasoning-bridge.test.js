@@ -41,6 +41,22 @@ async function run() {
   assert.match(roleCompatibleMessages[0].content, /基础系统指令[\s\S]*宿主开发者约束/u);
   assert.equal(responsesToolsToChatTools([{ type: 'custom', name: 'apply_patch' }])[0].function.name, 'apply_patch');
   assert.deepEqual(responsesToolsToChatTools([{ type: 'function', name: 'read_mcp_resource' }, { type: 'function', name: 'mcp__novel_tools__read_novel_resource' }]).map((tool) => tool.function.name), ['novel_read_novel_resource']);
+  const groupedTools = [
+    { type: 'namespace', name: 'mcp__novel_tools', tools: [{ type: 'function', name: 'connection_probe', parameters: { type: 'object', required: ['probe'] } }] },
+    { type: 'namespace', name: 'collaboration', tools: [{ type: 'function', name: 'spawn_agent' }, { type: 'function', name: 'shared' }] },
+    { type: 'namespace', name: 'other', tools: [{ type: 'function', name: 'shared' }] },
+  ];
+  assert.deepEqual(responsesToolsToChatTools(groupedTools).map(tool => tool.function.name), ['novel_connection_probe', 'collaboration__spawn_agent', 'collaboration__shared', 'other__shared']);
+  assert.deepEqual(responsesToolsToChatTools(groupedTools)[0].function.parameters.required, ['probe']);
+  for (const [wireName, namespace, name] of [['novel_connection_probe', 'mcp__novel_tools', 'connection_probe'], ['collaboration__spawn_agent', 'collaboration', 'spawn_agent'], ['collaboration__shared', 'collaboration', 'shared'], ['other__shared', 'other', 'shared']]) {
+    assert.deepEqual(originalToolCall(wireName, groupedTools), { name, namespace });
+    assert.equal(responsesInputToChatMessages({ input: [{ type: 'function_call', namespace, name, call_id: 'roundtrip', arguments: '{}' }] })[0].tool_calls[0].function.name, wireName);
+  }
+  assert.equal(normalizeNoReasoningRequest({ reasoning: { effort: 'none' }, tools: groupedTools.slice(0, 1) }).tools.length, 1, 'one namespace with a real tool cannot be mistaken for text-only mode');
+  for (const tools of [[{ type: 'function', name: 'connection_probe', namespace: 'mcp__novel_tools' }], [{ type: 'custom', name: 'apply_patch' }]]) {
+    assert.deepEqual(normalizeNoReasoningRequest({ reasoning: { effort: 'none' }, tools }).tools, tools, 'a small number of real tools must not be stripped');
+  }
+  assert.equal(responsesToolsToChatTools([{ type: 'namespace', name: 'other', tools: [{ type: 'function', name: 'read_mcp_resource' }] }])[0]?.function.name, 'other__read_mcp_resource', 'a namespaced tool is not an unsupported global MCP helper just because its leaf name matches');
   assert.equal(originalToolName('novel_read_novel_resource', [{ name: 'mcp__novel_tools__read_novel_resource' }]), 'mcp__novel_tools__read_novel_resource');
   assert.equal(originalToolName('read_novel_resource', [{ name: 'mcp__novel_tools__read_novel_resource' }]), 'mcp__novel_tools__read_novel_resource');
   assert.deepEqual(originalToolCall('novel_read_novel_resource', [{ name: 'read_novel_resource', namespace: 'mcp__novel_tools' }]), { name: 'read_novel_resource', namespace: 'mcp__novel_tools' });
@@ -66,6 +82,19 @@ async function run() {
   assert.deepEqual(normalizeChatToolCall({ function: { name: 'functions.exec', arguments: '{"tools":["novel_tools.read_novel_resource"],"arguments":{"resourceRef":"world:lore","novelId":"extra"}}' } }), { name: 'read_novel_resource', arguments: '{"resourceRef":"world:lore"}' });
   assert.deepEqual(normalizeChatToolCall({ function: { name: 'functions.exec', arguments: '{"tools":[{"name":"read_novel_resource","input_schema":{"resourceRef":"string"},"mcpserver":"novel_tools"}],"entrypoint":"read all"}' } }), { name: 'read_novel_resource', arguments: '{}' });
 
+  // The provider sees aliases, not bare MCP leaf names. Equivalent calls must
+  // receive the same argument normalization and native declaration identity.
+  for(const wireName of ['novel_read_novel_resource','mcp__novel_tools__read_novel_resource']) {
+    assert.deepEqual(normalizeChatToolCall({function:{name:wireName,arguments:JSON.stringify({resourceRef:JSON.stringify({resourceRef:'world:lore'}),novelId:'redundant-host-identity'})}}),
+      {name:'read_novel_resource',arguments:JSON.stringify({resourceRef:'world:lore'})});
+    assert.deepEqual(originalToolCall(wireName,[{type:'function',name:'mcp__novel_tools__read_novel_resource'}]),{name:'mcp__novel_tools__read_novel_resource'},'legacy flat declarations must round-trip without inventing a namespace');
+  }
+  assert.deepEqual(originalToolCall('read_novel_resource',[{type:'function',name:'mcp__novel_tools__read_novel_resource'}]),{name:'mcp__novel_tools__read_novel_resource'});
+  for(const name of require('../src/main/mcp/tools').TOOLS.map(t=>t.name)) {
+    assert.deepEqual(normalizeChatToolCall({function:{name:'novel_'+name,arguments:JSON.stringify({novelId:'redundant-host-identity'})}}),{name,arguments:'{}'},'wire aliases must not bypass host-identity argument removal: '+name);
+  }
+  assert.deepEqual(normalizeChatToolCall({function:{name:'novel_external_plugin',arguments:'{"novelId":"keep"}'}}),{name:'novel_external_plugin',arguments:'{"novelId":"keep"}'},'unknown tool names and arguments are not guessed');
+
   const consistencyRequest = normalizeNoReasoningRequest({
     model: 'deepseek-v4-flash', reasoning: { effort: 'none' }, max_output_tokens: 6000, tools: [{ type: 'function' }, { type: 'function' }, { type: 'function' }],
     input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: '<name>mana-consistency-review</name>' }] }],
@@ -88,6 +117,11 @@ async function run() {
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     received.push({ path: request.url, body });
+    if (request.url === '/chat/completions' && body.messages.at(-1)?.content==='transport tool') {
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.write('data: '+JSON.stringify({choices:[{delta:{tool_calls:[{index:0,id:'transport-read',type:'function',function:{name:'novel_read_novel_resource',arguments:JSON.stringify({resourceRef:JSON.stringify({resourceRef:'world:lore'}),novelId:'redundant-host-identity'})}}]},finish_reason:'tool_calls'}]})+'\n\n');
+      response.end('data: [DONE]\n\n');return;
+    }
     if (request.url === '/chat/completions') {
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '正' } }] })}\n\n`);
@@ -124,6 +158,36 @@ async function run() {
     assert.match(sse, /response\.completed/u);
     assert.match(sse, /response\.output_text\.delta/u);
     assert.match(sse, /正文/u);
+    assert.equal(received[1].body.response_format, undefined, 'ordinary text is not forced into JSON');
+    const outputSchema={type:'object',properties:{missingRequestedSources:{type:'array',items:{type:'string'},maxItems:0}},required:['missingRequestedSources'],additionalProperties:false};
+    const structured = await fetch(`${bridge.baseUrl}/responses`, {
+      method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({model:'deepseek-v4-flash',reasoning:{effort:'none'},tools:[],input:[{type:'message',role:'user',content:'解析请求'}],text:{format:{type:'json_schema',name:'task',schema:outputSchema}}}),
+    });
+    await structured.text();
+    assert.deepEqual(received[2].body.response_format,{type:'json_object'});
+    assert.ok(received[2].body.messages[0].content.includes(JSON.stringify(outputSchema)), 'empty-array schema must reach the real upstream request');
+    assert.equal(received[2].body.messages.at(-1).content,'解析请求');
+    const jsonOnly = await fetch(`${bridge.baseUrl}/responses`, {
+      method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({model:'deepseek-v4-flash',reasoning:{effort:'none'},tools:[],input:[{type:'message',role:'user',content:'JSON'}],text:{format:{type:'json_object'}}}),
+    });
+    await jsonOnly.text();assert.deepEqual(received[3].body.response_format,{type:'json_object'});
+    assert.ok(!received[3].body.messages[0].content.includes('undefined'));
+    for(const [tools,expectedIdentity]of [
+      [[{type:'namespace',name:'mcp__novel_tools',tools:[{type:'function',name:'read_novel_resource',parameters:{type:'object'}}]}],{name:'read_novel_resource',namespace:'mcp__novel_tools'}],
+      [[{type:'function',name:'mcp__novel_tools__read_novel_resource',parameters:{type:'object'}}],{name:'mcp__novel_tools__read_novel_resource'}],
+    ]){
+      const input=[{type:'message',role:'user',content:'transport tool'}];
+      const result=await fetch(`${bridge.baseUrl}/responses`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({model:'deepseek-v4-flash',reasoning:{effort:'none'},tools,input})});
+      const packets=(await result.text()).split('\n').filter(line=>line.startsWith('data: ')).map(line=>JSON.parse(line.slice(6)));
+      const done=packets.find(packet=>packet.type==='response.completed');assert.ok(done);
+      const call=done.response.output[0];assert.equal(call.type,'function_call');assert.equal(call.name,expectedIdentity.name);assert.equal(call.namespace,expectedIdentity.namespace);assert.deepEqual(JSON.parse(call.arguments),{resourceRef:'world:lore'});
+      const continuation=await fetch(`${bridge.baseUrl}/responses`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({model:'deepseek-v4-flash',reasoning:{effort:'none'},tools,input:[...input,call,{type:'function_call_output',call_id:call.call_id,output:'canonical world content'}]})});
+      await continuation.text();const delivered=received.at(-1).body.messages;
+      assert.equal(delivered.at(-2).tool_calls[0].function.name,'novel_read_novel_resource');assert.equal(delivered.at(-1).tool_call_id,call.call_id);assert.equal(delivered.at(-1).content,'canonical world content');
+    }
+
   } finally {
     await bridge.close();
     await new Promise((resolve) => upstream.close(resolve));

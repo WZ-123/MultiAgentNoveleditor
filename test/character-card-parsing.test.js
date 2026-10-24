@@ -64,29 +64,14 @@ async function main() {
       fail('legacy_role_from_raw', JSON.stringify(normalizedLegacy));
     }
 
-    if ((normalizedLegacy?.appearance || '').includes('烫伤疤')) {
-      pass('legacy_appearance_from_attributes', normalizedLegacy.appearance);
-    } else {
-      fail('legacy_appearance_from_attributes', JSON.stringify(normalizedLegacy));
+    const source = JSON.parse(legacyRaw.__raw.slice(0, -1));
+    for (const field of ['appearance', 'personality', 'background', 'quotes']) {
+      if (normalizedLegacy[field] === '') pass(`legacy_does_not_infer_${field}`);
+      else fail(`legacy_does_not_infer_${field}`, JSON.stringify(normalizedLegacy));
     }
-
-    if ((normalizedLegacy?.personality || '').includes('老式收音机')) {
-      pass('legacy_personality_from_attributes', normalizedLegacy.personality);
-    } else {
-      fail('legacy_personality_from_attributes', JSON.stringify(normalizedLegacy));
-    }
-
-    if ((normalizedLegacy?.background || '').includes('吴老狗')) {
-      pass('legacy_background_from_bio', normalizedLegacy.background.slice(0, 40));
-    } else {
-      fail('legacy_background_from_bio', JSON.stringify(normalizedLegacy));
-    }
-
-    if ((normalizedLegacy?.quotes || '').includes('老登') || (normalizedLegacy?.quotes || '').includes('仙公')) {
-      pass('legacy_quotes_from_bio', normalizedLegacy.quotes);
-    } else {
-      fail('legacy_quotes_from_bio', JSON.stringify(normalizedLegacy));
-    }
+    if (normalizedLegacy.bio === legacyRaw.bio && normalizedLegacy.__raw === legacyRaw.__raw
+      && source.attributes.外貌.includes('烫伤疤') && normalizedLegacy.aliases.join() === '吴老狗') pass('legacy_current_fields_and_source_retained');
+    else fail('legacy_current_fields_and_source_retained', JSON.stringify(normalizedLegacy));
 
     await novelData.writeCharacter(novelDir, legacyRaw);
     await novelData.writeCharacter(novelDir, {
@@ -106,17 +91,12 @@ async function main() {
     const wu = listed.find((item) => item.id === 'char-mozhzdvn');
     const chu = listed.find((item) => item.id === 'chu-lan');
 
-    if (wu?.role === '反派-厉鬼' && (wu?.background || '').includes('吴老狗')) {
-      pass('list_characters_projects_legacy_fields', `${wu.role} / ${wu.background.slice(0, 18)}`);
-    } else {
-      fail('list_characters_projects_legacy_fields', JSON.stringify(wu));
-    }
-
-    if ((chu?.appearance || '').includes('30岁左右') && (chu?.background || '').includes('开直播')) {
-      pass('list_characters_projects_flat_fields', `${chu.appearance} / ${chu.background.slice(0, 18)}`);
-    } else {
-      fail('list_characters_projects_flat_fields', JSON.stringify(chu));
-    }
+    if (wu?.role === '反派-厉鬼' && wu.bio === legacyRaw.bio && wu.background === '' && wu.__raw === legacyRaw.__raw) {
+      pass('list_characters_preserves_current_and_legacy_source');
+    } else fail('list_characters_preserves_current_and_legacy_source', JSON.stringify(wu));
+    if (chu?.appearance === '' && chu?.background === '' && chu?.attributes.年龄 === '30岁左右' && chu.bio.includes('开直播')) {
+      pass('list_characters_preserves_attributes_without_semantic_projection');
+    } else fail('list_characters_preserves_attributes_without_semantic_projection', JSON.stringify(chu));
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

@@ -22,4 +22,10 @@ async function retry(operation, attempts = 2, _label, signal) {
   }
   throw failure;
 }
-module.exports = { runLimited, retry, assertNotAborted };
+// Nested style workers share the same native-call budget as other domains.
+function boundedProvider(provider,limit=3){
+ const concurrency=Math.max(1,Math.min(6,Math.floor(Number(limit)||3))),queue=[];let active=0;
+ function pump(){while(active<concurrency&&queue.length){const job=queue.shift();job.request.abortSignal?.removeEventListener('abort',job.onAbort);if(job.request.abortSignal?.aborted){job.reject(job.request.abortSignal.reason||new DOMException('aborted','AbortError'));continue;}active++;Promise.resolve().then(()=>{assertNotAborted(job.request.abortSignal);return provider.sendMessage(job.request);}).then(job.resolve,job.reject).finally(()=>{active--;pump();});}}
+ const scoped=Object.create(provider);scoped.sendMessage=request=>new Promise((resolve,reject)=>{const job={request,resolve,reject};job.onAbort=()=>{const at=queue.indexOf(job);if(at>=0){queue.splice(at,1);reject(request.abortSignal.reason||new DOMException('aborted','AbortError'));pump();}};queue.push(job);request.abortSignal?.addEventListener('abort',job.onAbort,{once:true});pump();});return scoped;
+}
+module.exports = { boundedProvider, runLimited, retry, assertNotAborted };

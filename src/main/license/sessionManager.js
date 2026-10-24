@@ -116,9 +116,23 @@ class SessionManager {
     return (await this.getReleaseConfig()).relayBaseUrl;
   }
 
+  async _markVerified(lastAuthStatus) {
+    try {
+      await this.appConfig.save({ license: { secretMigrationVersion: 2, lastAuthStatus, lastAuthAt: this.now() } });
+    } catch { /* marker write failure must not fail an otherwise valid verification */ }
+  }
+
   async _readOfflineLease(config, installationId) {
     const status = await this.secrets.getSecretStatus(OFFLINE_LEASE_SECRET);
     if (!status.readable) return null;
+    // A lease is only trustworthy if the wall clock has not moved backwards
+    // past the last accepted verification; otherwise rolling the system clock
+    // into the lease window would defeat the local exp check.
+    try {
+      const cfg = await this.appConfig.load();
+      const lastAuthAt = Number(cfg?.license?.lastAuthAt || 0);
+      if (lastAuthAt && this.now() + 60_000 < lastAuthAt) return null;
+    } catch { /* config unreadable: fall through to signature/expiry checks */ }
     try {
       const claims = await verifySignedToken(status.value, {
         issuer: config.relayBaseUrl,
@@ -184,7 +198,7 @@ class SessionManager {
     });
     await this.secrets.setSecret(OFFLINE_LEASE_SECRET, data.offlineLease);
     this.access = { token: data.accessToken, claims: accessClaims };
-    await this.appConfig.save({ license: { secretMigrationVersion: 2, lastAuthStatus: 'verified' } });
+    await this._markVerified('verified');
     return { valid: true, online: true, ...data };
   }
 
@@ -201,7 +215,10 @@ class SessionManager {
       const installationId = await this.ensureInstallationId();
       if (!options.forceOnline) {
         const offline = await this._readOfflineLease(config, installationId);
-        if (offline) return { valid: true, cached: true, offlineLeaseExpiresAt: new Date(offline.claims.exp * 1000).toISOString() };
+        if (offline) {
+          await this._markVerified('verified');
+          return { valid: true, cached: true, offlineLeaseExpiresAt: new Date(offline.claims.exp * 1000).toISOString() };
+        }
       }
       return await this.exchange();
     } catch (error) {
@@ -212,6 +229,7 @@ class SessionManager {
         installationId = await this.ensureInstallationId();
         const offline = await this._readOfflineLease(config, installationId);
         if (offline && ['relay_unreachable', 'relay_timeout'].includes(error?.code)) {
+          await this._markVerified('verified');
           return { valid: true, offline: true, reason: error.code, offlineLeaseExpiresAt: new Date(offline.claims.exp * 1000).toISOString() };
         }
       } catch {

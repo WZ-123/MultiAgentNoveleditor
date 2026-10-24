@@ -95,7 +95,7 @@ async function main(){
       mode='stopped';await assert.rejects(start('stopped','写下一章。'),e=>e.code==='turn_interrupted');
       assert.deepEqual(calls,['task_intent','writing_preparation']);
       assert.equal((await service.getRunState({runId:'stopped'})).status,'interrupted');
-      assert.equal(service.projectRuns.has(novel.id),false);assert.equal(service.intentControllers.size,0);
+      assert.equal(service.projectRuns.has(novel.id),false);assert.equal(service.preparationControllers.size,0);
     });
     await test('unstructured early output fails honestly without a second author or native commit',async()=>{
       mode='invalid';await assert.rejects(start('invalid','写下一章。'),SyntaxError);

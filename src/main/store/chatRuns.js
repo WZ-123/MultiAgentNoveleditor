@@ -20,6 +20,11 @@ async function save(value) {
     // coordinator for the entire read/modify/write operation.
     delete snapshot.writingPreparations;
     if (prior?.writingPreparations) snapshot.writingPreparations = prior.writingPreparations;
+    if(prior?.taskConstraints?.intentBinding?.version===4 && prior.taskConstraints.intentBinding.status==='declared'
+      && snapshot.taskConstraints?.intentBinding?.status!=='declared') {
+      snapshot.taskConstraints=prior.taskConstraints;
+      for(const key of ['taskId','continuedFromRunId','taskRequestText','continuation'])if(prior[key]!==undefined)snapshot[key]=prior[key];
+    }
     await writeJson(target, snapshot, { mode: 0o600 });
   });
 }
@@ -35,4 +40,13 @@ async function saveWritingPreparation(runId, candidate, expectedRevision = 0) {
     return run.writingPreparations[candidate.id];
   });
 }
-module.exports = { get, list, save, saveWritingPreparation };
+async function declareRequirements(runId, update) {
+  return transactions.transaction(directory(),async()=>{
+    const run=await readJson(file(runId),null);
+    if(!run||!['starting','running','waiting-approval'].includes(run.status)||run.cancelRequested)throw contractError('当前任务已经停止','preparation_task_inactive');
+    await update(run);
+    await writeJson(file(runId),run,{mode:0o600});
+    return run;
+  });
+}
+module.exports = { get, list, save, saveWritingPreparation, declareRequirements };
