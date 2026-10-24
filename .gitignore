@@ -34,3 +34,8 @@ venv/
 coverage/
 playwright-report/
 test-results/
+
+# Machine-specific helpers and patch residue.
+/ENDPATCH
+/scripts/extract_last_frame_browser.mjs
+/setup-git-identity.ps1
