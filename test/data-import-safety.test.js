@@ -219,6 +219,18 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
       untouched: replaced[0],
       remaining,
     }, { legacy: '作者的新总纲', canonicalExists: false, updated: '提交的变化', untouched: neighbor, remaining: [neighbor] });
+    // An unnamed row is still part of the legacy timeline. A literal string ID
+    // such as "undefined" is a different, individually addressable event.
+    const unnamed = [{ title: '未编号' }, { id: null, title: '未分配' }];
+    const named = ['undefined', 'null'].map(id => ({ id, title: '已编号' }));
+    await write(events, [...unnamed, ...named].map(row => JSON.stringify(row)).join('\n') + '\n');
+    for (const event of named) {
+      const ref = 'timeline:event:' + event.id;
+      assert.deepEqual(JSON.parse((await readResource(novel, ref)).content), event);
+      await replay('timeline', ref, 'delete');
+      await assert.rejects(readResource(novel, ref), { code: 'context_incomplete' });
+    }
+    assert.deepEqual(await data.listTimeline(novel.dir), unnamed);
   });
   await test('regeneration failure/empty/invalid retains cards, index and memory; approval binds version', async () => {
     const target = await novels.createNovel({ dir: path.join(root, 'regenerate'), title: '重建' });
