@@ -30,7 +30,7 @@ async function safeEntityPath(directory, id) {
 
 async function assertContainedFile(root, file) {
   const relative = path.relative(path.resolve(root), path.resolve(file));
-  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw identityError('resource escapes its directory');
+  if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) throw identityError('resource escapes its directory');
   // Refuse symlinks in the root, ancestors below it, and the target itself.
   let current = path.resolve(root);
   for (const part of ['', ...relative.split(path.sep)]) {

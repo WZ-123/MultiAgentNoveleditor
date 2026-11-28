@@ -447,6 +447,27 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     const controller = new AbortController(); const cancelled = enricher.enrichCharacters(cards, null, 'zh-CN', { fanworkNameOverride: '测试原作', abortSignal: controller.signal }); controller.abort(new DOMException('cancelled', 'AbortError'));
     await assert.rejects(cancelled, /cancelled/);
   });
+  await test('legacy dotted novel IDs can start enrichment and append to their existing run log', async () => {
+    const id = 'legacy..book';
+    const dir = path.join(root, 'legacy-log-book');
+    await write(path.join(dir, 'novel.json'), JSON.stringify({ id, title: '旧项目' }));
+    assert.equal((await novels.importExistingNovel(dir)).id, id);
+    await data.writeCharacter(dir, { id: 'good', name: '正确角色', sourceWork: '测试原作', isOriginal: false });
+    const runId = `enrich-${id}-1760000000000`;
+    const logPath = path.join(require('../src/main/store/paths').paths().logs, `${runId}.jsonl`);
+    const oldLine = JSON.stringify({ runId, kind: 'running', data: { label: '旧记录' } }) + '\n';
+    await write(logPath, oldLine);
+
+    const result = await invoke('novel:enrichCharacters', { id, characterIds: ['good'], runId });
+    assert.equal(result.runId, runId);
+    assert.ok(result.reviewId);
+    assert.equal((await reviews.get(dir, result.reviewId)).runId, runId);
+    const log = await fs.readFile(logPath, 'utf8');
+    assert.ok(log.startsWith(oldLine));
+    const entries = log.trim().split('\n').map(line => JSON.parse(line));
+    assert.ok(entries.every(entry => entry.runId === runId));
+    assert.equal(entries.at(-1).kind, 'complete');
+  });
   await test('native dynamic reading covers the full page tail in bounded prompts and retains unconfirmed provenance', async () => {
     mode = 'long-web'; capturedRequests = [];
     const result = await enricher.enrichCharacters([{ id: 'tail', name: '正确角色', sourceWork: '测试原作', isOriginal: false }], null, 'zh-CN', { fanworkNameOverride: '测试原作' });
