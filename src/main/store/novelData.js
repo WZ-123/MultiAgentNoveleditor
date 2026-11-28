@@ -23,20 +23,12 @@ const {
 } = require('./resourceIdentity');
 const { resolveAnchoredTextMatches } = require('../../domain/textMatch.mjs');
 
-// Global mutex per file path for jsonl writes (in-process serialization)
-const _mutex = new Map();
+const { ResourceLockService } = require('./resourceLockService');
+const fileLocks = new ResourceLockService();
+
 function chapterContentHash(value) {
   return contentHashExact(String(value ?? '')).slice(0, 16);
 }
-async function withMutex(key, fn) {
-  const prev = _mutex.get(key) || Promise.resolve();
-  let release;
-  const next = new Promise((r) => { release = r; });
-  _mutex.set(key, prev.then(() => next));
-  try { await prev; return await fn(); }
-  finally { release(); if (_mutex.get(key) === next) _mutex.delete(key); }
-}
-
 function _hasOwn(obj, key) {
   return !!obj && Object.prototype.hasOwnProperty.call(obj, key);
 }
@@ -306,7 +298,7 @@ async function writeCharacter(novelDir, character, options = {}) {
   if (!normalized?.id) throw new Error('character.id required');
   const np = ensureNovelLayout(novelDir);
   const file = await safeEntityPath(np.characters, normalized.id);
-  return withMutex(np.characters, async () => {
+  return fileLocks.withLocks([np.characters], async () => {
     const wantedName = entityFileName(normalized.id);
     for (const existing of await listJsonFiles(np.characters)) {
       const name = path.basename(existing);
@@ -344,7 +336,7 @@ async function patchCharacter(novelDir, id, patch) {
 }
 
 async function deleteCharacter(novelDir, id) {
-  return withMutex(novelPaths(novelDir).characters, async () => {
+  return fileLocks.withLocks([novelPaths(novelDir).characters], async () => {
     const resolved = await resolveCharacterFile(novelDir, id);
     if (!resolved) return null;
     await deleteFile(resolved.file);
@@ -586,7 +578,7 @@ async function readAssetsFile(novelDir) {
 async function writeAssetsFile(novelDir, data) {
   const np = ensureNovelLayout(novelDir);
   const assets = Array.isArray(data?.assets) ? data.assets.map(normalizeAsset).filter(Boolean) : [];
-  await withMutex(np.assetsMain, async () => {
+  await fileLocks.withLocks([np.assetsMain], async () => {
     for (const file of await listJsonFiles(np.assetItems)) await deleteFile(file);
     await fs.mkdir(np.assetItems, { recursive: true });
     for (const asset of assets) {
@@ -612,7 +604,7 @@ async function readAsset(novelDir, id) {
 async function upsertAsset(novelDir, asset) {
   if (!asset?.id) throw new Error('asset.id required');
   const np = ensureNovelLayout(novelDir);
-  return withMutex(np.assetsMain, async () => {
+  return fileLocks.withLocks([np.assetsMain], async () => {
     await _ensureAssetStore(novelDir);
     const current = await readJson(_assetFilePath(novelDir, asset.id), null);
     const next = normalizeAsset({
@@ -631,7 +623,7 @@ async function deleteAsset(novelDir, id) {
   const assetId = _cleanStr(id);
   if (!assetId) throw new Error('asset id required');
   const np = ensureNovelLayout(novelDir);
-  return withMutex(np.assetsMain, async () => {
+  return fileLocks.withLocks([np.assetsMain], async () => {
     await _ensureAssetStore(novelDir);
     await deleteFile(_assetFilePath(novelDir, assetId));
     await _writeAssetsIndex(novelDir, await _readAssetItemFiles(novelDir));
@@ -727,7 +719,7 @@ function _applyAssetPatchEdit(asset, edit) {
 
 async function applyAssetPatch(novelDir, patch = {}) {
   const np = ensureNovelLayout(novelDir);
-  return withMutex(np.assetsMain, async () => {
+  return fileLocks.withLocks([np.assetsMain], async () => {
     await _ensureAssetStore(novelDir);
     const rawEdits = Array.isArray(patch.edits) ? patch.edits : [];
     const edits = rawEdits.map((edit, index) => _coerceAssetPatchEdit(edit, index));
@@ -965,7 +957,7 @@ async function readTimelineEvent(novelDir, id) {
 async function appendTimelineEvent(novelDir, event) {
   const np = ensureNovelLayout(novelDir);
   const ev = normalizeTimelineEvent(event);
-  return withMutex(np.timelineEvents, async () => {
+  return fileLocks.withLocks([np.timelineEvents], async () => {
     if (timelineEventIdKey(event.id) !== null) {
       const existing = await readJsonl(np.timelineEvents);
       if (existing.some((item) => timelineEventHasId(item, ev.id))) {
@@ -980,7 +972,7 @@ async function appendTimelineEvent(novelDir, event) {
 async function updateTimelineEvent(novelDir, id, patch) {
   const np = ensureNovelLayout(novelDir);
   if (timelineEventIdKey(id) === null) throw new Error('timeline id required');
-  return withMutex(np.timelineEvents, async () => {
+  return fileLocks.withLocks([np.timelineEvents], async () => {
     const events = await readJsonl(np.timelineEvents);
     const index = events.findIndex((event) => timelineEventHasId(event, id));
     if (index < 0) throw new Error(`timeline event not found: ${id}`);
@@ -1010,7 +1002,7 @@ async function replaceTimeline(novelDir, events) {
   if (!Array.isArray(events)) throw new Error('timeline must be an array');
   const normalized = events.map((event) => normalizeTimelineEvent(event));
 
-  return withMutex(np.timelineEvents, async () => {
+  return fileLocks.withLocks([np.timelineEvents], async () => {
     await fs.mkdir(path.dirname(np.timelineEvents), { recursive: true });
     const content = normalized.map((event) => JSON.stringify(event)).join('\n');
     await storage.writeFile(np.timelineEvents, content ? `${content}\n` : '', 'utf8');
@@ -1021,7 +1013,7 @@ async function replaceTimeline(novelDir, events) {
 async function dedupeTimeline(novelDir, options = {}) {
   const np = ensureNovelLayout(novelDir);
   const keep = options?.keep === 'first' ? 'first' : 'last';
-  return withMutex(np.timelineEvents, async () => {
+  return fileLocks.withLocks([np.timelineEvents], async () => {
     const existing = await readJsonl(np.timelineEvents);
     const source = keep === 'last' ? [...existing].reverse() : [...existing];
     const kept = [];
@@ -1123,7 +1115,7 @@ async function syncTimelineEventsForChapter(novelDir, chapterRef, events) {
     chapterRef,
   })));
 
-  return withMutex(np.timelineEvents, async () => {
+  return fileLocks.withLocks([np.timelineEvents], async () => {
     const beforeEvents = await readJsonl(np.timelineEvents);
     const kept = beforeEvents.filter((event) => event?.chapterRef !== chapterRef);
     const withOrder = [...kept, ...incoming].map((event, index) => ({
@@ -1191,7 +1183,7 @@ async function readStyleMemory(novelDir) {
 
 async function appendStyleMemory(novelDir, { delta }) {
   const np = ensureNovelLayout(novelDir);
-  return withMutex(np.styleMemory, async () => {
+  return fileLocks.withLocks([np.styleMemory], async () => {
     let prev = '';
     try { prev = await fs.readFile(np.styleMemory, 'utf8'); }
     catch (err) { if (err.code !== 'ENOENT') throw err; }
@@ -1205,7 +1197,7 @@ async function appendStyleMemory(novelDir, { delta }) {
 
 async function writeStyleMemory(novelDir, text) {
   const np = ensureNovelLayout(novelDir);
-  return withMutex(np.styleMemory, async () => {
+  return fileLocks.withLocks([np.styleMemory], async () => {
     await fs.mkdir(path.dirname(np.styleMemory), { recursive: true });
     await storage.writeFile(np.styleMemory, String(text || ''), 'utf8');
     return { length: (text || '').length };
@@ -1983,7 +1975,7 @@ async function deleteChapter(novelDir, name, options = {}) {
   const safeName = assertChapterName(name);
   const commandId = _cleanStr(options.commandId) || generateId('delete-chapter');
   const receiptFile = _chapterDeleteReceiptFile(novelDir);
-  return withMutex(receiptFile, async () => {
+  return fileLocks.withLocks([receiptFile], async () => {
     const ledger = await readJson(receiptFile, { schemaVersion: 1, receipts: [] });
     ledger.generations = chapterDeletionGenerations(ledger);
     const previous = (ledger.receipts || []).find((receipt) => receipt.commandId === commandId);

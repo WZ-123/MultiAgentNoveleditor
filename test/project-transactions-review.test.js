@@ -22,6 +22,28 @@ async function resolveAll(root, reviewId, overrides = {}) {
 (async () => {
   const root = await rootPromise; process.env.MANA_USER_DATA_ROOT = path.join(root, 'user-data');
   try {
+    await test('ordinary file locks release completed and rejected writes across projects', async () => {
+      const { ResourceLockService } = require('../src/main/store/resourceLockService');
+      const lockOwners = new Set();
+      const acquire = ResourceLockService.prototype.withLocks;
+      ResourceLockService.prototype.withLocks = function (refs, operation) {
+        lockOwners.add(this);
+        return acquire.call(this, refs, operation);
+      };
+      try {
+        for (const name of ['first', 'second']) {
+          const dir = path.join(root, 'file-locks', name);
+          await Promise.all(['a', 'b'].map(id => data.appendTimelineEvent(dir, { id, title: id })));
+          await assert.rejects(data.appendTimelineEvent(dir, { id: 'a' }), /already exists/);
+          await data.appendTimelineEvent(dir, { id: 'c' });
+          assert.deepEqual((await data.listTimeline(dir)).map(event => event.id).sort(), ['a', 'b', 'c']);
+        }
+        assert.ok(lockOwners.size > 0);
+        for (const owner of lockOwners) assert.equal(owner.tails.size, 0);
+      } finally {
+        ResourceLockService.prototype.withLocks = acquire;
+      }
+    });
     await test('legacy identity migration and CAS use one logical character and preserve memory', async () => {
       const dir = path.join(root, 'legacy'); ensureNovelLayout(dir);
       await fs.writeFile(path.join(dir, 'characters/a:b.json'), JSON.stringify({ id: 'a:b', name: '旧角色', background: '旧值' }));

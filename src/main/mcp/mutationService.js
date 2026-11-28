@@ -13,7 +13,7 @@ const storage = require('../store/projectTransactions');
 const { paths } = require('../store/paths');
 const { hash } = require('../codex-runtime/contracts');
 const { parseResourceRef, readResource, writeResource, deleteResource, stableJson } = require('./novelResources');
-const { ResourceLockService } = require('./resourceLockService');
+const { ResourceLockService } = require('../store/resourceLockService');
 
 const locks = new ResourceLockService();
 const walQueue = createSerialQueue();
