@@ -77,31 +77,34 @@ async function readLegacyLicenseMaterial() {
     verifiedUntil: String(raw?.license?.verifiedUntil || ''),
   };
 }
-async function clearLegacyLicenseMaterial() {
-  const raw = await readJson(paths().appConfig, null);
-  if (!raw || typeof raw !== 'object') return false;
-  await writeJson(paths().appConfig, normalize(raw));
-  return true;
-}
-async function load() {
-  const raw = await readJson(paths().appConfig, null);
-  const next = normalize(raw);
-  if (JSON.stringify(raw) !== JSON.stringify(next)) await writeJson(paths().appConfig, next);
-  return next;
-}
 let writeQueue = Promise.resolve();
-// app-config.json is a single shared document (recents, updater state, LAN
-// toggle, license markers). Concurrent read-modify-write cycles would
-// otherwise interleave and lose one side's patch or trip the atomic write
-// read-back check, so all saves go through this queue.
+// Reading app-config.json can also write when an older shape is normalized.
+// Keep those writes and license cleanup ordered with partial settings edits.
 function serializeWrite(fn) {
   const operation = writeQueue.then(fn);
   writeQueue = operation.catch(() => {});
   return operation;
 }
+function clearLegacyLicenseMaterial() {
+  return serializeWrite(async () => {
+    const raw = await readJson(paths().appConfig, null);
+    if (!raw || typeof raw !== 'object') return false;
+    await writeJson(paths().appConfig, normalize(raw));
+    return true;
+  });
+}
+async function loadForWrite() {
+  const raw = await readJson(paths().appConfig, null);
+  const next = normalize(raw);
+  if (JSON.stringify(raw) !== JSON.stringify(next)) await writeJson(paths().appConfig, next);
+  return next;
+}
+function load() {
+  return serializeWrite(loadForWrite);
+}
 async function save(patch) {
   return serializeWrite(async () => {
-    const current = await load();
+    const current = await loadForWrite();
     const source = patch && typeof patch === 'object' ? patch : {};
     const next = normalize({
       ...current,

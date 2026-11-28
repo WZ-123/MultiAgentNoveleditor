@@ -32,7 +32,7 @@ async function main(){
    return {text:JSON.stringify({readingAssessment:require('./fixtures/reading-assessment.cjs')(options),decision:'ready',summary:'对照叙事要求及文风检查。',narrativeAssessment:{focus:'人物的选择',expanded:[{citationId:c}],compressed:[],decision:reviewCount===1?'revise':'ready',rationale:'第一版仍为动作清单，第二版改变叙事组织。',revisionGoal:reviewCount===1?'重新组织叙事重心。':''},issues:[],resolutions:[],reviews:options.outputSchema.properties.reviews.items.properties.resourceRef.enum.map(resourceRef=>({resourceRef,aspects:resourceRef.startsWith('chapter:')?['style']:['character'],conclusion:'已核对本版。',limitations:[]}))}),modelId:'fixture'};
   }};
   await persist();await rp.execute(service,run,s,new AbortController());assert.equal(s.status,'ready',s.error);const first=s.candidate.contents[s.chapterResourceRef];
-  host=rp.attachHost(service);reviewHost=require('../src/main/codex-runtime/narrativeReviewJobs').attachJobHost(service);
+  host=rp.attachHost(service);reviewHost=require('../src/main/codex-runtime/narrativeReviewHost').attachJobHost(service);
   let tools=require('../src/main/mcp/writingTools');
   if(process.env.MANA_AUTHOR_CHAIN_BASELINE){
    const Module=require('node:module'),filename=require.resolve('../src/main/mcp/writingTools');const baseline=new Module(filename,module);baseline.filename=filename;baseline.paths=module.paths;

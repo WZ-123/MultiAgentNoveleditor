@@ -150,6 +150,7 @@ async function main(){
    const row=await assessReview(entry,{items:[await contentItem(ref),await contentItem(world.resourceRef)],text:report([moved]),reviewFindings:previous});assert.equal(row.evidenceVerified,false);assert.ok(mergeReviewFindings(previous,row)[0].affectedResourceRefs.includes(ref));
   });
   await test('unresolved assessments retain one open issue; contradictory close/open dispositions fail explicitly',async()=>{
+   const { attachJobHost } = require('../src/main/codex-runtime/narrativeReviewHost');
    const jobs=require('../src/main/codex-runtime/narrativeReviewJobs');const {normalizeTaskConstraints}=require('../src/main/codex-runtime/taskLedger');
    let calls=0,kind='unresolved',newIssues=false;
    const constraints=normalizeTaskConstraints({operation:'review',reviewRequired:true,narrativeAuditRequired:true,reviewTargetResourceRefs:[ref],reviewScope:'target_resources',targetResourceRefs:[ref]});
@@ -161,7 +162,7 @@ async function main(){
     if(newIssues)return {modelId:'fixture',text:JSON.stringify({readingAssessment,issues:['timeline','viewpoint'].map(category=>({affectedResourceRefs:[ref],category,severity:'suspicion',contradiction:category+'待核实',evidence:[{citationId}]})),resolutions:[],reviews:[{resourceRef:ref,aspects:['timeline','viewpoint'],conclusion:'只测试问题身份。',limitations:[]}]})};
     return {modelId:'fixture',text:JSON.stringify({readingAssessment,issues:[],resolutions:kind==='unresolved'?[assessment]:[assessment,{...assessment,kind}],reviews:[{resourceRef:ref,aspects:['timeline'],conclusion:'本例只测试已知问题状态传输。',limitations:[]}]})};
    }};
-   const stop=jobs.attachJobHost(service);
+   const stop=attachJobHost(service);
    try {
     const result=await jobs.requestReview(first,entry,{timeoutMs:3000});assert.equal(result.ok,true);assert.equal(result.report.issues.length,1);assert.equal(first.reviewFindings[0].status,'open');
     assert.equal((await jobs.requestReview(first,entry,{timeoutMs:3000})).key,result.key);assert.equal(calls,1);

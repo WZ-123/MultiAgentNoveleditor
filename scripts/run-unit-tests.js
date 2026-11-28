@@ -86,6 +86,7 @@ const tests = [
   'test/chat-feedback-payload.test.js',
   'test/feedback-sync.test.js',
   'test/ipc-result-contract.test.js',
+  'test/app-config-concurrency.test.js',
   'test/feedback-path-security.test.js',
   'test/perimeter-security-regression.test.js',
   'test/chat-chain-contract.test.js',

@@ -100,7 +100,7 @@ async function main(){
     reviewCount++;const citationId=args.outputSchema.properties.issues.items.properties.evidence.items.properties.citationId.enum[0];
     return {text:JSON.stringify({readingAssessment:require('./fixtures/reading-assessment.cjs')(args),decision:reviewCount===1?'revise':'ready',summary:'具体候选表达建议',issues:reviewCount===1?[{affectedResourceRefs:[ref],category:'style',severity:'preference',contradiction:'请减少解释性的动作，保留人物发问。',evidence:[{citationId}]}]:[],resolutions:[],reviews:[{resourceRef:ref,aspects:['style'],conclusion:'已检查当前候选',limitations:[]}]}),modelId:'fixture'};
   };
-  const stopHost=require('../src/main/codex-runtime/narrativeReviewJobs').attachJobHost(service);
+  const stopHost=require('../src/main/codex-runtime/narrativeReviewHost').attachJobHost(service);
   try {
     const tool=require('../src/main/mcp/writingTools').WRITING_TOOLS.find(item=>item.name==='prepare_novel_patch');
     const firstDraft=(await tool.handler({changes:[{resourceRef:ref,content:candidate}]},{novel,novelDir:novel.dir})).structuredContent;
