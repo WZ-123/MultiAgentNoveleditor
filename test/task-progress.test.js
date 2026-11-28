@@ -72,14 +72,23 @@ test('private run logs stay local and retain redaction of internal reasoning', a
   const bus = require('../src/main/events/appEventBus');
   assert.match(bus.ensureRunId(), /^run-/);
   assert.equal(bus.ensureRunId('enrich-旧书-2'), 'enrich-旧书-2');
-  assert.throws(() => bus.ensureRunId(' '), { code: 'invalid_resource_name' });
-  await assert.rejects(bus.emit({ runId: ' ', kind: 'running' }), { code: 'invalid_resource_name' });
+  assert.equal(bus.ensureRunId(' run.with space '), ' run.with space ');
+  assert.equal(bus.ensureRunId(12), 12);
+  for (const runId of [' ', '.', '..', '../outside', '..\\outside', 'abc\u0000def']) {
+    assert.throws(() => bus.ensureRunId(runId), { code: 'invalid_resource_name' });
+    await assert.rejects(bus.emit({ runId, kind: 'running' }), { code: 'invalid_resource_name' });
+  }
+  const logs = require('../src/main/store/paths').paths().logs;
+  const dottedFile = path.join(logs, '..old-run.jsonl');
+  await bus.emit({ runId: '..old-run', kind: 'running' });
+  assert.equal(JSON.parse(await fs.readFile(dottedFile, 'utf8')).runId, '..old-run');
+  await assert.rejects(require('../src/main/store/entityIdentity').assertContainedFile(logs, path.join(logs, '..', 'outside.jsonl')), { code: 'invalid_resource_name' });
   const received = [];
   t.after(require('../src/main/events/clientEvents').subscribe(packet => received.push(packet)));
   await bus.emit({ runId: 'private-run', kind: 'complete', data: { candidates: ['private draft'] } });
   await bus.emit({ runId: 'private-run', kind: 'thinking', data: { text: 'private model details' } });
   assert.deepEqual(received, []);
-  const file = path.join(require('../src/main/store/paths').paths().logs, 'private-run.jsonl');
+  const file = path.join(logs, 'private-run.jsonl');
   const entries = (await fs.readFile(file, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(entries[0].data, { candidates: ['private draft'] });
   assert.deepEqual(entries[1].data, { redacted: true, charCount: 21 });

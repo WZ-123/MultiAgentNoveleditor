@@ -3,10 +3,24 @@
 const path = require('node:path');
 const { paths, generateId } = require('../store/paths');
 const { appendJsonl } = require('../store/jsonStore');
-const { assertEntityId, assertContainedFile } = require('../store/entityIdentity');
+const { assertContainedFile } = require('../store/entityIdentity');
+const { identityError } = require('../store/resourceIdentity');
+
+function assertRunId(runId) {
+  const id = typeof runId === 'string' || Number.isFinite(runId) ? String(runId) : '';
+  if (!id.trim() || id === '.' || id === '..' || /[\\/\u0000-\u001f\u007f]/u.test(id)) {
+    throw identityError('run id must be a single filename component');
+  }
+  // Keep existing filenames when their names are writable on this platform.
+  if (process.platform === 'win32' && (/[<>:"|?*]/u.test(id)
+      || /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)/iu.test(id))) {
+    throw identityError('run id is not a writable Windows filename');
+  }
+  return runId;
+}
 
 function ensureRunId(runId) {
-  return assertEntityId(runId || generateId('run'));
+  return assertRunId(runId || generateId('run'));
 }
 
 function isThinkingEvent(event) {
@@ -51,7 +65,7 @@ function normalizeEventForEmission(event) {
 async function emit(event) {
   const normalizedEvent = normalizeEventForEmission(event);
   const payload = {
-    runId: assertEntityId(normalizedEvent.runId),
+    runId: assertRunId(normalizedEvent.runId),
     nodeId: normalizedEvent.nodeId || null,
     subagentId: normalizedEvent.subagentId || null,
     kind: normalizedEvent.kind,
