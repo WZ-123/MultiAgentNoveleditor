@@ -10,7 +10,7 @@
  */
 
 const novelData = require('../store/novelData');
-const { buildNormalizedTextIndex, findNormalizedRanges } = require('../../domain/textMatch.cjs');
+const { buildNormalizedTextIndex, findNormalizedRanges } = require('../../domain/textMatch.mjs');
 const { fitTextForModel, safeString } = require('./textTransport');
 
 const DEFAULT_CATEGORIES = ['characters', 'world', 'timeline', 'outlines'];

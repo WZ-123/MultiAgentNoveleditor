@@ -11,7 +11,7 @@ import { serializeNovelStructure, restoreNovelStructure, chapterLocationMetadata
 import { createChapterSaveQueue } from '@/components/chapterSaveQueue.mjs';
 import { mergeChapterIntoNovelTree } from '@/components/chapterTreeSync.mjs';
 import { countMeaningfulCharacters } from '@/domain/text.js';
-import { collectPreferredTextMatches } from '@/domain/textMatch.js';
+import { collectPreferredTextMatches } from '@/domain/textMatch.mjs';
 import { useI18n } from '@/i18n/LanguageContext.jsx';
 import DiffMatchPatch from 'diff-match-patch';
 

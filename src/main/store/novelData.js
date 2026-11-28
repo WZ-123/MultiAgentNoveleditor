@@ -21,7 +21,7 @@ const {
   chapterPath,
   contentHashExact,
 } = require('./resourceIdentity');
-const { resolveAnchoredTextMatches } = require('../../domain/textMatch.cjs');
+const { resolveAnchoredTextMatches } = require('../../domain/textMatch.mjs');
 
 // Global mutex per file path for jsonl writes (in-process serialization)
 const _mutex = new Map();
@@ -2073,118 +2073,6 @@ async function deleteStructure(novelDir, request = {}) {
   return receipt;
 }
 
-function _findLiteralRanges(haystack, needle) {
-  if (!needle) return [];
-  const matches = [];
-  let cursor = 0;
-  while (cursor <= haystack.length) {
-    const index = haystack.indexOf(needle, cursor);
-    if (index < 0) break;
-    matches.push({ start: index, end: index + needle.length });
-    cursor = index + needle.length;
-  }
-  return matches;
-}
-
-function _normalizeMatchChar(rawChar) {
-  if (/[\u0000-\u001f]/u.test(rawChar) && rawChar !== '\n' && rawChar !== '\t' && rawChar !== '\r') {
-    return rawChar;
-  }
-  if ('“”„‟〝〞＂'.includes(rawChar)) return '"';
-  if ('‘’‚‛＇'.includes(rawChar)) return '\'';
-  return rawChar.normalize('NFKC');
-}
-
-function _buildNormalizedTextIndex(text) {
-  const source = typeof text === 'string' ? text : '';
-  let normalized = '';
-  const ranges = [];
-  let originalIndex = 0;
-
-  while (originalIndex < source.length) {
-    const rawChar = source[originalIndex];
-    let originalEnd = originalIndex + 1;
-    let normalizedChunk = rawChar;
-
-    if (rawChar === '\r') {
-      if (source[originalIndex + 1] === '\n') originalEnd = originalIndex + 2;
-      normalizedChunk = '\n';
-    } else if (rawChar === '\u00a0' || rawChar === '\u3000' || rawChar === '\t') {
-      normalizedChunk = ' ';
-    } else if (/[\u200b\u200c\u200d\ufeff]/u.test(rawChar)) {
-      originalIndex = originalEnd;
-      continue;
-    }
-
-    normalizedChunk = Array.from(normalizedChunk, _normalizeMatchChar).join('');
-    for (const normalizedChar of normalizedChunk) {
-      normalized += normalizedChar;
-      ranges.push({ start: originalIndex, end: originalEnd });
-    }
-    originalIndex = originalEnd;
-  }
-
-  return { text: normalized, ranges };
-}
-
-function _findNormalizedRanges(currentIndex, searchText) {
-  const normalizedNeedle = _buildNormalizedTextIndex(searchText).text;
-  if (!normalizedNeedle) return [];
-
-  const matches = [];
-  let cursor = 0;
-  while (cursor <= currentIndex.text.length) {
-    const normalizedStart = currentIndex.text.indexOf(normalizedNeedle, cursor);
-    if (normalizedStart < 0) break;
-    const normalizedEnd = normalizedStart + normalizedNeedle.length;
-    const firstRange = currentIndex.ranges[normalizedStart];
-    const lastRange = currentIndex.ranges[normalizedEnd - 1];
-    if (firstRange && lastRange) {
-      matches.push({
-        start: firstRange.start,
-        end: lastRange.end,
-        normalizedStart,
-        normalizedEnd,
-      });
-    }
-    cursor = normalizedEnd;
-  }
-
-  const deduped = [];
-  const seen = new Set();
-  for (const match of matches) {
-    const key = `${match.start}:${match.end}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    deduped.push(match);
-  }
-  return deduped;
-}
-
-function _filterRangesByContext(matches, currentIndex, options = {}) {
-  const beforeContext = typeof options.beforeContext === 'string' ? options.beforeContext : '';
-  const afterContext = typeof options.afterContext === 'string' ? options.afterContext : '';
-  if (!beforeContext && !afterContext) return matches;
-
-  const normalizedBefore = _buildNormalizedTextIndex(beforeContext).text;
-  const normalizedAfter = _buildNormalizedTextIndex(afterContext).text;
-  const lookaround = Math.max(240, normalizedBefore.length + normalizedAfter.length + 40);
-
-  return matches.filter((match) => {
-    if (normalizedBefore) {
-      const leftEdge = Math.max(0, match.normalizedStart - lookaround);
-      const leftText = currentIndex.text.slice(leftEdge, match.normalizedStart);
-      if (!leftText.includes(normalizedBefore)) return false;
-    }
-    if (normalizedAfter) {
-      const rightEdge = Math.min(currentIndex.text.length, match.normalizedEnd + lookaround);
-      const rightText = currentIndex.text.slice(match.normalizedEnd, rightEdge);
-      if (!rightText.includes(normalizedAfter)) return false;
-    }
-    return true;
-  });
-}
-
 function _applyRangesToText(current, matches, replacement) {
   if (!matches.length) return current;
   const sorted = [...matches].sort((left, right) => left.start - right.start);
@@ -2222,10 +2110,6 @@ function _applyResolvedEditRanges(current, resolvedRanges) {
   return nextContent;
 }
 
-function _resolveReplaceChapterMatches(current, search, options = {}) {
-  return resolveAnchoredTextMatches(current, search, options);
-}
-
 function _resolveAnchoredTextPatchEdit(current, edit, index, label) {
   const targetText = typeof edit?.targetText === 'string' ? edit.targetText : '';
   const replacement = typeof edit?.replacement === 'string' ? edit.replacement : '';
@@ -2233,7 +2117,7 @@ function _resolveAnchoredTextPatchEdit(current, edit, index, label) {
     throw new Error(`${label} ${index + 1} is missing targetText`);
   }
 
-  const resolved = _resolveReplaceChapterMatches(current, targetText, {
+  const resolved = resolveAnchoredTextMatches(current, targetText, {
     expectedMatchCount: Number.isInteger(edit?.expectedMatchCount) ? edit.expectedMatchCount : 1,
     beforeContext: typeof edit?.beforeContext === 'string' ? edit.beforeContext : '',
     afterContext: typeof edit?.afterContext === 'string' ? edit.afterContext : '',
@@ -2298,7 +2182,7 @@ async function replaceChapterText(novelDir, name, targetText, replacementText, o
     throw new Error('chapter snapshot mismatch: the chapter changed after it was read. Read the latest chapter again before applying this replacement.');
   }
   const replacement = typeof replacementText === 'string' ? replacementText : '';
-  const resolved = _resolveReplaceChapterMatches(current, search, options);
+  const resolved = resolveAnchoredTextMatches(current, search, options);
   const matchCount = resolved.matches.length;
 
   if (matchCount === 0) {
