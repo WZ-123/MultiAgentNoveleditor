@@ -8,9 +8,6 @@ on:
 permissions:
   contents: read
 
-env:
-  NODE_VERSION: 24.19.0
-
 jobs:
   security-preflight:
     runs-on: ubuntu-24.04
@@ -20,7 +17,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: .node-version
           cache: npm
       - run: npm ci
       - run: npm ci --prefix relay-worker
@@ -48,7 +45,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: .node-version
           cache: npm
       - run: npm ci
       - run: npm test -- prepare:codex-runtime
@@ -74,7 +71,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: .node-version
           cache: npm
       - run: npm ci
       - run: npm test -- prepare:codex-runtime
@@ -107,7 +104,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: .node-version
           cache: npm
       - run: npm ci
       - name: Build unsigned release artifact
@@ -137,7 +134,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: .node-version
       - uses: actions/download-artifact@v4
         with:
           pattern: verified-unsigned-release-*

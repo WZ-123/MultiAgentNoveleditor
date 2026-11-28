@@ -32,7 +32,10 @@ function run() {
   assert.equal(pkg.devDependencies.electron, '43.4.0');
   assert.equal(pkg.devDependencies['electron-builder'], '26.15.3');
   assert.equal(pkg.devDependencies.vite, '8.2.2');
-  assert.equal(pkg.engines.node, '24.19.0');
+  const pinnedNode = read('.node-version').trim();
+  assert.equal(pinnedNode, '24.19.0');
+  assert.equal(pkg.engines.node, pinnedNode);
+  assert.equal(read('.nvmrc').trim(), pinnedNode);
   console.log('TEST_PASS electron-security-regression');
 }
 
