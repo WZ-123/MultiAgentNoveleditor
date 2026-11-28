@@ -8,7 +8,7 @@ const runs=require('../store/chatRuns');
 const {paths}=require('../store/paths');
 const {readResource}=require('../mcp/novelResources');
 const {contractError}=require('./contracts');
-const prompts=require('./roleplayPrompts');
+const {instructionSnapshot}=require('./roleplayInstructions');
 const protocol=require('./roleplayProtocol');
 const creation=require('./roleplayCreation');
 const narrative=require('./narrativeState');
@@ -16,7 +16,7 @@ const narrativeRuntime=require('./narrativeRuntime');
 const narrativeCast=require('./narrativeCast');
 const agency=require('./roleplayAgency');
 const {buildWritingContext,castCandidates}=require('./writingContext');
-const {resolveRoleplayProfile,roleplayProfileInstructions}=require('../../domain/roleplayProfiles.mjs');
+const {resolveRoleplayProfile}=require('../../domain/roleplayProfiles.mjs');
 // Advance only after the technical and quality comparison receipts are read.
 const DEFAULT_CREATION_PROTOCOL_VERSION=1;
 const clone=x=>JSON.parse(JSON.stringify(x));
@@ -134,13 +134,11 @@ function freezeSessionInstructions(s){
   resetForReplay(s);
   s.historyNotice='旧演绎没有指令快照，本次从场景开头重新演绎；历史结果保留，不复用旧输出。';
  }
- const activePrompts=s.protocolVersion>=7?require('./roleplayNarrativePrompts'):s.protocolVersion>=6?require('./roleplayAutonomyPrompts'):prompts;
- s.instructionSnapshot=Object.fromEntries(Object.entries(activePrompts).map(([identity,text])=>{const combined=text+(identity==='actor'?roleplayProfileInstructions(s.roleplayProfile):'')+require('./roleplayActionBeats').instructionSuffix(s,identity)+agency.instructionSuffix(s,identity)+require('./roleplayDependencies').instructionSuffix(s,identity);return [identity,agency.prompt(s,identity,combined)];}));
+ Object.assign(s,instructionSnapshot(s));
  s.craftContract=s.creationProtocolVersion===1?clone(require('./fictionCraft').contract):null;
  s.authorInputVersion=s.creationProtocolVersion===1?3:2;
  s.resolutionInputVersion=s.protocolVersion>=7?4:s.protocolVersion>=6?3:s.creationProtocolVersion===1?2:1;
  s.memoryInputVersion=s.creationProtocolVersion===1?2:1;
- s.instructionVersion=crypto.createHash('sha256').update(JSON.stringify(s.instructionSnapshot)).digest('hex');
 }
 function rewindAutomaticRound(s,fromRound){
  let offset=0;

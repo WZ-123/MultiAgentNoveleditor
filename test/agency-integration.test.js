@@ -16,7 +16,7 @@ async function withNovel(fn){
 }
 
 test('new session and explicit repair freeze exactly the same actor instructions, including profile order',()=>withNovel(async({run})=>{
- const s=await rp.createSession({...run,agencyVersion:undefined}),repair=require('../src/main/codex-runtime/roleplayActionBeats').repairInstructions(s);
+ const s=await rp.createSession({...run,agencyVersion:undefined}),repair=require('../src/main/codex-runtime/roleplayInstructions').instructionSnapshot(s,7);
  assert.equal(s.agencyVersion,2);assert.deepEqual(repair.instructionSnapshot,s.instructionSnapshot);assert.equal(repair.instructionVersion,s.instructionVersion);
  const actor=s.instructionSnapshot.actor;
  assert.ok(actor.includes('可以隐瞒、误判、说谎'));assert.equal(actor.includes('【当前选择记录】'),false);
