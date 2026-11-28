@@ -1,0 +1,37 @@
+{
+  "commit": "8c0b38acb0d05178350104e9835aa549417542af",
+  "verifiedAt": "2026-11-28T12:46:26.708Z",
+  "target": "darwin-arm64",
+  "artifactType": "unpacked unsigned .app",
+  "buildNode": "v24.19.0",
+  "electron": "43.4.0",
+  "electronExecutableSha256": "1af684f056a8eb13e49fbd677072e437316086b076e3b9b92de3ddb343edc5b1",
+  "asarSha256": "b66e50347a27c646fcc871cece840ec3c9e7ca31dd32fe79261d661214e4078c",
+  "asarFileCount": 37151,
+  "skillsSha256": "4ee60f0ddceb911059a327498141fb6ea2aad2a9f64509cb0181e3acb2fd9738",
+  "codexRuntimeVersion": "0.166.0",
+  "codexSidecarSha256": "39acf979729dd290f9a24ee38b2914e036c91b65952872e28ae2a6b88a7db7c1",
+  "tests": {
+    "electronArchitecture": "arm64",
+    "sidecarInitialize": true,
+    "asarStructure": true,
+    "skillResources": true,
+    "resourceSecretScan": true,
+    "packagedMcpMinimality": true,
+    "fakeProviderMcpTurn": true,
+    "cancellation": true
+  },
+  "unverified": [
+    "Windows and Linux packages",
+    "signed or installed copies",
+    "DMG",
+    "production Relay/authentication",
+    "real provider",
+    "visual UI"
+  ],
+  "buildNotes": [
+    "Reused only the 0.166.0 darwin-arm64 archive and matching cached license from the original workspace",
+    "Local staging Relay configuration with no production credentials",
+    "Electron Builder reported duplicate dependency references and used its default icon"
+  ]
+}
