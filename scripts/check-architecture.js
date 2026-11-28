@@ -8,7 +8,8 @@ const { parse, VisitorKeys } = require('espree');
 const fastGlob = require('fast-glob');
 
 const projectRoot = path.resolve(__dirname, '..');
-const extensions = ['.js', '.jsx', '.mjs', '.cjs'];
+const sourceExtensions = ['.js', '.jsx', '.mjs', '.cjs'];
+const viteExtensions = ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.json'];
 const entries = ['main.js', 'preload.js', 'mcp-server-entry.js'];
 
 function visitSource(source, file, inspect) {
@@ -58,7 +59,7 @@ function resolveLocal(file, name, commonjs, root) {
   // Shared domain modules must also load in Node. Vite resolution is renderer-only.
   if (layer(file) === 'renderer' && !commonjs) {
     const base = name.startsWith('@/') ? path.join(root, 'src', name.slice(2)) : path.resolve(path.dirname(full), name);
-    return [base, ...extensions.map(ext => base + ext), ...extensions.map(ext => path.join(base, 'index' + ext))]
+    return [base, ...viteExtensions.map(ext => base + ext), ...viteExtensions.map(ext => path.join(base, 'index' + ext))]
       .find(candidate => fs.statSync(candidate, { throwIfNoEntry: false })?.isFile());
   }
   if (name.startsWith('@/')) return;
@@ -72,13 +73,14 @@ function resolveLocal(file, name, commonjs, root) {
 }
 
 function productionFiles(root) {
-  return [...entries, ...fastGlob.sync('{src,relay-worker/src}/**/*.{js,jsx,mjs,cjs}', { cwd: root })].sort();
+  return [...entries, ...fastGlob.sync('{src,relay-worker/src}/**/*.{js,jsx,mjs,cjs,json}', { cwd: root })].sort();
 }
 
 // This inventory suggests review candidates. Equal syntax can serve different contracts.
 function duplicateFunctions(directory = projectRoot) {
   const groups = new Map();
   for (const file of productionFiles(directory)) {
+    if (file.endsWith('.json')) continue;
     const code = fs.readFileSync(path.join(directory, file), 'utf8');
     visitSource(code, file, (node, parent) => {
       if (!['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type)
@@ -103,6 +105,11 @@ function buildGraph(directory = projectRoot) {
   for (const [file, deps] of graph) {
     const owner = layer(file);
     const source = fs.readFileSync(path.join(root, file), 'utf8');
+    if (file.endsWith('.json')) {
+      try { JSON.parse(source); }
+      catch (error) { throw new Error(file + ': ' + error.message, { cause: error }); }
+      continue;
+    }
     for (const { name, commonjs } of readImports(source, file)) {
       if (!name.startsWith('.') && !name.startsWith('@/')) {
         const hostOnly = isBuiltin(name) || name === 'electron' || name.startsWith('electron/');
@@ -120,7 +127,7 @@ function buildGraph(directory = projectRoot) {
       const dep = path.relative(root, resolved).split(path.sep).join('/');
       if (!graph.has(dep)) {
         // The desktop entry also dispatches development-only UI test commands.
-        if (extensions.includes(path.extname(dep)) && !(file === 'main.js' && dep.startsWith('test/'))) {
+        if (sourceExtensions.includes(path.extname(dep)) && !(file === 'main.js' && dep.startsWith('test/'))) {
           violations.push(file + ' → outside production: ' + dep);
         }
         continue;
