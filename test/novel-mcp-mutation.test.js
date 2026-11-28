@@ -78,14 +78,17 @@ async function run() {
 
   const rollbackChapter = await readResource(entry, 'chapter:chapter-001.md');
   const places = await readResource(entry, 'world:places');
+  const previousOutline = await readResource(entry, 'outline:chapter:1:2:3');
   const rollbackPrepared = await prepareChanges(entry, {
-    reason: '强制触发第二资源失败',
+    reason: '检查多资源写入和删除失败后的恢复',
     changes: [
+      { resourceRef: previousOutline.resourceRef, mode: 'delete', baseHash: previousOutline.sourceHash },
       { resourceRef: 'chapter:chapter-001.md', baseHash: rollbackChapter.sourceHash, mode: 'replace', content: '事务中间态。' },
       { resourceRef: 'world:places', baseHash: places.sourceHash, mode: 'replace', content: '这不是 JSON' },
     ],
   });
   await assert.rejects(() => applyPrepared(entry, rollbackPrepared));
+  assert.deepEqual(await readResource(entry, previousOutline.resourceRef), previousOutline);
   assert.equal((await readResource(entry, 'chapter:chapter-001.md')).content, '用户刚刚修改。', 'first resource must roll back');
   const wal = await readJson(path.join(process.env.MANA_USER_DATA_ROOT, 'mutation-service', 'wal.json'), null);
   assert.equal(wal.blocked, false);

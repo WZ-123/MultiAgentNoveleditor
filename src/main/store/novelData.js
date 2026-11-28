@@ -982,8 +982,9 @@ async function updateTimelineEvent(novelDir, id, patch) {
 async function replaceTimelineEvent(novelDir, id, value) {
   const np = ensureNovelLayout(novelDir);
   const events = await readJsonl(np.timelineEvents);
-  if (value !== null && value?.id !== id) throw new Error('timeline identity mismatch');
-  const index = events.findIndex(event => event.id === id);
+  // Resource references encode IDs as text. Legacy JSONL can store numeric IDs.
+  if (value !== null && (value?.id == null || String(value.id) !== String(id))) throw new Error('timeline identity mismatch');
+  const index = events.findIndex(event => event.id != null && String(event.id) === String(id));
   if (value === null) { if (index >= 0) events.splice(index, 1); }
   else if (index >= 0) events[index] = normalizeTimelineEvent(value);
   else events.push(normalizeTimelineEvent(value));

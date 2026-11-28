@@ -21,6 +21,30 @@ function fixture() {
 }
 function gate() { let release; const promise = new Promise(resolve => { release = resolve; }); return { promise, release }; }
 async function run() {
+  // A read that creates, upgrades or recovers an empty configuration is a writer.
+  for (const initial of [null, { schemaVersion: 7, revision: 3 }, { schemaVersion: 9, revision: 3 }]) {
+    const f = fixture(), entered = gate(), resume = gate();
+    f.disk.config = initial;
+    if (initial?.schemaVersion === 9) {
+      f.disk['/fixture/providers.json'] = { providers: [{ id: 'legacy', baseUrl: 'https://legacy.invalid', models: ['old'] }] };
+    }
+    let pauseFirstWrite = true;
+    f.hook(async file => {
+      if (file !== 'config' || !pauseFirstWrite) return;
+      pauseFirstWrite = false;
+      entered.release();
+      await resume.promise;
+    });
+    const openingSettings = f.config.load();
+    await entered.promise;
+    const saving = f.config.saveCredential({ id: 'first', apiKey: 'FAKE-FIRST' });
+    await new Promise(resolve => setImmediate(resolve));
+    resume.release();
+    const [, saved] = await Promise.all([openingSettings, saving]);
+    assert.deepEqual(f.disk.config, copy(saved), 'cold-start migration cannot overwrite a saved credential');
+    assert.equal((await f.config.credentialSecret('first')).value, 'FAKE-FIRST');
+    if (initial?.schemaVersion === 9) assert.equal(f.disk.config.connections[0].models[0].id, 'old');
+  }
   // An edit without a required revision may commit after a pending write,
   // but must not replay the configuration it read before that write finished.
   for (const edit of [

@@ -214,13 +214,18 @@ function legacyRecoveryPaths() {
     receipt: path.join(dir, 'providers-recovery-receipt.json'),
   };
 }
-async function recoverLegacyProvidersFromEmptyV6(raw) {
+async function legacyProvidersForRecovery(raw) {
   if (raw?.schemaVersion !== SCHEMA_VERSION || raw.credentials?.length || raw.connections?.length) return null;
   const recovery = legacyRecoveryPaths();
   if (await readJson(recovery.receipt, null)) return null;
   const legacyFile = path.join(paths().root, 'providers.json');
   const legacy = await readJson(legacyFile, null);
-  if (!Array.isArray(legacy?.providers) || !legacy.providers.length) return null;
+  return Array.isArray(legacy?.providers) && legacy.providers.length ? legacy : null;
+}
+async function recoverLegacyProvidersFromEmptyV6(raw) {
+  const legacy = await legacyProvidersForRecovery(raw);
+  if (!legacy) return null;
+  const recovery = legacyRecoveryPaths();
   await fsp.mkdir(recovery.dir, { recursive: true, mode: 0o700 });
   try { await fsp.access(recovery.providersBackup); }
   catch { await writeJson(recovery.providersBackup, legacy, { mode: 0o600 }); }
@@ -250,13 +255,25 @@ async function migrate(raw) {
   await writeJson(filePath(), state, { mode: 0o600 });
   return await recoverLegacyProvidersFromEmptyV6(state) || state;
 }
-async function load() {
+async function loadForWrite() {
   const raw = await readJson(filePath(), null);
   if (raw?.schemaVersion === SCHEMA_VERSION) {
     const recovered = await recoverLegacyProvidersFromEmptyV6(raw);
     return recovered || validateState(raw);
   }
   return migrate(raw);
+}
+function serializeWrite(edit) {
+  const operation = queue.then(edit);
+  queue = operation.catch(() => {});
+  return operation;
+}
+async function load() {
+  const raw = await readJson(filePath(), null);
+  if (raw?.schemaVersion === SCHEMA_VERSION && !await legacyProvidersForRecovery(raw)) return validateState(raw);
+  // Migration and legacy recovery can write. Re-read inside the same queue as
+  // edits so that a late reader cannot publish a superseded snapshot.
+  return serializeWrite(loadForWrite);
 }
 // Connection editors historically bind an omitted revision to their opening
 // snapshot. An explicit null permits an edit against the latest configuration.
@@ -499,16 +516,14 @@ function verificationFor(model, effort) {
 }
 // All operation mutations share the configuration write queue; no stale whole-file writes.
 async function mutateState(fn, expectedRevision, staleMessage = '配置已更新，输入已保留，请重新提交') {
-  const operation = queue.then(async () => {
-    const state = await load();
+  return serializeWrite(async () => {
+    const state = await loadForWrite();
     if (expectedRevision != null && state.revision !== expectedRevision) throw Object.assign(new Error(staleMessage), { code: 'model_config_stale' });
     await fn(state);
     const next = validateState({ ...state, revision: state.revision + 1 });
     await writeJson(filePath(), next, { mode: 0o600 });
     return clone(next);
   });
-  queue = operation.catch(() => {});
-  return operation;
 }
 async function candidateRoute(connection, modelId) {
   const model = connection.models.find((item) => item.id === modelId);

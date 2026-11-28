@@ -214,41 +214,6 @@ async function enforceQuota(maxBytes) {
 // that proof and must never become overwrite payloads.
 const { ResourceLockService } = require('../mcp/resourceLockService');
 const syncLocks = new ResourceLockService();
-async function applyOfflineResource(root, change, content) {
-  const data = require('./novelData');
-  const { parseResourceRef } = require('../mcp/novelResources');
-  const { outlineChapterPath } = require('./paths');
-  const ref = parseResourceRef(change.resourceRef);
-  const text = typeof content === 'string' ? content : JSON.stringify(content, null, 2);
-  if (change.mode === 'delete') {
-    if (ref.kind === 'character') return data.deleteCharacter(root, ref.key);
-    if (ref.kind === 'chapter') return data.deleteChapter(root, ref.key, { confirmed: true });
-    if (ref.kind === 'asset') return data.deleteAsset(root, ref.key);
-    if (ref.kind === 'timeline-event') return data.replaceTimeline(root, (await data.listTimeline(root)).filter((e) => String(e.id) !== ref.key));
-    if (ref.kind === 'outline' && ref.key === 'chapter') return require('./projectTransactions').writeFile(outlineChapterPath(root, ref.volumeIndex, ref.sectionIndex, ref.chapterIndex), null);
-    throw new Error(`unsupported offline deletion: ${change.resourceRef}`);
-  }
-  if (ref.kind === 'character') return data.writeCharacter(root, JSON.parse(text));
-  if (ref.kind === 'chapter') {
-    let previous = { content: '', metadata: {} };
-    try { previous = await data.readChapterWithMeta(root, ref.key); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-    return data.writeChapterWithMeta(root, ref.key, text, previous.metadata || {}, { baseContent: previous.content });
-  }
-  if (ref.kind === 'style') return data.writeStyleMemory(root, text);
-  if (ref.kind === 'world') return data.writeWorld(root, ref.key === 'lore' ? { lore: text } : { places: JSON.parse(text) });
-  if (ref.kind === 'asset') return data.upsertAsset(root, JSON.parse(text));
-  if (ref.kind === 'timeline') return data.replaceTimeline(root, JSON.parse(text));
-  if (ref.kind === 'timeline-event') {
-    const events = await data.listTimeline(root), index = events.findIndex((e) => String(e.id) === ref.key);
-    if (index < 0) events.push(JSON.parse(text)); else events[index] = JSON.parse(text);
-    return data.replaceTimeline(root, events);
-  }
-  if (ref.kind === 'outline' && ref.key === 'nodes') return data.writeOutlineNodes(root, JSON.parse(text));
-  if (ref.kind === 'outline' && ref.key === 'hierarchy') return data.writeHierarchicalOutline(root, JSON.parse(text));
-  if (ref.kind === 'outline' && ref.key === 'master') return require('./projectTransactions').writeFile(path.join(root, 'outlines', 'outline.md'), text);
-  if (ref.kind === 'outline' && ref.key === 'chapter') return require('./projectTransactions').writeFile(outlineChapterPath(root, ref.volumeIndex, ref.sectionIndex, ref.chapterIndex), text);
-  throw new Error(`unsupported offline resource: ${change.resourceRef}`);
-}
 async function syncEntry(novelId, entryId) {
   if (!novelId) throw new Error('offline sync requires a bound novel');
   return syncLocks.withLocks(['offline-index'], async () => {
@@ -275,13 +240,21 @@ async function syncEntry(novelId, entryId) {
       // project transaction. They do not enter the independent writing queue.
       const { hash } = require('../codex-runtime/contracts');
       const { prepareChanges } = require('../mcp/mutationService');
+      const { readResource, writeResource, deleteResource } = require('../mcp/novelResources');
       receipt = await require('./projectTransactions').transaction(target.dir, async () => {
         const prepared = await prepareChanges(target, { reason: `offline ${entryId}`, changes: [change] });
         const candidate = prepared.resources[0];
         indexed.expectedHash = candidate.afterHash;
         await _writeIndex(index);
-        await applyOfflineResource(target.dir, change, candidate.after);
-        const current = await require('../mcp/novelResources').readResource(target, change.resourceRef).catch((error) => {
+        if (change.mode === 'delete') {
+          await deleteResource(target, change.resourceRef).catch(error => {
+            if (error.code === 'unsupported_resource_deletion') throw new Error(`unsupported offline deletion: ${change.resourceRef}`);
+            throw error;
+          });
+        } else {
+          await writeResource(target, change.resourceRef, candidate.after);
+        }
+        const current = await readResource(target, change.resourceRef).catch((error) => {
           if (change.mode === 'delete' && ['ENOENT', 'context_incomplete'].includes(error.code)) return { sourceHash: hash(null) };
           throw error;
         });
