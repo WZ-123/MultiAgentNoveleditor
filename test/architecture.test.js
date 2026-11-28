@@ -30,7 +30,11 @@ try {
     'mcp-server-entry.js': '',
     'src/main/host.js': "require('@/domain/core.mjs'); require('../domain/core'); require('../domain/core.mjs')",
     'src/domain/core.mjs': "import 'react/jsx-runtime'; import '../main/host.js'",
-    'src/app.jsx': "import '@/domain/core'; import 'node:fs'; import './main/host'",
+    'src/app.jsx': "import '@/domain/core'; import 'node:fs'; import './main/host'; import './choice'; import './main/policy.json'; import '@/domain/schema'",
+    'src/main/policy.json': '{}',
+    'src/domain/schema.json': '[]',
+    'src/choice.mjs': '',
+    'src/choice.js': '',
     'relay-worker/src/index.js': "import '../../src/domain/core.mjs'",
   };
   for (const [file, content] of Object.entries(sources)) {
@@ -43,11 +47,14 @@ try {
   ]]);
   const { graph, violations } = buildGraph(root);
   assert.ok(graph.get('src/app.jsx').has('src/domain/core.mjs'));
+  assert.ok(graph.get('src/app.jsx').has('src/domain/schema.json'));
+  assert.ok(graph.get('src/app.jsx').has('src/choice.mjs'));
   assert.ok(graph.get('src/main/host.js').has('src/domain/core.mjs'));
   assert.deepEqual(violations.sort(), [
     'relay-worker/src/index.js → src/domain/core.mjs',
     'src/app.jsx → node:fs',
     'src/app.jsx → src/main/host.js',
+    'src/app.jsx → src/main/policy.json',
     'src/domain/core.mjs → react/jsx-runtime',
     'src/domain/core.mjs → src/main/host.js',
     'src/main/host.js → missing ../domain/core',
