@@ -1,0 +1,160 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { createRequire, isBuiltin } = require('node:module');
+const { parse, VisitorKeys } = require('espree');
+
+const fastGlob = require('fast-glob');
+
+const projectRoot = path.resolve(__dirname, '..');
+const extensions = ['.js', '.jsx', '.mjs', '.cjs'];
+const entries = ['main.js', 'preload.js', 'mcp-server-entry.js'];
+
+function readImports(source, file) {
+  let ast;
+  try {
+    ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module', ecmaFeatures: { jsx: true, globalReturn: true } });
+  } catch (error) {
+    throw new Error(file + ':' + error.lineNumber + ' ' + error.message, { cause: error });
+  }
+  const imports = [];
+  function visit(node) {
+    if (!node) return;
+    let specifier;
+    if (['ImportDeclaration', 'ExportNamedDeclaration', 'ExportAllDeclaration', 'ImportExpression'].includes(node.type)) {
+      specifier = node.source;
+    } else if (node.type === 'CallExpression' && node.callee.type === 'Identifier' && node.callee.name === 'require') {
+      [specifier] = node.arguments;
+    }
+    const name = specifier?.type === 'TemplateLiteral' && !specifier.expressions.length
+      ? specifier.quasis[0].value.cooked : specifier?.value;
+    if (typeof name === 'string') imports.push({ name, commonjs: node.type === 'CallExpression' });
+    for (const key of VisitorKeys[node.type] || []) {
+      const child = node[key];
+      if (Array.isArray(child)) child.forEach(visit);
+      else visit(child);
+    }
+  }
+  visit(ast);
+  return imports;
+}
+
+function layer(file) {
+  if (file.startsWith('src/domain/')) return 'domain';
+  if (file.startsWith('src/main/') || entries.includes(file)) return 'host';
+  if (file.startsWith('relay-worker/')) return 'relay';
+  return 'renderer';
+}
+
+function resolveLocal(file, name, commonjs, root) {
+  const full = path.resolve(root, file);
+  // Shared domain modules must also load in Node. Vite resolution is renderer-only.
+  if (layer(file) === 'renderer' && !commonjs) {
+    const base = name.startsWith('@/') ? path.join(root, 'src', name.slice(2)) : path.resolve(path.dirname(full), name);
+    return [base, ...extensions.map(ext => base + ext), ...extensions.map(ext => path.join(base, 'index' + ext))]
+      .find(candidate => fs.statSync(candidate, { throwIfNoEntry: false })?.isFile());
+  }
+  if (name.startsWith('@/')) return;
+  if (commonjs) {
+    try { return createRequire(full).resolve(name); }
+    catch (error) { if (error.code !== 'MODULE_NOT_FOUND') throw error; }
+    return;
+  }
+  const target = path.resolve(path.dirname(full), name);
+  if (fs.statSync(target, { throwIfNoEntry: false })?.isFile()) return target;
+}
+
+function buildGraph(directory = projectRoot) {
+  const root = fs.realpathSync(directory);
+  const files = [...entries, ...fastGlob.sync('{src,relay-worker/src}/**/*.{js,jsx,mjs,cjs}', { cwd: root })].sort();
+  const graph = new Map(files.map(file => [file, new Set()]));
+  const violations = [];
+  for (const [file, deps] of graph) {
+    const owner = layer(file);
+    const source = fs.readFileSync(path.join(root, file), 'utf8');
+    for (const { name, commonjs } of readImports(source, file)) {
+      if (!name.startsWith('.') && !name.startsWith('@/')) {
+        const hostOnly = isBuiltin(name) || name === 'electron' || name.startsWith('electron/');
+        const uiFramework = /^(?:react|react-dom|react-native|@heroui\/react)(?:\/|$)/u.test(name);
+        if ((['domain', 'renderer'].includes(owner) && hostOnly) || (owner === 'domain' && uiFramework)) {
+          violations.push(file + ' → ' + name);
+        }
+        continue;
+      }
+      const resolved = resolveLocal(file, name, commonjs, root);
+      if (!resolved) {
+        violations.push(file + ' → missing ' + name);
+        continue;
+      }
+      const dep = path.relative(root, resolved).split(path.sep).join('/');
+      if (!graph.has(dep)) {
+        // The desktop entry also dispatches development-only UI test commands.
+        if (extensions.includes(path.extname(dep)) && !(file === 'main.js' && dep.startsWith('test/'))) {
+          violations.push(file + ' → outside production: ' + dep);
+        }
+        continue;
+      }
+      deps.add(dep);
+      if (owner !== layer(dep) && !(layer(dep) === 'domain' && ['renderer', 'host'].includes(owner))) {
+        violations.push(file + ' → ' + dep);
+      }
+    }
+  }
+  return { graph, violations };
+}
+
+// An edge is cyclic exactly when its target can already reach its source.
+function cyclicEdges(graph) {
+  const result = [];
+  for (const [file, deps] of graph) {
+    const seen = new Set();
+    const pending = [...deps];
+    while (pending.length) {
+      const next = pending.pop();
+      if (seen.has(next)) continue;
+      seen.add(next);
+      for (const dep of graph.get(next)) pending.push(dep);
+    }
+    for (const source of seen) {
+      if (graph.get(source).has(file)) result.push(source + ' → ' + file);
+    }
+  }
+  return result.sort();
+}
+
+function checkArchitecture() {
+  const { graph, violations } = buildGraph();
+  const expected = new Set(require('../test/architecture-cycles.json'));
+  const cycles = cyclicEdges(graph);
+  const actual = new Set(cycles);
+  return {
+    files: graph.size,
+    edges: [...graph.values()].reduce((n, deps) => n + deps.size, 0),
+    cycles,
+    errors: [
+      ...violations,
+      ...cycles.filter(edge => !expected.has(edge)).map(edge => 'New cyclic dependency: ' + edge),
+      ...[...expected].filter(edge => !actual.has(edge)).map(edge => 'Remove resolved debt: ' + edge),
+    ],
+  };
+}
+
+if (require.main === module) {
+  if (process.argv.includes('--dot')) {
+    const { graph } = buildGraph();
+    console.log('digraph dependencies {');
+    for (const [file, deps] of graph) {
+      console.log('  ' + JSON.stringify(file) + ';');
+      for (const dep of deps) console.log('  ' + JSON.stringify(file) + ' -> ' + JSON.stringify(dep) + ';');
+    }
+    console.log('}');
+  } else {
+    const { files, edges, cycles, errors } = checkArchitecture();
+    console.log('Architecture: ' + files + ' modules, ' + edges + ' local imports, ' + cycles.length + ' cyclic edges.');
+    for (const error of errors) console.error(error);
+    process.exitCode = errors.length ? 1 : 0;
+  }
+}
+
+module.exports = { buildGraph, checkArchitecture, cyclicEdges, readImports };

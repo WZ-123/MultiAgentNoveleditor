@@ -2,6 +2,7 @@
   "$schema": "https://json.schemastore.org/package.json",
   "description": "Codex 原生宿主与产品测试入口。",
   "scripts": {
+    "test:architecture": "node test/architecture.test.js",
     "test:tool-calls": "node test/runtime-loopback-proxy.test.js && node test/runtime-tool-transport.test.js && node test/tool-turn-binding.test.js && node test/mcp-scoped-resource-queries.test.js && node test/native-tool-retry.test.js && node test/kimi-native-patch.test.js && node test/deepseek-no-reasoning-bridge.test.js",
     "test:tool-calls:ui": "npx vite build --outDir .cache/tool-call-dist && node scripts/run-tool-call-chat-ui.js",
     "test:tool-calls:native-ui": "npx vite build --outDir .cache/tool-call-dist && node scripts/run-tool-call-chat-ui.js --native",
