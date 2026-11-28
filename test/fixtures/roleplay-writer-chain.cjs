@@ -27,7 +27,7 @@ module.exports=async function({nativeService,novel,temp,out,name,input,save,lite
  const original=await require('../../src/main/store/novelData').readChapter(novel.dir,'chapter-002.md');
  try{
   await persist();await rp.execute(facade,run,session,new AbortController());assert.equal(session.status,'ready',session.error);
-  host=rp.attachHost(facade);stopReview=require('../../src/main/codex-runtime/narrativeReviewJobs').attachJobHost(facade);
+  host=rp.attachHost(facade);stopReview=require('../../src/main/codex-runtime/narrativeReviewHost').attachJobHost(facade);
   let current=session,priorPreparation;
   const tool=require('../../src/main/mcp/writingTools').WRITING_TOOLS.find(t=>t.name==='prepare_novel_patch');
   for(let revision=0;revision<3;revision++){

@@ -224,7 +224,7 @@ class CodexSessionService extends EventEmitter {
     this.startPromises = new Map();
     this.checkpointTimers = new Map();
     this.recoveryPromise = null;
-    this.stopNarrativeReviewJobs=require('./narrativeReviewJobs').attachJobHost(this);
+    this.stopNarrativeReviewJobs=require('./narrativeReviewHost').attachJobHost(this);
     this.roleplayHost=require('./roleplaySession').attachHost(this);
     if(!this.identityRuntime)chatHistory.setBranchMutationGuard(({ threadId }) => {
       if (this.threadRuns.has(String(threadId))) throw contractError('对话正在启动或运行，请先停止任务', 'chat_turn_active');

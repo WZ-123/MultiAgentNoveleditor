@@ -38,7 +38,7 @@ async function main() {
     await test('four literal escape fragments are removed without transcribing the source or changing other bytes', async()=>{
       const parent={...snapshot,entry:novel,workspace,taskConstraints:require('../src/main/codex-runtime/taskLedger').normalizeTaskConstraints(snapshot.taskConstraints)};
       const host={activeRuns:new Map([[snapshot.runId,parent]]),preparationControllers:new Map(),_syncDeclaredRequirements:async()=>{},_checkpointRun:async()=>{},_emitEvent:()=>{},runOneShot:async options=>({...require('./fixtures/fake-responses-server').candidateReviewFixture({text:{format:{schema:options.outputSchema}},input:options.text}),modelId:'structural-fixture'})};
-      const stopHost=require('../src/main/codex-runtime/narrativeReviewJobs').attachJobHost(host);
+      const stopHost=require('../src/main/codex-runtime/narrativeReviewHost').attachJobHost(host);
       let result;
       try {result = await getToolByName('prepare_novel_patch').handler({changes:[{resourceRef:ref,baseHash:resource.sourceHash,replacements:[{oldText:'\\n+',newText:'',all:true}]}]},ctx);}finally{await stopHost();}
       const patch = result.structuredContent.patch;

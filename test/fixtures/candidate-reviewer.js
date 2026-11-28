@@ -12,6 +12,6 @@ module.exports = function installCandidateReviewer(service) {
 module.exports.withHost = async function withCandidateHost(snapshot, entry, workspace, operation) {
   const parent={...snapshot,entry,workspace,taskConstraints:require('../../src/main/codex-runtime/taskLedger').normalizeTaskConstraints(snapshot.taskConstraints)};
   const host={activeRuns:new Map([[snapshot.runId,parent]]),preparationControllers:new Map(),_syncDeclaredRequirements:async()=>{},_checkpointRun:async()=>{},_emitEvent:()=>{},runOneShot:async options=>({...require('./fake-responses-server').candidateReviewFixture({text:{format:{schema:options.outputSchema}},input:options.text}),modelId:'structural-fixture'})};
-  const stop=require('../../src/main/codex-runtime/narrativeReviewJobs').attachJobHost(host);
+  const stop=require('../../src/main/codex-runtime/narrativeReviewHost').attachJobHost(host);
   try{return await operation();}finally{await stop();}
 };

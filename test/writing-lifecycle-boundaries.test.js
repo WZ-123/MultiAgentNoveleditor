@@ -7,6 +7,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const jobs = require('../src/main/codex-runtime/narrativeReviewJobs');
+const { attachJobHost } = require('../src/main/codex-runtime/narrativeReviewHost');
 const stage = require('../src/main/codex-runtime/writingPreparationStage');
 const { normalizeTaskConstraints } = require('../src/main/codex-runtime/taskLedger');
 
@@ -113,7 +114,7 @@ test('candidate and saved-text reviews receive independent duties while source i
   const candidate = await jobs.reviewCandidate(service, parent, material, { assertCurrent() {} });
   assert.ok(candidate.assessed.evidenceVerified);
   assert.equal(await data.readChapter(entry.dir, 'chapter-001.md'), '她在雨停之后推开门。');
-  const stopHost = jobs.attachJobHost(service); cleanup(stopHost);
+  const stopHost = attachJobHost(service); cleanup(stopHost);
   const result = await jobs.requestReview(parent, entry, { timeoutMs: 5000 });
   await stopHost();assert.equal(result.ok, true, result.error);
   assert.deepEqual(calls.map(call => call.purpose), ['writing_candidate_review', 'narrative_review']);
@@ -131,7 +132,7 @@ for (const outcome of ['success', 'failure']) {
     const { entry, cleanup } = await fixture(t);
     const parent = reviewParent(entry), entered = deferred(), release = deferred();
     const service = reviewService(parent, async () => { entered.resolve(); await release.promise; if (outcome === 'failure') throw new Error('late failure'); return response; });
-    const stopHost = jobs.attachJobHost(service);
+    const stopHost = attachJobHost(service);
     cleanup(stopHost);
     const controller = new AbortController();
     const request = jobs.requestReview(parent, entry, { signal: controller.signal });
@@ -157,7 +158,7 @@ test('a canonical source changed during assessment cannot become a successful re
   ledger.assessReview = async (...args) => { const result = await original(...args); await data.writeChapter(entry.dir, 'chapter-001.md', '用户在审查期间改了正文。'); return result; };
   t.after(() => { ledger.assessReview = original; });
   const parent = reviewParent(entry), service = reviewService(parent, async () => response);
-  const stopHost = jobs.attachJobHost(service); cleanup(stopHost);
+  const stopHost = attachJobHost(service); cleanup(stopHost);
   const result = await jobs.requestReview(parent, entry, { timeoutMs: 5000 });
   await stopHost();
   assert.equal(result.ok, false);
