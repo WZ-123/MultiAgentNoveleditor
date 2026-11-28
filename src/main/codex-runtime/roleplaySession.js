@@ -1,4 +1,5 @@
 'use strict';
+const { requiresRoleplayCandidate } = require('./writingScope');
 const crypto=require('node:crypto');
 const fs=require('node:fs/promises');
 const path=require('node:path');
@@ -38,9 +39,6 @@ const memoryChecks=Object.freeze({
 const directory=()=>path.join(paths().root,'roleplay-requests');
 function fail(code,message){throw contractError(message,code);}
 function isRoleplay(run){return ['roleplay','auto_roleplay'].includes(run?.executionMode)||run?.selectedSkillName==='mana-character-roleplay'||run?.skillName==='mana-character-roleplay'||run?.taskConstraints?.writingMode==='roleplay';}
-// Selection makes enactment available; only an actual/declared enactment owns its prose.
-// Exact chapter maintenance must not be forced to invent a scene or participants.
-function requiresCandidate(run,refs){return Boolean(run?.roleplay?.id||run?.taskConstraints?.operation==='roleplay')&&refs.some(ref=>ref.startsWith('chapter:')||run.roleplay?.id&&ref.startsWith('character-memory:'));}
 const permanentFailure=s=>['narrative_version_unavailable','task_scope_violation','task_write_not_requested','task_constraints_invalid','roleplay_isolation_unavailable','roleplay_creation_protocol_unavailable','roleplay_autonomy_protocol_unavailable','automatic_protocol_unavailable','roleplay_participants_invalid','participant_count_mismatch','invalid_participant_scope'].includes(s.errorCode);
 function activeTheatre(s){
  return s.chapterMode==='auto_roleplay'&&s.phase==='theatre'?s.theatres?.find(t=>t.status!=='fragment_ready'):null;
@@ -1163,7 +1161,7 @@ async function candidateFor(run,id,revision){
  return s;
 }
 async function completeCandidateEvidence(run,evidence){
- if(!requiresCandidate(run,evidence.map(e=>e.resourceRef)))return evidence;
+ if(!requiresRoleplayCandidate(run,evidence.map(e=>e.resourceRef)))return evidence;
  const s=await candidateFor(run,run.roleplay?.id,run.roleplayCandidateRevision),expected=s.candidate.contents;
  const canonical=require('../mcp/mutationService').canonicalCandidate;
  if(evidence.some(e=>!Object.hasOwn(expected,e.resourceRef)||typeof e.afterContent!=='string'||canonical(e.resourceRef,e.afterContent)!==canonical(e.resourceRef,expected[e.resourceRef])))fail('roleplay_candidate_mismatch','补丁必须与作者正文和全部角色记忆候选一致');
@@ -1177,7 +1175,7 @@ async function completeCandidateEvidence(run,evidence){
  return completed;
 }
 async function assertEvidence(run,evidence){
- if(!requiresCandidate(run,evidence.map(e=>e.resourceRef)))return;
+ if(!requiresRoleplayCandidate(run,evidence.map(e=>e.resourceRef)))return;
  await completeCandidateEvidence(run,evidence);
 }
-module.exports={recordPage,personalInputReplayRound,requiresCandidate,completeCandidateEvidence,isRoleplay,summary,actorInput,memoryView,validateShape,appendEvents,materializeOutcomes,rewindFromRound,currentSources,chapterHistoryCompatible,sourceDependencies,retainedSourceDependencies,consumeSources,createSession,execute,inherit,attachHost,request,candidateFor,assertEvidence,categories,validateStartHandoff,applyContinuationReplay};
+module.exports={recordPage,personalInputReplayRound,completeCandidateEvidence,isRoleplay,summary,actorInput,memoryView,validateShape,appendEvents,materializeOutcomes,rewindFromRound,currentSources,chapterHistoryCompatible,sourceDependencies,retainedSourceDependencies,consumeSources,createSession,execute,inherit,attachHost,request,candidateFor,assertEvidence,categories,validateStartHandoff,applyContinuationReplay};

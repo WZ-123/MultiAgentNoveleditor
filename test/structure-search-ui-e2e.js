@@ -12,7 +12,12 @@ async function runStructureSearchUi(win) {
   const js = async (fn, ...args) => { const result = await win.webContents.executeJavaScript(`(async () => { try { return {value: await (${fn.toString()})(...${JSON.stringify(args)})}; } catch(e) { return {error: e.stack}; } })()`); if(result.error) throw new Error(result.error); return result.value; };
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const wait = async (fn, label) => { const end = Date.now() + 18000; while (Date.now() < end) { if (await fn()) return; await sleep(80); } throw new Error(label); };
-  const click = async selector => { await wait(() => js(s => !!document.querySelector(s), selector), 'missing ' + selector); await js(s => document.querySelector(s).click(), selector); };
+  const click = selector => wait(() => js(s => {
+    const button = document.querySelector(s);
+    if (!button || button.disabled || button.closest('[inert]')) return false;
+    button.click();
+    return true;
+  }, selector), 'control unavailable: ' + selector);
   const text = () => js(() => document.body.innerText);
   const shot = async name => { await sleep(250); for(let attempt = 0; attempt < 3; attempt++) { try { await fs.writeFile(path.join(out, name + '.png'), (await win.capturePage()).toPNG()); return; } catch(error) { if(attempt === 2) throw error; console.log('SCREENSHOT_RETRY', name, error.message); await sleep(300); } } };
   const type = value => js(value => { const el = document.querySelector('#search-input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, value); el.dispatchEvent(new Event('input', { bubbles: true })); }, value);

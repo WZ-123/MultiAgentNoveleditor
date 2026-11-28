@@ -1,4 +1,5 @@
 'use strict';
+const { requiresRoleplayCandidate } = require('./writingScope');
 // Delivery checks for the actual native diff. The dialogue remains the author;
 // the host freezes bytes and asks the existing read-only reviewer for an opinion.
 const crypto = require('node:crypto');
@@ -59,7 +60,7 @@ async function reviewNativeCandidate(service, run, evidence, {controller = new A
   };
   const sources = [];
   const dependencies = [];
-  const roleplay=require('./roleplaySession').requiresCandidate(run,evidence.map(e=>e.resourceRef))?await require('../store/roleplaySessions').get(run.roleplay?.id):null;
+  const roleplay=requiresRoleplayCandidate(run,evidence.map(e=>e.resourceRef))?await require('../store/roleplaySessions').get(run.roleplay?.id):null;
   const narrativeSources=roleplay?.protocolVersion===7?new Set(require('./narrativeRuntime').relevantSources(roleplay,{admissions:[],changes:roleplay.narrativeState.journal.flatMap(j=>j.changes)}).map(s=>s.resourceRef)):null;
   const timelineWhole=evidence.some(e=>e.resourceRef==='timeline:all'),timelineEvents=evidence.some(e=>e.resourceRef.startsWith('timeline:event:'));
   const omittedProjections=[];

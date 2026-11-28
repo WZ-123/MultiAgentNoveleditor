@@ -1,4 +1,5 @@
 'use strict';
+const { requiresRoleplayCandidate } = require('../codex-runtime/writingScope');
 const {MAX_PATCH_RESOURCES}=require('../codex-runtime/limits');
 
 // Read-only preparation and preflight. Neither helper changes a mirror, formal
@@ -68,7 +69,7 @@ async function prepareReviewedNovelPatch(args,ctx) {
   if(review.preparedCandidate){const {preparedCandidate,...assessment}=review;result=preparedCandidate;review=assessment;}
   if(review?.decision==='revise') {
     const {patch,...draft}=result;
-    const roleplay=!!result.roleplaySessionId||require('../codex-runtime/roleplaySession').requiresCandidate(run,result.resources.map(r=>r.resourceRef));
+    const roleplay=!!result.roleplaySessionId||requiresRoleplayCandidate(run,result.resources.map(r=>r.resourceRef));
     return {...draft,preparedOnly:false,status:'candidate_revision_required',candidateReview:review,
       ...(roleplay?{revisionRequest:{feedback:JSON.stringify({summary:review.summary,issues:review.report.issues.map(issue=>({...issue,evidence:(issue.evidence||[]).filter(e=>e.resourceRef?.startsWith('chapter:')||e.resourceRef==='style:memory')})),narrativeAssessment:review.report.narrativeAssessment}),target:review.revisionRoute?.target||'writer',reviewRevision:review.candidateRevision,replay:review.revisionRoute?.target==='replay',...(review.revisionRoute?.target==='replay'&&review.revisionRoute.fromRound>0?{fromRound:review.revisionRoute.fromRound}:{})}}:{}),
       instruction:roleplay?'独立审查要求修订，此版本没有可应用patch。将返回的revisionRequest原样交给revise_roleplay，含本版引用、目标阶段及reviewRevision；纯表达问题replay:false，事件/信息传递确需改变才重演。不要传changes或由主聊天改正文。查询ready后，用roleplaySessionId及新的candidate.revision重新prepare_novel_patch，审查实际新稿；旧preparationId不是新正文。':'独立审查要求修订，此版本没有可应用patch。阅读candidateReview中的具体意见，用此preparationId加changes修订候选，重新准备会审查新版本。不要原样重提，不要调用apply_patch绕过审查。'};
@@ -143,7 +144,7 @@ async function prepareNovelPatch(args, ctx) {
   const run = await activeTask(ctx);
   const priorCandidate=args.preparationId?run.writingPreparations?.[args.preparationId]:null;
   const roleplayCandidate=args.roleplaySessionId||args.roleplayRevision!=null||priorCandidate?.roleplaySessionId
-    || require('../codex-runtime/roleplaySession').requiresCandidate(run,(args.changes||[]).map(change=>change.resourceRef))
+    || requiresRoleplayCandidate(run,(args.changes||[]).map(change=>change.resourceRef))
     || (!args.changes&&!args.preparationId&&Boolean(run.roleplay?.id||run.taskConstraints?.operation==='roleplay'));
   if(roleplayCandidate) {
     if(ctx.abortSignal?.aborted||(!ctx.expectedRunId&&ctx.runId!==run.runId))fail('roleplay_scope_denied','角色扮演候选必须来自当前原生回合');

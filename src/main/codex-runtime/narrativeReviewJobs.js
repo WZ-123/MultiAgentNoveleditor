@@ -1,4 +1,5 @@
 'use strict';
+const { requiresRoleplayCandidate } = require('./writingScope');
 
 // Local host/MCP rendezvous. This schedules one read-only inference for an
 // immutable source bundle, not a retry of the writing turn. Failed jobs cache
@@ -62,7 +63,7 @@ async function reviewCandidate(service,run,material,{signal,assertCurrent,onStar
     sources:resources.map(source=>({resourceRef:source.resourceRef,kind:source.kind,hash:source.sourceHash,content:source.content,...(source.styleProfile?{styleProfile:source.styleProfile}:{})})),citations:citationCatalogue(resources),priorMemories:run.memoryBaselines||{},priorFindings:priorFindings.map(({sourceSnapshots,...finding})=>finding)};
   const history=run.preparationStage.postwrite?.revisions||[];
   bundle.previousDrafts=history.length?[{contents:history.at(-1).previousContents}]:[];
-  if(require('./roleplaySession').requiresCandidate(run,targets)){const session=await require('../store/roleplaySessions').get(run.roleplay?.id);bundle.roleplay={revision:session.candidate?.revision,events:session.events,perceptions:session.perceptions||[],plotPlan:session.plotPlan||[],plotProgress:session.plotProgress||[],rounds:session.rounds,participants:session.participants};}
+  if(requiresRoleplayCandidate(run,targets)){const session=await require('../store/roleplaySessions').get(run.roleplay?.id);bundle.roleplay={revision:session.candidate?.revision,events:session.events,perceptions:session.perceptions||[],plotPlan:session.plotPlan||[],plotProgress:session.plotProgress||[],rounds:session.rounds,participants:session.participants};}
   const response=await service.runOneShot({text:reviewInput(bundle),identityInstructions:narrativeReviewInstructions,outputSchema:makeReviewSchema(bundle),abortSignal:signal,readOnly:true,purpose:'writing_candidate_review',parentRunId:run.runId,route:run.route,onStarted});
   assertCurrent();
   const report=resolveReview(JSON.parse(response.text),bundle);report.coveredResourceRefs=targets;
@@ -242,7 +243,7 @@ function attachJobHost(service) {
               if(material.narrativePerspective)parent.taskConstraints.narrativePerspective=material.narrativePerspective;
               const frozenReview=await require('./writingPreparationStage').reviewForCommit(parent,{preparationId:job.preparationId,revision:job.revision});
               if(frozenReview){if(live())await write(resultFile,{ok:true,key,review:frozenReview});return;}
-              if(material.expectedResources.some(r=>r.resourceRef.startsWith('chapter:'))&&!require('./roleplaySession').requiresCandidate(parent,material.expectedResources.map(r=>r.resourceRef))&&require('./writingPreparationStage').resetFinishedStage(service,parent)){
+              if(material.expectedResources.some(r=>r.resourceRef.startsWith('chapter:'))&&!requiresRoleplayCandidate(parent,material.expectedResources.map(r=>r.resourceRef))&&require('./writingPreparationStage').resetFinishedStage(service,parent)){
                 const stage=require('./writingPreparationStage');
                 const brief = parent.ordinaryBrief;
                 const input = require('./ordinaryWriting').preparationInput(
