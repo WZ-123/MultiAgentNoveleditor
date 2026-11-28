@@ -258,18 +258,13 @@ async function load() {
   }
   return migrate(raw);
 }
-async function persist(next, expectedRevision = next.revision) {
-  const operation = queue.then(async () => {
-    const current = await load();
-    if (expectedRevision != null && Number(expectedRevision) !== current.revision) {
-      const error = new Error('模型配置已被其他窗口修改，请刷新后重试'); error.code = 'model_config_stale'; throw error;
-    }
-    const state = validateState({ ...next, revision: current.revision + 1 });
-    await writeJson(filePath(), state, { mode: 0o600 });
-    return clone(state);
-  });
-  queue = operation.catch(() => {});
-  return operation;
+// Connection editors historically bind an omitted revision to their opening
+// snapshot. An explicit null permits an edit against the latest configuration.
+async function editConnections(edit, expectedRevision) {
+  let revision = expectedRevision;
+  if (revision === undefined) revision = (await load()).revision;
+  else if (revision !== null) revision = Number(revision);
+  return mutateState(edit, revision, '模型配置已被其他窗口修改，请刷新后重试');
 }
 function invalidateConnection(connection) {
   connection.models = connection.models.map((model) => ({ ...model, verification: normalizeVerification() }));
@@ -341,24 +336,24 @@ function connectionRouteIdentity(connection) {
   return JSON.stringify({ kind: connection.kind, credentialId: connection.credentialId, baseUrl: connection.baseUrl, queryParams: connection.queryParams, auth: connection.auth, templateId: connection.templateId, apiProtocol: connection.apiProtocol });
 }
 async function saveConnection(input, expectedRevision) {
-  const state = await load();
-  const current = state.connections.find((item) => item.id === input?.id);
-  const connection = normalizeConnection({ ...current, ...input });
-  if (connection.kind === 'api' && !state.credentials.some((item) => item.id === connection.credentialId)) throw new Error('请选择有效的 API 凭据');
-  if (current && connectionRouteIdentity(current) !== connectionRouteIdentity(connection)) invalidateConnection(connection);
-  const index = state.connections.findIndex((item) => item.id === connection.id);
-  if (index >= 0) state.connections[index] = connection; else state.connections.push(connection);
-  if (state.activeSelection?.connectionId === connection.id) {
-    const model = connection.models.find((item) => item.id === state.activeSelection.modelId);
-    if (!model || model.availability === 'stale' || model.verification.responses !== 'ok') state.activeSelection = null;
-  }
-  return persist(state, expectedRevision);
+  return editConnections((state) => {
+    const current = state.connections.find((item) => item.id === input?.id);
+    const connection = normalizeConnection({ ...current, ...input });
+    if (connection.kind === 'api' && !state.credentials.some((item) => item.id === connection.credentialId)) throw new Error('请选择有效的 API 凭据');
+    if (current && connectionRouteIdentity(current) !== connectionRouteIdentity(connection)) invalidateConnection(connection);
+    const index = state.connections.findIndex((item) => item.id === connection.id);
+    if (index >= 0) state.connections[index] = connection; else state.connections.push(connection);
+    if (state.activeSelection?.connectionId === connection.id) {
+      const model = connection.models.find((item) => item.id === state.activeSelection.modelId);
+      if (!model || model.availability === 'stale' || model.verification.responses !== 'ok') state.activeSelection = null;
+    }
+  }, expectedRevision);
 }
 async function deleteConnection(id, expectedRevision) {
-  const state = await load();
-  state.connections = state.connections.filter((item) => item.id !== String(id));
-  if (state.activeSelection?.connectionId === id) state.activeSelection = null;
-  return persist(state, expectedRevision);
+  return editConnections((state) => {
+    state.connections = state.connections.filter((item) => item.id !== String(id));
+    if (state.activeSelection?.connectionId === id) state.activeSelection = null;
+  }, expectedRevision);
 }
 async function updateModelVerification({ connectionId, modelId, mode, reasoningEffort, ok, errorCode, credentialRevision, expectedConnection }, expectedRevision) {
   return mutateState(async (state) => {
@@ -441,22 +436,28 @@ async function connectionRoute(connectionId, modelId) {
 }
 
 async function saveCodexSubscription(models, expectedRevision) {
-  const state = await load();
-  const normalizedModels = (Array.isArray(models) ? models : []).map((model) => normalizeModel({
-    ...model,
-    verification: { responses: 'ok', tools: 'ok', verifiedEfforts: model.capabilities?.reasoningEfforts || [], verifiedAt: new Date().toISOString() },
-    source: 'codex',
-  }, 'codex'));
-  if (!normalizedModels.length) throw new Error('Codex 订阅未返回可用模型');
-  const connection = normalizeConnection({
-    ...state.connections.find(item=>item.kind==='codexSubscription'), id: 'codex-subscription', kind: 'codexSubscription', name: 'Codex 订阅', models: normalizedModels.map(model=>({...model,roleplay:state.connections.find(item=>item.kind==='codexSubscription')?.models.find(m=>m.id===model.id)?.roleplay||model.roleplay})),
-    discovery: { status: 'ok', discoveredAt: new Date().toISOString() },
-  });
-  const index = state.connections.findIndex((item) => item.kind === 'codexSubscription');
-  if (index >= 0) state.connections[index] = connection; else state.connections.unshift(connection);
-  // Refresh never selects a model. validateState clears a removed selection.
-  if (state.activeSelection?.connectionId === connection.id && !normalizedModels.some((model) => model.id === state.activeSelection.modelId)) state.selectionNotice = '当前订阅模型已从列表消失，请重新选择模型。';
-  return persist(state, expectedRevision);
+  return editConnections((state) => {
+    const index = state.connections.findIndex((item) => item.kind === 'codexSubscription');
+    const previous = state.connections[index];
+    const previousModels = new Map(previous?.models.map(model => [model.id, model]) || []);
+    const normalizedModels = (Array.isArray(models) ? models : []).map((model) => {
+      const normalized = normalizeModel({
+        ...model,
+        verification: { responses: 'ok', tools: 'ok', verifiedEfforts: model.capabilities?.reasoningEfforts || [], verifiedAt: new Date().toISOString() },
+        source: 'codex',
+      }, 'codex');
+      normalized.roleplay = previousModels.get(normalized.id)?.roleplay || normalized.roleplay;
+      return normalized;
+    });
+    if (!normalizedModels.length) throw new Error('Codex 订阅未返回可用模型');
+    const connection = normalizeConnection({
+      ...previous, id: 'codex-subscription', kind: 'codexSubscription', name: 'Codex 订阅', models: normalizedModels,
+      discovery: { status: 'ok', discoveredAt: new Date().toISOString() },
+    });
+    if (index >= 0) state.connections[index] = connection; else state.connections.unshift(connection);
+    // Refresh never selects a model. validateState clears a removed selection.
+    if (state.activeSelection?.connectionId === connection.id && !normalizedModels.some((model) => model.id === state.activeSelection.modelId)) state.selectionNotice = '当前订阅模型已从列表消失，请重新选择模型。';
+  }, expectedRevision);
 }
 async function credentialSecret(credentialId) {
   const state = await load();
@@ -497,10 +498,10 @@ function verificationFor(model, effort) {
   return model?.verification?.byEffort?.[effort || 'default'] || { responses: 'unknown', tools: 'unknown' };
 }
 // All operation mutations share the configuration write queue; no stale whole-file writes.
-async function mutateState(fn, expectedRevision) {
+async function mutateState(fn, expectedRevision, staleMessage = '配置已更新，输入已保留，请重新提交') {
   const operation = queue.then(async () => {
     const state = await load();
-    if (expectedRevision != null && state.revision !== expectedRevision) throw Object.assign(new Error('配置已更新，输入已保留，请重新提交'), { code: 'model_config_stale' });
+    if (expectedRevision != null && state.revision !== expectedRevision) throw Object.assign(new Error(staleMessage), { code: 'model_config_stale' });
     await fn(state);
     const next = validateState({ ...state, revision: state.revision + 1 });
     await writeJson(filePath(), next, { mode: 0o600 });
