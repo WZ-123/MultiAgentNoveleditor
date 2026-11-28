@@ -17,15 +17,7 @@ const { verify: verifySidecar } = require('./verify-codex-runtime-package');
 
 const ROOT = path.resolve(__dirname, '..');
 const PLATFORM_NAMES = Object.freeze({ mac: 'darwin', darwin: 'darwin', win: 'win32', win32: 'win32', linux: 'linux' });
-const REQUIRED_SKILLS = Object.freeze([
-  'mana-novel-workspace',
-  'mana-fiction-writing',
-  'mana-de-ai',
-  'mana-consistency-review',
-  'mana-outline',
-  'mana-character-roleplay',
-  'mana-import-enrichment',
-]);
+const { BUILTIN_NAMES: REQUIRED_SKILLS } = require('../src/main/store/skills');
 
 function canonicalPlatform(value) {
   const platform = PLATFORM_NAMES[String(value || process.platform).toLowerCase()];

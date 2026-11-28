@@ -9,13 +9,28 @@ const { paths } = require('./paths');
 const { readJson, writeJson, listJsonFiles } = require('./jsonStore');
 
 const SCHEMA_VERSION = 2;
-const BUILTIN_NAMES = ['mana-novel-workspace', 'mana-fiction-writing', 'mana-de-ai', 'mana-consistency-review', 'mana-outline', 'mana-character-roleplay', 'mana-import-enrichment'];
+const BUILTIN_NAMES = Object.freeze([
+  'mana-novel-workspace', 'mana-fiction-writing', 'mana-de-ai',
+  'mana-consistency-review', 'mana-outline', 'mana-character-roleplay',
+  'mana-import-enrichment',
+]);
+
 function root() { return path.join(paths().root, 'codex-home', 'skills'); }
 function indexFile() { return path.join(root(), 'index.json'); }
 function builtinRoot() {
   const packaged = process.resourcesPath && path.join(process.resourcesPath, 'codex-skills');
   if (packaged && fs.existsSync(packaged)) return packaged;
   return path.resolve(__dirname, '..', '..', '..', 'resources', 'codex-skills');
+}
+function skillRoots() {
+  return [builtinRoot(), root()];
+}
+async function resolveEnabledSkillPath(name) {
+  const skill = await getSkill(name);
+  if (!skill || skill.enabled === false) throw new Error('Skill 不存在或未启用');
+  const file = skillRoots().map(directory => path.join(directory, name, 'SKILL.md')).find(candidate => fs.existsSync(candidate));
+  if (!file) throw new Error(`Skill 文件不存在：${name}`);
+  return fs.realpathSync(file);
 }
 function safeName(value) {
   const raw = String(value || '').trim().toLowerCase().replace(/[^a-z0-9._-]+/gu, '-').replace(/^-+|-+$/gu, '');
@@ -166,4 +181,4 @@ async function setSkillEnabled(id, enabled) {
 async function exportSkill(id) { const skill = await getSkill(id); if (!skill) throw new Error('Skill 不存在'); return { schemaVersion: 2, type: 'codex-skill', name: skill.name, displayName: skill.displayName || skill.name, description: skill.description, content: skill.content }; }
 async function importSkill(bundle) { if (!bundle || !['codex-skill', 'mana-skill'].includes(bundle.type)) throw new Error('无效 Skill 文件'); return saveSkill({ id: bundle.name || bundle.id, displayName: bundle.displayName || bundle.name || bundle.id, description: bundle.description, content: bundle.content, enabled: true }); }
 
-module.exports = { BUILTIN_NAMES, SCHEMA_VERSION, deleteSkill, exportSkill, getSkill, importSkill, listSkills, migrateLegacy, saveSkill, setSkillEnabled };
+module.exports = { BUILTIN_NAMES, SCHEMA_VERSION, deleteSkill, exportSkill, getSkill, importSkill, listSkills, migrateLegacy, saveSkill, setSkillEnabled, skillRoots, resolveEnabledSkillPath };
