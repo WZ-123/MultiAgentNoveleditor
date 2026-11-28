@@ -161,7 +161,7 @@ async function checkForUpdates(options = {}) {
   }
 
   // Save check time
-  await appConfig.save({ updater: { ...updaterCfg, lastCheckAt: new Date().toISOString() } });
+  await appConfig.save({ updater: { lastCheckAt: new Date().toISOString() } });
 
   const latest = getReleaseTagName(release).replace(/^v/, '');
   if (!semverGt(latest, current)) {
@@ -186,12 +186,12 @@ async function checkForUpdates(options = {}) {
 
   // Save autoDownload preference
   if (checkboxChecked !== updaterCfg.autoDownload) {
-    await appConfig.save({ updater: { ...updaterCfg, autoDownload: checkboxChecked } });
+    await appConfig.save({ updater: { autoDownload: checkboxChecked } });
   }
 
   if (response === 2) {
     // Skip this version
-    await appConfig.save({ updater: { ...updaterCfg, skipVersion: latest } });
+    await appConfig.save({ updater: { skipVersion: latest } });
     return { hasUpdate: true, skipped: true, current, latest };
   }
 

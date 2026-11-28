@@ -120,15 +120,13 @@ function registerNovelIpc() {
 
   ipcMain.handle('mana:novel:open', safeIpc(async (_e, { id }) => {
     const r = await novelsStore.openNovel(id);
-    const cfg = await appConfig.load();
-    await appConfig.save({ ...cfg, lastNovelId: id, lastNovelDir: r.entry.dir });
+    await appConfig.save({ lastNovelId: id, lastNovelDir: r.entry.dir });
     notifyActiveNovelChanged(r.entry || null, 'opened');
     return { entry: r.entry, meta: r.meta };
   }));
 
   ipcMain.handle('mana:novel:close', safeIpc(async () => {
-    const cfg = await appConfig.load();
-    await appConfig.save({ ...cfg, lastNovelId: null, lastNovelDir: null });
+    await appConfig.save({ lastNovelId: null, lastNovelDir: null });
     notifyActiveNovelChanged(null, 'closed');
     return true;
   }));

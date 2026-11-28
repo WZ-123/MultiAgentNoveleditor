@@ -67,3 +67,64 @@ test('app settings use the persisted file for cleanup, public reads and partial 
   assert.equal(publicConfig.feishuSync.relayApiKey, undefined);
   assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), await config.load());
 });
+
+test('checking for an update and skipping it keeps the check time and checkbox choice', async t => {
+  const Module = require('node:module');
+  const { Readable } = require('node:stream');
+  const updater = { autoDownload: false, skipVersion: '', lastCheckAt: '' };
+  const load = Module._load;
+  t.mock.method(Module, '_load', function (name, ...args) {
+    if (name === '../store/appConfig') return {
+      load: async () => ({ updater: { ...updater } }),
+      save: async patch => Object.assign(updater, patch.updater),
+    };
+    if (name === 'electron') return {
+      app: { getVersion: () => '1.0.0' },
+      dialog: { showMessageBox: async () => ({ response: 2, checkboxChecked: true }) },
+    };
+    if (name === 'node:https') return {
+      get(url, options, callback) {
+        const response = Readable.from([Buffer.from(JSON.stringify({ tag_name: 'v2.0.0' }))]);
+        response.statusCode = 200;
+        queueMicrotask(() => callback(response));
+        return { on() {}, setTimeout() {} };
+      },
+    };
+    return load.call(this, name, ...args);
+  });
+  const checker = require('../src/main/updater/versionChecker');
+  const result = await checker.checkForUpdates({ force: true });
+  assert.equal(result.skipped, true);
+  assert.equal(updater.skipVersion, '2.0.0');
+  assert.equal(updater.autoDownload, true);
+  assert.ok(Number.isFinite(Date.parse(updater.lastCheckAt)));
+});
+
+test('opening and closing a project only updates the active project settings', async t => {
+  const Module = require('node:module');
+  const load = Module._load;
+  const handlers = new Map();
+  const project = { id: 'novel', dir: '/fixture/novel' };
+  const config = { language: 'en', lastNovelId: null, lastNovelDir: null };
+  t.mock.method(Module, '_load', function (name, ...args) {
+    if (name === 'electron') return {
+      ipcMain: { handle: (key, fn) => handlers.set(key, fn) },
+      webContents: { getAllWebContents: () => [] },
+    };
+    if (name === '../store/appConfig') return {
+      load: async () => ({ ...config }),
+      save: async patch => {
+        config.language = 'zh'; // A settings edit commits before the queued project selection.
+        Object.assign(config, patch);
+      },
+    };
+    if (name === '../store/novels') return { openNovel: async () => ({ entry: project, meta: {} }) };
+    return load.call(this, name, ...args);
+  });
+  require('../src/main/ipc/novel').registerNovelIpc();
+  assert.deepEqual(await handlers.get('mana:novel:open')({}, { id: project.id }), { ok: true, value: { entry: project, meta: {} } });
+  assert.deepEqual(config, { language: 'zh', lastNovelId: project.id, lastNovelDir: project.dir });
+  config.language = 'en';
+  assert.deepEqual(await handlers.get('mana:novel:close')({}), { ok: true, value: true });
+  assert.deepEqual(config, { language: 'zh', lastNovelId: null, lastNovelDir: null });
+});
