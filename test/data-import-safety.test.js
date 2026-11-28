@@ -185,6 +185,41 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     const deletion = await offline.appendEntry({ novelId: target.id, type: 'character', action: 'delete', change: { resourceRef: 'character:offline-char', mode: 'delete', baseHash: current.sourceHash } });
     await offline.syncEntry(target.id, deletion.id); assert.equal(await data.readCharacter(target.dir, 'offline-char'), null);
   });
+  await test('offline replay edits the existing master outline and only the identified timeline event', async () => {
+    const novel = await novels.createNovel({ dir: path.join(root, 'offline-legacy') });
+    const { readResource } = require('../src/main/mcp/novelResources');
+    const replay = async (type, resourceRef, mode, content) => {
+      const { sourceHash } = await readResource(novel, resourceRef);
+      const entry = await invoke('offlineLog:appendEntry', {
+        novelId: novel.id, type, change: { resourceRef, mode, baseHash: sourceHash, content },
+      });
+      const receipt = await invoke('offlineLog:syncEntry', { novelId: novel.id, entryId: entry.id });
+      assert.equal(receipt.status, 'committed');
+      return receipt;
+    };
+    const legacy = path.join(novel.dir, 'outlines/main.md');
+    await write(legacy, '旧目录的总纲');
+    await replay('outline', 'outline:master', 'replace', '作者的新总纲');
+
+    const neighbor = { id: 'other', timestamp: '雨夜', event: '等候', notes: { source: '手稿' } };
+    const target = { id: 42, title: '开门', event: '旧记录' };
+    const events = path.join(novel.dir, 'timeline/events.jsonl');
+    await write(events, [neighbor, target].map(value => JSON.stringify(value)).join('\n') + '\n');
+    await replay('timeline', 'timeline:event:42', 'replace', { ...target, description: '提交的变化' });
+    const replaced = await data.listTimeline(novel.dir);
+    await replay('timeline', 'timeline:event:42', 'delete');
+    const remaining = await data.listTimeline(novel.dir);
+    assert.deepEqual({
+      legacy: await fs.readFile(legacy, 'utf8'),
+      canonicalExists: await fs.access(path.join(novel.dir, 'outlines/outline.md')).then(() => true, error => {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+      }),
+      updated: replaced[1].description,
+      untouched: replaced[0],
+      remaining,
+    }, { legacy: '作者的新总纲', canonicalExists: false, updated: '提交的变化', untouched: neighbor, remaining: [neighbor] });
+  });
   await test('regeneration failure/empty/invalid retains cards, index and memory; approval binds version', async () => {
     const target = await novels.createNovel({ dir: path.join(root, 'regenerate'), title: '重建' });
     await data.writeCharacter(target.dir, { id: 'old', name: '甲', personality: '原值' });

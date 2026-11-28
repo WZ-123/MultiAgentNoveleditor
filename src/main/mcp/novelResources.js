@@ -3,6 +3,8 @@
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const novelData = require('../store/novelData');
+const storage = require('../store/projectTransactions');
+const { writeJson } = require('../store/jsonStore');
 const { novelPaths, outlineChapterPath } = require('../store/paths');
 const { parseFrontmatter } = require('../store/frontmatter');
 const { assertChapterName } = require('../store/resourceIdentity');
@@ -183,6 +185,45 @@ async function listResourceDescriptors(entry, options = {}) {
   return descriptors.filter(item => !kinds.size || kinds.has(item.kind)).sort((left, right) => left.resourceRef.localeCompare(right.resourceRef, 'zh-CN'));
 }
 
+async function writeResource(entry, resourceRef, content) {
+  const parsed = parseResourceRef(resourceRef);
+  const value = typeof content === 'string' ? content : stableJson(content);
+  if (parsed.kind === 'chapter') {
+    let meta = {};
+    let before = '';
+    try { const snapshot = await novelData.readChapterWithMeta(entry.dir, parsed.key); meta = snapshot.metadata || {}; before = snapshot.content || ''; } catch (error) { if (error?.code !== 'ENOENT') throw error; }
+    await novelData.writeChapterWithMeta(entry.dir, parsed.key, value, meta, { baseContent: before });
+  } else if (parsed.kind === 'character') await novelData.writeCharacter(entry.dir, JSON.parse(value));
+  else if (parsed.kind === 'character-memory') await novelData.writeCharacterMemory(entry.dir, JSON.parse(value));
+  else if (parsed.kind === 'asset') await novelData.upsertAsset(entry.dir, JSON.parse(value));
+  else if (parsed.kind === 'timeline') await novelData.replaceTimeline(entry.dir, JSON.parse(value));
+  else if (parsed.kind === 'timeline-event') {
+    await novelData.replaceTimelineEvent(entry.dir, parsed.key, JSON.parse(value));
+  } else if (parsed.kind === 'style') await novelData.writeStyleMemory(entry.dir, value);
+  else if (parsed.kind === 'outline' && parsed.key === 'nodes') await novelData.writeOutlineNodes(entry.dir, JSON.parse(value));
+  else if (parsed.kind === 'outline' && parsed.key === 'hierarchy') await novelData.writeHierarchicalOutline(entry.dir, JSON.parse(value));
+  else if (parsed.kind === 'outline' && parsed.key === 'master') await novelData.writeOutlineMaster(entry.dir, value);
+  else if (parsed.kind === 'outline' && parsed.key === 'chapter') await storage.writeFile(outlineChapterPath(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex), value);
+  else if (parsed.kind === 'world') {
+    const world = await novelData.readWorld(entry.dir);
+    await novelData.writeWorld(entry.dir, parsed.key === 'lore' ? { lore: value } : { places: JSON.parse(value) }, { baseLore: world.lore || '' });
+  } else if (parsed.kind === 'novel') await writeJson(path.join(entry.dir, 'novel.json'), JSON.parse(value));
+  else if (parsed.kind === 'chapter-summary') await storage.writeFile(path.join(entry.dir, 'summaries', `${parsed.key}.md`), value);
+  else throw new Error(`该资源暂不支持写入：${resourceRef}`);
+}
+async function deleteResource(entry, resourceRef) {
+  const parsed = parseResourceRef(resourceRef);
+  // Both callers check the target and authority before asking the store to delete it.
+  if (parsed.kind === 'chapter') await novelData.deleteChapter(entry.dir, parsed.key, { confirmed: true });
+  else if (parsed.kind === 'character') await novelData.deleteCharacter(entry.dir, parsed.key);
+  else if (parsed.kind === 'character-memory') await novelData.deleteCharacterMemory(entry.dir, parsed.key);
+  else if (parsed.kind === 'asset') await novelData.deleteAsset(entry.dir, parsed.key);
+  else if (parsed.kind === 'timeline-event') await novelData.replaceTimelineEvent(entry.dir, parsed.key, null);
+  else if (parsed.kind === 'outline' && parsed.key === 'chapter') await storage.writeFile(outlineChapterPath(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex), null);
+  else if (parsed.kind === 'chapter-summary') await storage.writeFile(path.join(entry.dir, 'summaries', `${parsed.key}.md`), null);
+  else throw Object.assign(new Error(`该资源不允许删除：${resourceRef}`), { code: 'unsupported_resource_deletion' });
+}
+
 async function readResource(entry, resourceRef) {
   const parsed = parseResourceRef(resourceRef);
   let value;
@@ -288,6 +329,8 @@ module.exports = {
   parseResourceRef,
   proseRepetitionEvidence,
   readResource,
+  writeResource,
+  deleteResource,
   safeId,
   searchResources,
   stableJson,

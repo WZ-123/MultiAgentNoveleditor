@@ -3,13 +3,12 @@ const {MAX_PATCH_RESOURCES}=require('../codex-runtime/limits');
 
 const path = require('node:path');
 const crypto = require('node:crypto');
-const fsp = require('node:fs/promises');
 const novelData = require('../store/novelData');
 const { readJson, writeJson } = require('../store/jsonStore');
 const storage = require('../store/projectTransactions');
-const { outlineChapterPath, paths } = require('../store/paths');
+const { paths } = require('../store/paths');
 const { hash } = require('../codex-runtime/contracts');
-const { parseResourceRef, readResource, stableJson } = require('./novelResources');
+const { parseResourceRef, readResource, writeResource, deleteResource, stableJson } = require('./novelResources');
 const { ResourceLockService } = require('./resourceLockService');
 
 const locks = new ResourceLockService();
@@ -93,45 +92,6 @@ async function prepareChanges(entry, request) {
     resources: prepared,
     preview: prepared.map((item) => ({ resourceRef: item.change.resourceRef, mode: item.change.mode, beforeHash: item.beforeHash, afterHash: item.afterHash, before: item.before, after: item.after })),
   };
-}
-async function writeResource(entry, resourceRef, content) {
-  const parsed = parseResourceRef(resourceRef);
-  const value = typeof content === 'string' ? content : stableJson(content);
-  if (parsed.kind === 'chapter') {
-    let meta = {};
-    let before = '';
-    try { const snapshot = await novelData.readChapterWithMeta(entry.dir, parsed.key); meta = snapshot.metadata || {}; before = snapshot.content || ''; } catch (error) { if (error?.code !== 'ENOENT') throw error; }
-    await novelData.writeChapterWithMeta(entry.dir, parsed.key, value, meta, { baseContent: before });
-  } else if (parsed.kind === 'character') await novelData.writeCharacter(entry.dir, JSON.parse(value));
-  else if (parsed.kind === 'character-memory') await novelData.writeCharacterMemory(entry.dir, JSON.parse(value));
-  else if (parsed.kind === 'asset') await novelData.upsertAsset(entry.dir, JSON.parse(value));
-  else if (parsed.kind === 'timeline') await novelData.replaceTimeline(entry.dir, JSON.parse(value));
-  else if (parsed.kind === 'timeline-event') {
-    await novelData.replaceTimelineEvent(entry.dir, parsed.key, JSON.parse(value));
-  } else if (parsed.kind === 'style') await novelData.writeStyleMemory(entry.dir, value);
-  else if (parsed.kind === 'outline' && parsed.key === 'nodes') await novelData.writeOutlineNodes(entry.dir, JSON.parse(value));
-  else if (parsed.kind === 'outline' && parsed.key === 'hierarchy') await novelData.writeHierarchicalOutline(entry.dir, JSON.parse(value));
-  else if (parsed.kind === 'outline' && parsed.key === 'master') await novelData.writeOutlineMaster(entry.dir, value);
-  else if (parsed.kind === 'outline' && parsed.key === 'chapter') await storage.writeFile(outlineChapterPath(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex), value);
-  else if (parsed.kind === 'world') {
-    const world = await novelData.readWorld(entry.dir);
-    await novelData.writeWorld(entry.dir, parsed.key === 'lore' ? { lore: value } : { places: JSON.parse(value) }, { baseLore: world.lore || '' });
-  } else if (parsed.kind === 'novel') await writeJson(path.join(entry.dir, 'novel.json'), JSON.parse(value));
-  else if (parsed.kind === 'chapter-summary') await storage.writeFile(path.join(entry.dir, 'summaries', `${parsed.key}.md`), value);
-  else throw new Error(`该资源暂不支持写入：${resourceRef}`);
-}
-async function deleteResource(entry, resourceRef) {
-  const parsed = parseResourceRef(resourceRef);
-  // This private path executes an approved transaction (or rolls it back).
-  // Carry that authorization into the store's independent deletion guard.
-  if (parsed.kind === 'chapter') await novelData.deleteChapter(entry.dir, parsed.key, { confirmed: true });
-  else if (parsed.kind === 'character') await novelData.deleteCharacter(entry.dir, parsed.key);
-  else if (parsed.kind === 'character-memory') await novelData.deleteCharacterMemory(entry.dir, parsed.key);
-  else if (parsed.kind === 'asset') await novelData.deleteAsset(entry.dir, parsed.key);
-  else if (parsed.kind === 'timeline-event') await novelData.replaceTimelineEvent(entry.dir, parsed.key, null);
-  else if (parsed.kind === 'outline' && parsed.key === 'chapter') await fsp.unlink(outlineChapterPath(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex));
-  else if (parsed.kind === 'chapter-summary') await fsp.unlink(path.join(entry.dir, 'summaries', `${parsed.key}.md`));
-  else throw new Error(`该资源不允许删除：${resourceRef}`);
 }
 async function appendWal(record) {
   const file = path.join(paths().root, 'mutation-service', 'wal.json');
