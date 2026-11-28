@@ -30,6 +30,10 @@ async function runImportSagaUiRegressionTest(mainWindow) {
   mainWindow.webContents.on('console-message', (...args) => { const details = args.find((a) => a && typeof a === 'object' && typeof a.message === 'string'); rendererMessages.push(details ? { level: details.level, message: details.message } : args.filter((a) => typeof a === 'string')); });
   const pass = (name, detail = '') => { results.total += 1; results.passed += 1; console.log(`TEST_PASS ${name}${detail ? `: ${detail}` : ''}`); };
   const fail = (name, error) => { results.total += 1; results.failed += 1; console.log(`TEST_FAIL ${name}: ${error?.message || error}`); };
+  const readWorkspace = () => mainWindow.webContents.executeJavaScript(`({
+    chapters: [...document.querySelectorAll('[data-chapter-file]')].map(row => row.dataset.chapterFile),
+    legacyChapters: localStorage.getItem('mana-chapters-v1')
+  })`);
 
   await fs.mkdir(targetParent, { recursive: true });
   await fs.mkdir(artifactDir, { recursive: true });
@@ -84,6 +88,8 @@ async function runImportSagaUiRegressionTest(mainWindow) {
     assert.equal(mainWindow.isVisible(), false, 'QA must stay hidden');
     assert.equal(mainWindow.webContents.isAudioMuted(), true, 'QA must stay muted');
     await delay(600);
+    await mainWindow.webContents.executeJavaScript("localStorage.setItem('mana-chapters-v1', JSON.stringify([{content: '等待作者认领的旧稿'}]))");
+    const initialWorkspace = await readWorkspace();
     const ui = await mainWindow.webContents.executeJavaScript(`
       (async () => {
         const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -125,6 +131,7 @@ async function runImportSagaUiRegressionTest(mainWindow) {
       })()
     `, true);
     if (ui.analyzing) pass('IMPORT_UI1_file_to_durable_analyzing_snapshot');
+    assert.deepEqual(await readWorkspace(), initialWorkspace, 'staging must preserve the visible chapter tree and unclaimed legacy manuscript');
     const analyzingShot = path.join(artifactDir, 'import-saga-analyzing.png');
     await fs.writeFile(analyzingShot, (await mainWindow.capturePage(undefined, { stayHidden: true })).toPNG());
     console.log(`TEST_SCREENSHOT ${analyzingShot}`);
@@ -247,6 +254,7 @@ async function runImportSagaUiRegressionTest(mainWindow) {
     await data.writeCharacter(targetDir, { id: 'ui-same-name-old', name: '界面新增角色', personality: '现有同名渔夫', memory: '保留原身份' });
     analysisMode = 'merge'; sourceFile = path.join(fixtureRoot, 'merge-book.txt');
     await fs.writeFile(sourceFile, '第1章 合并正文\n\n界面新增角色抵达界面地点。\n');
+    const workspaceBeforeMerge = await readWorkspace();
     await data.writeWorld(targetDir, { lore: '界面旧世界', places: [{ name: '界面地点', description: '现有描述' }] });
     await flow(`
       await click('小说'); await click('导入外部小说文件'); await click('点击选择文件'); await click('解析文件');
@@ -264,6 +272,7 @@ async function runImportSagaUiRegressionTest(mainWindow) {
     `);
     await flow(`if (!document.querySelector('select[aria-label=\"角色身份匹配\"]')) throw new Error('identity review control missing');`);
     await screenshot('merge-complete-plan');
+    assert.deepEqual(await readWorkspace(), workspaceBeforeMerge, 'pending merge must retain the active project tree and unclaimed manuscript');
     await flow(`const select = document.querySelector('select[aria-label="角色身份匹配"]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, 'ui-same-name-old'); select.dispatchEvent(new Event('change', { bubbles: true })); await sleep(200);`);
     await screenshot('merge-explicit-identity-target');
     await flow(`await click('接受导入版'); const select = document.querySelector('select[aria-label="角色身份匹配"]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, ''); select.dispatchEvent(new Event('change', { bubbles: true })); await sleep(200); await click('接受导入版');`);
