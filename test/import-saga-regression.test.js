@@ -28,7 +28,13 @@ async function run() {
     promoteToNovel: async (id, target) => { promotionCalls += 1; return { id: `novel-${id}`, title: target.title, dir: target.dir }; },
   };
   const analyzer = {
-    startAnalyses: async (_dir, { abortSignal, forceDomains, reviewFeedback }) => { analysisSelections.push(forceDomains);analysisFeedbacks.push(reviewFeedback); analysisStarts += 1; capturedSignal = abortSignal; return { runIds: ['role-1'], taskIds: ['world'] }; },
+    startAnalyses: async (_dir, { abortSignal, forceDomains, reviewFeedback, onProgress }) => {
+      analysisSelections.push(forceDomains);
+      analysisFeedbacks.push(reviewFeedback);
+      onProgress?.({ taskId: 'world', status: 'running', sourceText: 'private source' });
+      onProgress?.({ taskId: 'author supplied name', status: 'running' });
+      analysisStarts += 1; capturedSignal = abortSignal; return { runIds: ['role-1'], taskIds: ['world'] };
+    },
     finalizeAnalyses: async () => { analysisFinalizes += 1; return { characters: 1, outline: 'ok' }; },
   };
   const merge = {
@@ -65,9 +71,46 @@ async function run() {
     snapshot = await service.resume(snapshot.runId);
     assert.equal(snapshot.state, 'analyzing');
     assert.equal(analysisStarts, 1);
-    snapshot = await service.resume(snapshot.runId);
+    const progress = [];
+    snapshot = await service.resume(snapshot.runId, item => progress.push(item));
+    assert.deepEqual(progress, [{ taskId: 'world', status: 'running' }]);
     assert.equal(snapshot.state, 'review');
     assert.equal(analysisFinalizes, 1);
+
+    const concurrent = makeService();
+    concurrent.deadlines.analyze = 5000;
+    let publish;
+    const finished = Promise.withResolvers();
+    concurrent.analyzer = {
+      startAnalyses: async (_dir, { onProgress }) => {
+        publish = onProgress;
+        publish({ taskId: 'world', status: 'running' });
+        return { runIds: ['isolated'], taskIds: ['world'] };
+      },
+      finalizeAnalyses: () => finished.promise,
+    };
+    const observedRun = await concurrent.start({ filePaths: ['/source/isolated.md'] });
+    await concurrent.resume(observedRun.runId);
+    const joined = Promise.withResolvers(), observed = [];
+    let brokenCalls = 0;
+    const broken = concurrent.resume(observedRun.runId, () => {
+      brokenCalls++;
+      joined.resolve();
+      throw new Error('consumer failed');
+    });
+    await joined.promise;
+    const ready = Promise.withResolvers();
+    const healthy = concurrent.resume(observedRun.runId, (item) => {
+      observed.push(item);
+      ready.resolve();
+    });
+    await ready.promise;
+    publish({ taskId: 'world', status: 'done' });
+    finished.resolve({ characters: 0 });
+    assert.equal((await broken).state, 'review');
+    assert.equal((await healthy).state, 'review');
+    assert.equal(brokenCalls, 2);
+    assert.deepEqual(observed.map(item => item.status), ['running', 'done']);
 
     const restarted = makeService();
     snapshot = await restarted.get(snapshot.runId);

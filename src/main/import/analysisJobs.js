@@ -17,14 +17,7 @@ const storage = require('../store/projectTransactions');
 const { contentHashExact } = require('../store/resourceIdentity');
 const { attachEvidence } = require('./nativeAnalysis');
 
-const TASK_DEFS = [
-  { id: 'characters', label: '提取角色信息' },
-  { id: 'factions', label: '提取势力派系' },
-  { id: 'timeline', label: '提取时间线事件' },
-  { id: 'world', label: '提取世界观设定' },
-  { id: 'outline', label: '提取剧情大纲' },
-  { id: 'style', label: '分析文风特征' },
-];
+const TASK_DEFS = require('../../domain/importAnalysisTasks.json');
 
 const TASK_PROMPTS = {
   characters: '提取角色。返回数组；字段 id、name、aliases、gender、age、role、appearance、personality、background、quotes、relationships（with/type）、storyArc、protagonist、sourceWork、originalName；aliases和relationships为数组，protagonist为布尔值或null，其余字段为文本字符串。能力、经历和作者限制保存在合适字段，不因字段名称遗漏资料。',
@@ -107,7 +100,11 @@ async function startAnalyses(stagingDir, options = {}) {
   const persist = () => { const copy = structuredClone(checkpoint); saving = saving.then(() => writeJson(checkpointFile, copy)); return saving; };
   const promise = runLimited(TASK_DEFS.map((task, index) => async () => {
     const cached = checkpoint.domains[task.id];
-    if (cached && parseTaskResult(cached).status === 'complete') return cached;
+    if (cached && parseTaskResult(cached).status === 'complete') {
+      options.onProgress?.({ taskId: task.id, status: 'done' });
+      return cached;
+    }
+    options.onProgress?.({ taskId: task.id, status: 'running' });
     eventBus.emit({ runId: runIds[index], subagentId: 'sa-import-analyzer', kind: 'running', data: { label: task.label } });
     let result;
     try {
@@ -122,6 +119,7 @@ async function startAnalyses(stagingDir, options = {}) {
       result = { taskId: task.id, chunkIndex: 0, error: error.message, output: '' };
     }
     checkpoint.domains[task.id] = result; await persist();
+    options.onProgress?.({ taskId: task.id, status: parseTaskResult(result).status === 'complete' ? 'done' : 'error' });
     eventBus.emit({ runId: runIds[index], subagentId: 'sa-import-analyzer', kind: result.error ? 'error' : 'done', data: { label: task.label, message: result.error } });
     return result;
   }), options.concurrency || 3, abortSignal);

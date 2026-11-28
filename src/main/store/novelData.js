@@ -880,6 +880,11 @@ async function auditAssets(novelDir) {
 
 // ---------------- Timeline ----------------
 
+function timelineEventIdKey(id) {
+  // Resource references encode legacy numeric IDs as text. Empty IDs are unassigned.
+  return id || id === 0 ? String(id) : null;
+}
+
 function normalizeTimelineEvent(event, fallback = {}) {
   if (!_isPlainObject(event) || !_isPlainObject(fallback)) throw new Error('timeline event must be an object');
   if (event.schemaVersion != null && ![1, 2].includes(event.schemaVersion)) throw new Error('unsupported timeline schema version');
@@ -892,7 +897,7 @@ function normalizeTimelineEvent(event, fallback = {}) {
   return {
     ...source,
     schemaVersion: 2,
-    id: source.id || generateId('evt'),
+    id: timelineEventIdKey(source.id) === null ? generateId('evt') : source.id,
     chapterRef: own('chapterRef', source.chapter ?? null),
     when: own('when', source.timestamp ?? ([source.date, source.time].filter(Boolean).join(' ') || null)),
     where: own('where', null),
@@ -933,10 +938,11 @@ function timelineSemanticKey(event) {
 function timelineSearchRecordError(event) {
   if (!_isPlainObject(event)) return '时间线记录必须是对象';
   for (const field of ['id', 'title', 'description', 'event']) {
+    if (field === 'id' && Number.isFinite(event.id)) continue;
     if (['title', 'event'].includes(field) && event[field] == null) continue;
     if (_hasOwn(event, field) && typeof event[field] !== 'string') return `时间线 ${field} 必须是文本`;
   }
-  if (!['id', 'title', 'description', 'event'].some(field => typeof event[field] === 'string' && event[field].trim())) return '时间线记录缺少身份或事件文本';
+  if (!Number.isFinite(event.id) && !['id', 'title', 'description', 'event'].some(field => typeof event[field] === 'string' && event[field].trim())) return '时间线记录缺少身份或事件文本';
   if (_hasOwn(event, 'participants') && (!Array.isArray(event.participants) || event.participants.some(value => typeof value !== 'string'))) return '时间线 participants 必须是文本数组';
   return null;
 }
@@ -948,8 +954,8 @@ async function listTimeline(novelDir, options = {}) {
 }
 
 function timelineEventHasId(event, id) {
-  // References encode numeric IDs as text. An unassigned ID has no reference.
-  return event?.id != null && id != null && String(event.id) === String(id);
+  const key = timelineEventIdKey(id);
+  return key !== null && timelineEventIdKey(event?.id) === key;
 }
 
 async function readTimelineEvent(novelDir, id) {
@@ -960,10 +966,10 @@ async function appendTimelineEvent(novelDir, event) {
   const np = ensureNovelLayout(novelDir);
   const ev = normalizeTimelineEvent(event);
   return withMutex(np.timelineEvents, async () => {
-    if (event?.id) {
+    if (timelineEventIdKey(event.id) !== null) {
       const existing = await readJsonl(np.timelineEvents);
-      if (existing.some((item) => item?.id === event.id)) {
-        throw new Error(`timeline event already exists: ${event.id}; use update_timeline`);
+      if (existing.some((item) => timelineEventHasId(item, ev.id))) {
+        throw new Error(`timeline event already exists: ${ev.id}; use update_timeline`);
       }
     }
     await appendJsonl(np.timelineEvents, ev);
@@ -973,13 +979,13 @@ async function appendTimelineEvent(novelDir, event) {
 
 async function updateTimelineEvent(novelDir, id, patch) {
   const np = ensureNovelLayout(novelDir);
-  if (!id) throw new Error('timeline id required');
+  if (timelineEventIdKey(id) === null) throw new Error('timeline id required');
   return withMutex(np.timelineEvents, async () => {
     const events = await readJsonl(np.timelineEvents);
-    const index = events.findIndex((event) => event?.id === id);
+    const index = events.findIndex((event) => timelineEventHasId(event, id));
     if (index < 0) throw new Error(`timeline event not found: ${id}`);
-    const current = events[index] || {};
-    const next = normalizeTimelineEvent({ ...(patch || {}), id }, current);
+    const current = events[index];
+    const next = normalizeTimelineEvent({ ...(patch || {}), id: current.id }, current);
     events[index] = next;
     const content = events.map((event) => JSON.stringify(event)).join('\n');
     await fs.mkdir(path.dirname(np.timelineEvents), { recursive: true });
@@ -994,7 +1000,7 @@ async function replaceTimelineEvent(novelDir, id, value) {
   if (value !== null && !timelineEventHasId(value, id)) throw new Error('timeline identity mismatch');
   const index = events.findIndex(event => timelineEventHasId(event, id));
   if (value === null) { if (index >= 0) events.splice(index, 1); }
-  else if (index >= 0) events[index] = normalizeTimelineEvent(value);
+  else if (index >= 0) events[index] = normalizeTimelineEvent({ ...value, id: events[index].id });
   else events.push(normalizeTimelineEvent(value));
   await storage.writeFile(np.timelineEvents, events.map(event => JSON.stringify(event)).join('\n') + (events.length ? '\n' : ''), 'utf8');
 }
@@ -1025,7 +1031,8 @@ async function dedupeTimeline(novelDir, options = {}) {
 
     for (const rawEvent of source) {
       const event = normalizeTimelineEvent(rawEvent, rawEvent || {});
-      if (event.id && seenIds.has(event.id)) {
+      const idKey = timelineEventIdKey(event.id);
+      if (seenIds.has(idKey)) {
         removed.push({ reason: 'id', event });
         continue;
       }
@@ -1034,7 +1041,7 @@ async function dedupeTimeline(novelDir, options = {}) {
         removed.push({ reason: 'semantic', event });
         continue;
       }
-      if (event.id) seenIds.add(event.id);
+      seenIds.add(idKey);
       seenSemanticKeys.add(semanticKey);
       kept.push(event);
     }
@@ -1047,7 +1054,7 @@ async function dedupeTimeline(novelDir, options = {}) {
       before: existing.length,
       after: deduped.length,
       removed: removed.length,
-      removedIds: removed.map((entry) => entry.event.id).filter(Boolean),
+      removedIds: removed.map((entry) => entry.event.id),
       deduped,
     };
   });
@@ -2551,7 +2558,7 @@ module.exports = {
   // assets
   normalizeAsset, listAssets, readAsset, upsertAsset, deleteAsset, grantAsset, revokeAsset, applyAssetPatch, auditAssets,
   // timeline
-  normalizeTimelineEvent, listTimeline, readTimelineEvent, appendTimelineEvent, updateTimelineEvent, replaceTimelineEvent, replaceTimeline, dedupeTimeline, queryTimeline, syncTimelineEventsForChapter,
+  timelineEventIdKey, normalizeTimelineEvent, listTimeline, readTimelineEvent, appendTimelineEvent, updateTimelineEvent, replaceTimelineEvent, replaceTimeline, dedupeTimeline, queryTimeline, syncTimelineEventsForChapter,
   // summaries
   appendSummary, readSummary,
   // style

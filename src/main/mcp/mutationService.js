@@ -36,7 +36,7 @@ function parseCandidateJson(resourceRef, content) {
   try { return JSON.parse(String(content || '')); }
   catch { throw new Error(`${resourceRef} 必须是有效 JSON`); }
 }
-function canonicalCandidate(resourceRef, content) {
+function canonicalCandidate(resourceRef, content, snapshot) {
   if (content == null) return null;
   const parsed = parseResourceRef(resourceRef);
   if (parsed.kind === 'character') {
@@ -56,8 +56,9 @@ function canonicalCandidate(resourceRef, content) {
   }
   if (parsed.kind === 'timeline-event') {
     const event = parseCandidateJson(resourceRef, content);
-    if (String(event?.id || '') !== parsed.key) throw new Error(`${resourceRef} 的 timeline.id 必须与 resourceRef 一致`);
-    return stableJson(novelData.normalizeTimelineEvent(event));
+    if (novelData.timelineEventIdKey(event?.id) !== parsed.key) throw new Error(`${resourceRef} 的 timeline.id 必须与 resourceRef 一致`);
+    const id = snapshot?.exists ? parseCandidateJson(resourceRef, snapshot.content).id : event.id;
+    return stableJson(novelData.normalizeTimelineEvent({ ...event, id }));
   }
   return content;
 }
@@ -88,7 +89,7 @@ async function prepareChanges(entry, request) {
     }
     if (createMode && snapshot.exists && !adoptEmptyChapter) throw new Error(`资源已存在，不能 create：${change.resourceRef}`);
     if (!createMode && !snapshot.exists) throw new Error(`资源不存在：${change.resourceRef}`);
-    const candidate = canonicalCandidate(change.resourceRef, candidateFor(change, snapshot));
+    const candidate = canonicalCandidate(change.resourceRef, candidateFor(change, snapshot), snapshot);
     prepared.push({ change: clone(change), existedBefore: snapshot.exists, before: snapshot.content, beforeHash: snapshot.sourceHash, after: candidate, afterHash: hash(candidate) });
   }
   return {

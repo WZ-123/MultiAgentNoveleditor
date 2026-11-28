@@ -17,6 +17,18 @@ function invoke(channel, payload) {
   return unwrap(ipcRenderer.invoke(channel, payload));
 }
 
+function invokeWithProgress(channel, payload, onProgress) {
+  if (typeof onProgress !== 'function') return invoke(channel, payload);
+  const requestId = crypto.randomUUID();
+  const receive = (_event, packet) => {
+    if (packet.requestId !== requestId) return;
+    try { onProgress(packet.summary); } catch { /* The invoke result is independent of its observer. */ }
+  };
+  ipcRenderer.on('mana:task:progress', receive);
+  return invoke(channel, { ...payload, progressRequestId: requestId })
+    .finally(() => ipcRenderer.removeListener('mana:task:progress', receive));
+}
+
 const fs = {
   readFile: (filePath, encoding) => invoke('mana:fs:readFile', { filePath, encoding }),
   writeFile: (filePath, content, encoding) => invoke('mana:fs:writeFile', { filePath, content, encoding }),
@@ -103,7 +115,7 @@ const novel = {
   writeWorld: (id, world) => invoke('mana:novel:writeWorld', { id, world }),
   readStyleMemory: (id) => invoke('mana:novel:readStyleMemory', { id }),
   writeStyleMemory: (id, text) => invoke('mana:novel:writeStyleMemory', { id, text }),
-  enrichCharacters: (id, fanworkName, characterIds, runId) => invoke('mana:novel:enrichCharacters', { id, fanworkName, characterIds, runId }),
+  enrichCharacters: (id, fanworkName, characterIds, runId, onProgress) => invokeWithProgress('mana:novel:enrichCharacters', { id, fanworkName, characterIds, runId }, onProgress),
   cancelEnrichment: (id, runId) => invoke('mana:novel:cancelEnrichment', { id, runId }),
   listReview: (id) => invoke('mana:novel:listReview', { id }),
   getReview: (id, reviewId) => invoke('mana:novel:getReview', { id, reviewId }),
@@ -283,7 +295,7 @@ const importBridge = {
   get: (runId) => invoke('mana:import:get', { runId }),
   listRuns: () => invoke('mana:import:listRuns'),
   cancel: (runId) => invoke('mana:import:cancel', { runId }),
-  resume: (runId) => invoke('mana:import:resume', { runId }),
+  resume: (runId, onProgress) => invokeWithProgress('mana:import:resume', { runId }, onProgress),
   finalize: (runId, target) => invoke('mana:import:finalize', { runId, target }),
   pickFiles: () => invoke("mana:import:pickFiles"),
   parseFiles: (filePaths) => invoke("mana:import:parseFiles", { filePaths }),

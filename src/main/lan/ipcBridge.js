@@ -20,10 +20,10 @@ function hasHandler(channel) {
   return handlers.has(channel);
 }
 
-async function invoke(channel, payload) {
+async function invoke(channel, payload, reportProgress) {
   const handler = handlers.get(channel);
   if (!handler) throw new Error(`LAN RPC handler not registered: ${channel}`);
-  return handler({ sender: null, lanRemote: true }, payload);
+  return handler({ sender: null, lanRemote: true, reportProgress }, payload);
 }
 
 function listChannels() {

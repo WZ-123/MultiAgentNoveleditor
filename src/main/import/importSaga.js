@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto');
 const { ImportRunStore } = require('./importRunStore');
 const state = require('./importState');
 const work = require('./importWork');
+const analysisTasks = require('../../domain/importAnalysisTasks.json');
 const { paths } = require('../store/paths');
 const { publishCompletedImport } = require('../events/importCompletion');
 const TERMINAL = state.TERMINAL;
@@ -88,7 +89,7 @@ class ImportSagaService {
     const mergeDecision = run.importId && this.merge.legacyDecision ? await this.merge.legacyDecision(run.importId) : null;
     return this._command(run.runId, 'adoptLegacy', { operation, mergeDecision }, { expectedRevision: run.revision });
   }
-  async resume(id) {
+  async resume(id, onProgress) {
     let run = await this._writable(id);
     if (TERMINAL.has(run.state)) return publishCompletedImport(run);
     if (['interrupted', 'failed', 'recovery_required'].includes(run.state)) run = await this._command(run.runId, 'recover', {}, { expectedRevision: run.revision });
@@ -105,10 +106,14 @@ class ImportSagaService {
     if (run.state === 'staged') return this._beginAnalysis(run);
     if (run.state === 'analyzing') {
       const job = work.local(this.store, run);
-      if (job) return job.finish();
+      if (job) {
+        if (!onProgress || !job.observe) return job.finish();
+        const stop = job.observe(onProgress);
+        try { return await job.finish(); } finally { stop(); }
+      }
       if (await work.alive(this.store, run.work)) return run;
       run = await this._command(run.runId, 'analysisLost', {}, { expectedRevision: run.revision });
-      return this.resume(run.runId);
+      return this.resume(run.runId, onProgress);
     }
     return run;
   }
@@ -120,6 +125,22 @@ class ImportSagaService {
     const release = await work.acquire(this.store, run.runId, token);
     const cleanup = async () => { clearTimeout(job.timer); this.analysisTimers.delete(run.runId); this.controllers.delete(run.runId); await release(); };
     const job = { token, controller, finish: null, timer: null, failure: null };
+    const latest = new Map();
+    const observers = new Set();
+    job.observe = (listener) => {
+      const notify = (item) => {
+        try { listener(item); } catch { /* Observing progress cannot change the durable run. */ }
+      };
+      for (const item of latest.values()) notify(item);
+      observers.add(notify);
+      return () => observers.delete(notify);
+    };
+    const onProgress = ({ taskId, status }) => {
+      if (!analysisTasks.some(task => task.id === taskId) || !['running', 'done', 'error'].includes(status)) return;
+      const item = { taskId, status };
+      latest.set(taskId, item);
+      for (const listener of observers) listener(item);
+    };
     // The deadline belongs to analyzer work, not caller polling or durable
     // acknowledgement. Collect eagerly; publish review only through finish().
     let acknowledge, rejectAcknowledgement;
@@ -154,7 +175,9 @@ class ImportSagaService {
       };
       job.timer = setTimeout(expire, this.deadlines.analyze);
       this.analysisTimers.set(run.runId, job.timer);
-      job.started = Promise.resolve().then(() => this.analyzer.startAnalyses(stagingDir, { abortSignal: controller.signal, restart, forceDomains, reviewFeedback }));
+      job.started = Promise.resolve().then(() => this.analyzer.startAnalyses(stagingDir, {
+        abortSignal: controller.signal, restart, forceDomains, reviewFeedback, onProgress,
+      }));
       const collecting = job.started.then(() => {
         if (controller.signal.aborted) throw controller.signal.reason;
         return this.analyzer.finalizeAnalyses(stagingDir);

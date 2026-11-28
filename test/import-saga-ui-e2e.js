@@ -79,7 +79,8 @@ async function runImportSagaUiRegressionTest(mainWindow) {
   const enrichmentService = require(path.join(root, 'src/main/import/characterEnricher'));
   const originalEnrich = enrichmentService.enrichCharacters;
   let analysisMode = 'complete', analysisDir = '';
-  analyzer.startAnalyses = async (_stagingDir, { abortSignal } = {}) => {
+  analyzer.startAnalyses = async (_stagingDir, { abortSignal, onProgress } = {}) => {
+    onProgress?.({ taskId: 'world', status: 'running', sourceText: 'PRIVATE-ANALYSIS-FIXTURE' });
     analysisDir = _stagingDir;
     if (abortSignal?.aborted) throw abortSignal.reason;
     return { runIds: ['import-ui-world'], taskIds: ['world'], chunkMode: false, chunkCount: 1 };
@@ -139,6 +140,8 @@ async function runImportSagaUiRegressionTest(mainWindow) {
         await waitFor(() => document.body.innerText.includes('项目将创建在'), 'target directory preview missing');
         await click('开始导入并分析');
         await waitFor(() => document.querySelector('[data-testid="import-run-snapshot"][data-import-state="analyzing"]'), 'durable analyzing snapshot missing');
+        await waitFor(() => document.querySelector('[data-analysis-task="world"][data-status="running"]'), 'live domain progress missing from the importing window');
+        if (document.body.innerText.includes('PRIVATE-ANALYSIS-FIXTURE')) throw new Error('raw analysis details reached the panel');
         return { analyzing: true, text: document.body.innerText.slice(-1200) };
       })()
     `, true);
@@ -484,13 +487,20 @@ async function runImportSagaUiRegressionTest(mainWindow) {
     pass('IMPORT_UI_outline_legacy_and_canonical_master_match_MCP_after_approved_save');
     const beforeWeb = await data.readCharacter(factNovel.dir, 'fact-char');
     await data.writeCharacter(factNovel.dir, { ...beforeWeb, isOriginal: false, sourceWork: '测试原作' });
-    enrichmentService.enrichCharacters = async (cards) => cards.map((card) => ({ ...card, _enrichmentStatus: 'partial',
+    enrichmentService.enrichCharacters = async (cards, _world, _lang, { onProgress }) => {
+      onProgress({ status: 'start', total: cards.length });
+      onProgress({ status: 'fetching', characterId: cards[0].id, message: 'PRIVATE-RESEARCH-FIXTURE' });
+      await delay(900);
+      return cards.map((card) => ({ ...card, _enrichmentStatus: 'partial',
       _proposedFacts: { background: [{ value: '用户逐项确认的原作背景', quote: '页面明确介绍该角色背景', quoteExists: true, citations: [{ quote: '页面明确介绍该角色背景', quoteExists: true }, { quote: '作者限制：不得补写家庭经历。', quoteExists: true }], verbatimValue: false, url: 'https://example.invalid/fact-source' }] },
       _enrichmentEvidence: { url: 'https://example.invalid/fact-source', title: '事实角色', targetCharacter: '事实角色', targetWork: '测试原作', sourceText: '事实角色来自测试原作。页面明确介绍该角色背景。作者限制：不得补写家庭经历。' } }));
+    };
     await flow(`
       if (button('完成')) await click('完成');
       const open = await wait(() => document.querySelector('button[title="在编辑器中打开角色卡"]'), 'fact character entry missing'); open.click();
       await wait(() => button('联网补全人设'), 'web enrichment entry missing'); await click('联网补全人设'); await click('启动联网补全');
+      await wait(() => document.querySelector('[data-enrichment-character-id="fact-char"]')?.textContent.includes('获取页面'), 'live progress missing on selected character');
+      if (document.body.innerText.includes('PRIVATE-RESEARCH-FIXTURE')) throw new Error('raw research details reached the panel');
       await wait(() => document.querySelector('[data-testid="fact-review"] select'), 'web fact review missing');
       if (!document.querySelector('[data-testid="character-enrichment"]')?.textContent.includes('启动联网搜索补全')) throw new Error('candidate completion reset the enrichment panel before review');
       await wait(() => document.body.innerText.includes('确认网页主体及所属作品'), 'identity review missing');
@@ -514,7 +524,7 @@ async function runImportSagaUiRegressionTest(mainWindow) {
     await flow(`await click('联网补全人设'); await wait(() => document.querySelector('[data-testid="character-enrichment"]'), 'enrichment cannot reopen after save'); await wait(() => button('启动联网补全') && !button('启动联网补全').disabled, 'reopened panel did not finish restoring reviews'); if (document.querySelector('[data-testid="fact-review"]')) throw new Error('committed review reopened as pending'); if (document.querySelector('[data-testid="character-enrichment"]').innerText.includes('尚未确认角色归属')) throw new Error('confirmed character presented as unconfirmed'); await click('关闭');`);
     pass('IMPORT_UI11_web_candidates_require_identity_and_field_decisions_before_visible_official_save');
     const initialWebCandidates = enrichmentService.enrichCharacters;
-    enrichmentService.enrichCharacters = async (cards) => (await initialWebCandidates(cards)).map(card => ({ ...card,
+    enrichmentService.enrichCharacters = async (...args) => (await initialWebCandidates(...args)).map(card => ({ ...card,
       _proposedFacts: { ...card._proposedFacts, background: card._proposedFacts.background.map(candidate => ({ ...candidate, value: '重启后仍待确认的新背景' })) },
     }));
     await flow(`await click('联网补全人设'); await click('启动联网补全'); await wait(() => document.querySelector('[data-testid="fact-review"] select'), 'second web review missing');`);

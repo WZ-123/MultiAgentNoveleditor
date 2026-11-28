@@ -181,8 +181,9 @@ async function listResourceDescriptors(entry, options = {}) {
     descriptors.push({ resourceRef: `asset:${id}`, kind: 'asset', title: item.name || id });
   }
   for (const item of timeline) {
-    if (!item?.id) continue;
-    const id = safeId(item.id, 'timeline id');
+    const key = novelData.timelineEventIdKey(item?.id);
+    if (key === null) continue;
+    const id = safeId(key, 'timeline id');
     descriptors.push({ resourceRef: `timeline:event:${id}`, kind: 'timeline', title: item.title || item.summary || id });
   }
   for (const item of outlineHierarchy.chapters || []) descriptors.push({ resourceRef: `outline:chapter:${item.volIdx}:${item.secIdx}:${item.chIdx}`, kind: 'outline', title: `第${item.chIdx}章详纲` });

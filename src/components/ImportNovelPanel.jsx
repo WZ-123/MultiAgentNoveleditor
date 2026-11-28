@@ -1,6 +1,7 @@
 import { FactReviewDialog } from './FactReviewDialog.jsx';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FileText, Upload, AlertTriangle, Check, X, FolderOpen, Loader2, Sparkles, User, Globe, Book, Pen, Shield, Clock } from 'lucide-react';
+import analysisTaskDefinitions from '../domain/importAnalysisTasks.json';
 import { ConflictReportPanel } from './ConflictReportPanel.jsx';
 
 export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelId, initialScan, onProjectOpened, onEnterMergeMode }) {
@@ -29,8 +30,9 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
   const [projectName, setProjectName] = useState('');
   const [projectParentDir, setProjectParentDir] = useState('');
   const [duplicateInfo, setDuplicateInfo] = useState(null); // { isDuplicate, existingImportId, existingTitle, existingImportedAt }
-  const unsubscribeRef = useRef(null);
-  const runIdSetRef = useRef(null);
+  const requests = useRef({});
+
+  useEffect(() => () => { requests.current = {}; }, [isOpen]);
 
   const reset = useCallback(() => {
     setFactReviewId(null);
@@ -56,8 +58,7 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
     setProjectName('');
     setProjectParentDir('');
     setDuplicateInfo(null);
-    if (unsubscribeRef.current) { unsubscribeRef.current(); unsubscribeRef.current = null; }
-    runIdSetRef.current = null;
+    requests.current = {};
   }, []);
 
   useEffect(() => {
@@ -122,19 +123,28 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
     }
   }
 
+  function beginImportView() {
+    const view = {};
+    requests.current = view;
+    setCancelling(false);
+    return view;
+  }
+
   async function handleScanExisting(request = { novelId: activeNovelId }) {
     if (!request.novelId || !mana?.import?.scanExisting) return;
+    const view = beginImportView();
     setLoading(true); setError('');
     try {
       const snapshot = await mana.import.scanExisting(request.novelId, request.chapterNames ? { chapterNames: request.chapterNames } : {});
+      if (requests.current !== view) return;
       setImportRun(snapshot);
       if (snapshot.state !== 'staged') throw new Error(snapshot.error?.message || '章节扫描准备未完成');
       setTargetMode('existing'); setTargetNovelId(request.novelId);
       setImportResult({ importId: snapshot.importId, runId: snapshot.runId });
       setStep('analysis');
       await handleStartAnalysis(snapshot.runId);
-    } catch (err) { setError(err.message || String(err)); }
-    finally { setLoading(false); }
+    } catch (err) { if (requests.current === view) setError(err.message || String(err)); }
+    finally { if (requests.current === view) setLoading(false); }
   }
 
   async function handleParse() {
@@ -171,6 +181,7 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
 
   async function handleCreateStaging() {
     if (!mana?.import?.start) return;
+    const view = beginImportView();
     setLoading(true);
     setError('');
     try {
@@ -180,6 +191,7 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
         targetNovelId: targetMode === 'existing' ? targetNovelId : null,
         target: targetMode === 'new' ? { title: projectName.trim(), dir: getComputedProjectDir() } : null,
       });
+      if (requests.current !== view) return;
       setImportRun(snapshot);
       if (snapshot.state === 'cancelled') { setStep('cancelled'); setLoading(false); return; }
       if (snapshot.state === 'failed' || snapshot.state === 'interrupted') throw new Error(snapshot.error?.message || '导入 staging 失败');
@@ -188,6 +200,7 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
       setLoading(false);
       handleStartAnalysis(snapshot.runId);
     } catch (err) {
+      if (requests.current !== view) return;
       setError(err?.message || String(err));
       setLoading(false);
     }
@@ -239,90 +252,26 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
     setError('');
     if (retry) { setFactReviewId(null); setStep('analysis'); }
 
-    const taskDefs = [
-      { id: 'characters', label: '提取角色信息' },
-      { id: 'factions', label: '提取势力派系' },
-      { id: 'timeline', label: '提取时间线事件' },
-      { id: 'world', label: '提取世界观设定' },
-      { id: 'outline', label: '提取剧情大纲' },
-      { id: 'style', label: '分析文风特征' },
-    ];
-    setAnalysisTasks(taskDefs.map((t) => ({ ...t, status: 'pending' })));
+    const request = {};
+    requests.current.analysis = request;
+    setAnalysisTasks(analysisTaskDefinitions.map((task) => ({ ...task, status: 'pending' })));
     setChunkProgress({ current: 0, total: 1, chunkMode: false });
 
     try {
-      // Step 1: start all subagents, get runIds
+      // Start or resume the durable run, then observe its active analysis.
       let snapshot = retry ? (await mana.import.analyze(runId, { retry: true, forceDomains, reviewFeedback })).importRun : await mana.import.resume(runId);
+      if (requests.current.analysis !== request) return;
       setImportRun(snapshot);
       if (snapshot.state === 'cancelled') { setStep('cancelled'); return; }
       if (snapshot.state === 'interrupted' || snapshot.state === 'failed') throw new Error(snapshot.error?.message || '分析启动失败');
-      const { runIds, taskIds, chunkMode, chunkCount } = snapshot.analysis || {};
-      const effectiveRunIds = runIds || [];
-      const effectiveTaskIds = taskIds || [];
-      if (chunkMode && chunkCount > 1) {
-        setChunkProgress({ current: 0, total: chunkCount, chunkMode: true });
+      if (snapshot.analysis?.chunkMode && snapshot.analysis.chunkCount > 1) {
+        setChunkProgress({ current: 0, total: snapshot.analysis.chunkCount, chunkMode: true });
       }
-
-      if (effectiveRunIds.length === 0) {
-        setAnalysisTasks(taskDefs.map((t) => ({ ...t, status: 'done' })));
-      }
-
-      const runIdSet = new Set(effectiveRunIds);
-      runIdSetRef.current = runIdSet;
-
-      // Track per-task runId mapping (for single-chunk mode; chunk mode has multiple runIds per task)
-      const taskRunIds = {};
-      for (let i = 0; i < effectiveTaskIds.length; i++) {
-        taskRunIds[effectiveRunIds[i]] = effectiveTaskIds[i];
-      }
-
-      // Track which tasks are done (deduped by taskId across chunks)
-      const completedTasks = new Set();
-      // Track latest chunk progress per task
-      const taskChunkProgress = {};
-
-      // Step 2: subscribe to agent:event for real-time progress
-      if (mana?.runtime?.on) {
-        if (unsubscribeRef.current) unsubscribeRef.current();
-        const unsub = mana.runtime.on('agent:event', (payload) => {
-          if (!runIdSet.has(payload.runId)) return;
-          const taskId = taskRunIds[payload.runId];
-          if (!taskId) return;
-
-          const ci = payload.data?.chunkIndex ?? 0;
-          const cc = payload.data?.chunkCount ?? 1;
-          taskChunkProgress[taskId] = { ci, cc };
-
-          // Update overall chunk progress
-          const maxChunk = Math.max(...Object.values(taskChunkProgress).map((p) => p.ci), 0);
-          setChunkProgress((prev) => ({
-            ...prev,
-            current: maxChunk + 1,
-            total: cc,
-            chunkMode: cc > 1,
-          }));
-
-          if (payload.kind === 'running' || payload.kind === 'queued') {
-            setAnalysisTasks((prev) =>
-              prev.map((t) => t.id === taskId ? { ...t, status: 'running' } : t)
-            );
-          } else if (payload.kind === 'done' || payload.kind === 'output') {
-            completedTasks.add(taskId);
-            setAnalysisTasks((prev) =>
-              prev.map((t) => t.id === taskId ? { ...t, status: 'done', label: `${t.label}` } : t)
-            );
-          } else if (payload.kind === 'error') {
-            completedTasks.add(taskId);
-            setAnalysisTasks((prev) =>
-              prev.map((t) => t.id === taskId ? { ...t, status: 'error', label: `${t.label}` } : t)
-            );
-          }
-        });
-        unsubscribeRef.current = unsub;
-      }
-
-      // Step 3: wait for finalize (blocks until all subagents finish writing results)
-      snapshot = await mana.import.resume(runId);
+      snapshot = await mana.import.resume(runId, ({ taskId, status }) => {
+        if (requests.current.analysis !== request) return;
+        setAnalysisTasks((tasks) => tasks.map((task) => task.id === taskId ? { ...task, status } : task));
+      });
+      if (requests.current.analysis !== request) return;
       setImportRun(snapshot);
       if (snapshot.state === 'cancelled') { setStep('cancelled'); return; }
       if (snapshot.state !== 'review') throw new Error(snapshot.error?.message || '分析未形成可审阅检查点');
@@ -332,23 +281,20 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
       setAnalysisResult(result);
       if (result.reviewId && result.reviewState !== 'committed') setFactReviewId(result.reviewId);
 
-      // Mark any stragglers as done
-      setAnalysisTasks((prev) =>
-        prev.map((t) => completedTasks.has(t.id) ? t : { ...t, status: 'done' })
-      );
-
-      // Cleanup event subscription
-      if (unsubscribeRef.current) {
-        unsubscribeRef.current();
-        unsubscribeRef.current = null;
-      }
+      setAnalysisTasks((tasks) => tasks.map((task) => {
+        const domain = result.domains?.find((item) => item.taskId === task.id);
+        return { ...task, status: domain && domain.status !== 'complete' ? 'error' : 'done' };
+      }));
 
       // All candidates stay behind the same review and explicit commit step.
       setStep('analysis-done');
     } catch (err) {
-      setError(err?.message || String(err));
+      if (requests.current.analysis === request) setError(err?.message || String(err));
     } finally {
-      setAnalyzing(false);
+      if (requests.current.analysis === request) {
+        requests.current.analysis = null;
+        setAnalyzing(false);
+      }
     }
   }
 
@@ -375,24 +321,30 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
 
   async function restoreImport(importId) {
     if (!importId || !mana?.import?.getStaging) return;
+    const view = beginImportView();
     setLoading(true);
     setError('');
     try {
       let snapshot = await mana.import.get(importId);
+      if (requests.current !== view) return;
       setImportRun(snapshot);
       if (snapshot.state === 'completed') { await showCompleted(snapshot); return; }
       if (snapshot.state === 'cancelled') { setStep('cancelled'); return; }
       if (!snapshot.importId) {
         setStep('analysis');
-        snapshot = await mana.import.resume(snapshot.runId); setImportRun(snapshot);
+        snapshot = await mana.import.resume(snapshot.runId);
+        if (requests.current !== view) return;
+        setImportRun(snapshot);
         if (snapshot.state === 'cancelled') { setStep('cancelled'); return; }
         if (!snapshot.importId) { setError(snapshot.error?.message || '来源处理仍由原任务执行，请稍后从检查点恢复'); return; }
       }
       importId = snapshot.importId;
       const existing = await mana.import.getStaging(importId);
+      if (requests.current !== view) return;
       if (existing) {
         setImportResult({ importId, chapterCount: existing.chapters?.length || 0, title: existing.novelMeta?.title });
         snapshot = await mana.import.get(snapshot.runId);
+        if (requests.current !== view) return;
         setImportRun(snapshot);
         if (snapshot.state === 'completed') { await showCompleted(snapshot); return; }
         if (snapshot.state === 'cancelled') { setStep('cancelled'); return; }
@@ -403,9 +355,11 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
           setProjectName(snapshot.target.title || normalizedDir.slice(normalizedDir.lastIndexOf('/') + 1));
         }
         const pendingReviews = await mana.import.listReview(importId);
+        if (requests.current !== view) return;
         if (pendingReviews.length) setFactReviewId(pendingReviews[0].id);
         // Recover the persisted analysis result and target, including partial status.
         const check = await mana.import.checkAnalysis(importId);
+        if (requests.current !== view) return;
         if (check?.analyzed || snapshot.state === 'promoting' || snapshot.error?.phase === 'promoting') {
           setAnalysisResult(existing.analysis || snapshot.analysisResult || {
             characters: check.characterCount || 0,
@@ -422,9 +376,9 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
         }
       }
     } catch (err) {
-      setError(err?.message || String(err));
+      if (requests.current === view) setError(err?.message || String(err));
     }
-    finally { setLoading(false); }
+    finally { if (requests.current === view) setLoading(false); }
   }
 
   const handleReuseExisting = () => restoreImport(duplicateInfo?.existingImportId);
@@ -445,15 +399,31 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
 
   async function handleSkipAnalysis() {
     if (!importRun?.runId || !mana?.import?.cancel) return;
+    let view = requests.current;
+    if (view.cancelling) return;
+    view.cancelling = true;
     setCancelling(true);
     try {
       const snapshot = await mana.import.cancel(importRun.runId);
-      setImportRun(snapshot); setAnalyzing(false);
+      if (requests.current !== view) return;
+      if (snapshot.state === 'cancelled' || snapshot.state === 'completed') {
+        // Outstanding analysis and restoration replies belong to the pre-cancellation view.
+        view = {};
+        requests.current = view;
+        setLoading(false);
+        setAnalyzing(false);
+      }
+      setImportRun(snapshot);
       if (snapshot.state === 'completed') await showCompleted(snapshot);
       else if (snapshot.state === 'cancelled') { setFactReviewId(null); setError(''); setStep('cancelled'); }
       else setError(snapshot.error?.message || '取消尚未结束，请核对提交状态');
-    } catch (err) { setError(err.message); }
-    finally { setCancelling(false); }
+    } catch (err) { if (requests.current === view) setError(err.message); }
+    finally {
+      if (requests.current === view) {
+        view.cancelling = false;
+        setCancelling(false);
+      }
+    }
   }
 
   async function handleDetectConflicts() {
@@ -771,7 +741,7 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
                   const icons = { characters: User, factions: Shield, timeline: Clock, world: Globe, outline: Book, style: Pen };
                   const Icon = icons[t.id] || Sparkles;
                   return (
-                    <div key={t.id} className={`flex items-center gap-2 py-1 ${colors[t.status] || 'text-gray-500'}`}>
+                    <div key={t.id} data-analysis-task={t.id} data-status={t.status} className={`flex items-center gap-2 py-1 ${colors[t.status] || 'text-gray-500'}`}>
                       {t.status === 'running' ? (
                         <Loader2 size={14} className="animate-spin" />
                       ) : t.status === 'done' ? (

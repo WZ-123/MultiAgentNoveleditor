@@ -18,6 +18,8 @@ const { getRendererDevOrigin } = require('./rendererDevOrigin');
 const DEFAULT_PORT = 8788;
 const COOKIE_NAME = 'mana_lan_token';
 const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7;
+const PROGRESS_CONTENT_TYPE = 'application/x-ndjson';
+const PROGRESS_CHANNELS = new Set(['mana:import:resume', 'mana:novel:enrichCharacters']);
 
 let server = null;
 let serverPort = DEFAULT_PORT;
@@ -344,17 +346,44 @@ function bridgeScript() {
 (() => {
   if (window.mana) return;
 
-  async function rpc(channel, payload) {
+  async function readProgressResult(res, onProgress) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) throw new Error('LAN RPC ended before its result');
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\\n');
+        buffer = lines.pop();
+        for (const line of lines) {
+          const frame = JSON.parse(line);
+          if ('result' in frame) return frame.result;
+          if ('progress' in frame) {
+            try { onProgress(frame.progress); } catch (err) { console.error('[lanRemote] progress handler failed', err); }
+          }
+        }
+      }
+    } finally { reader.releaseLock(); }
+  }
+
+  async function rpc(channel, payload, onProgress) {
+    const progress = typeof onProgress === 'function';
     const res = await fetch('/api/rpc', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(progress ? { Accept: '${PROGRESS_CONTENT_TYPE}' } : {}) },
       body: JSON.stringify({ channel, payload }),
     });
-    let data = null;
-    try { data = await res.json(); } catch { data = null; }
     if (res.status === 401) {
       window.location.reload();
       throw new Error('LAN remote login expired');
+    }
+    let data = null;
+    if (progress && res.headers.get('content-type')?.startsWith('${PROGRESS_CONTENT_TYPE}')) {
+      data = await readProgressResult(res, onProgress);
+    } else {
+      try { data = await res.json(); } catch { data = null; }
     }
     if (!res.ok) {
       throw new Error(data?.error || ('LAN RPC failed: ' + res.status));
@@ -366,9 +395,7 @@ function bridgeScript() {
     return data;
   }
 
-  function invoke(channel, payload) {
-    return rpc(channel, payload);
-  }
+  const invoke = rpc;
 
   function localOnly() {
     return Promise.reject(new Error('此操作需要在 Mac 本机窗口完成'));
@@ -519,7 +546,7 @@ function bridgeScript() {
     writeWorld: (id, world) => invoke('mana:novel:writeWorld', { id, world }),
     readStyleMemory: (id) => invoke('mana:novel:readStyleMemory', { id }),
     writeStyleMemory: (id, text) => invoke('mana:novel:writeStyleMemory', { id, text }),
-    enrichCharacters: (id, fanworkName, characterIds, runId) => invoke('mana:novel:enrichCharacters', { id, fanworkName, characterIds, runId }),
+    enrichCharacters: (id, fanworkName, characterIds, runId, onProgress) => invoke('mana:novel:enrichCharacters', { id, fanworkName, characterIds, runId }, onProgress),
     cancelEnrichment: (id, runId) => invoke('mana:novel:cancelEnrichment', { id, runId }),
     listReview: (id) => invoke('mana:novel:listReview', { id }),
     getReview: (id, reviewId) => invoke('mana:novel:getReview', { id, reviewId }),
@@ -591,7 +618,7 @@ function bridgeScript() {
     get: (runId) => invoke('mana:import:get', { runId }),
     listRuns: () => invoke('mana:import:listRuns'),
     cancel: (runId) => invoke('mana:import:cancel', { runId }),
-    resume: (runId) => invoke('mana:import:resume', { runId }),
+    resume: (runId, onProgress) => invoke('mana:import:resume', { runId }, onProgress),
     finalize: (runId, target) => invoke('mana:import:finalize', { runId, target }),
     getStaging: (importId) => invoke('mana:import:getStaging', { importId }),
     listStaging: () => invoke('mana:import:listStaging'),
@@ -843,6 +870,19 @@ async function handleRpc(req, res) {
   await assertRpcAllowed(channel, body.payload);
   if (!ipcBridge.hasHandler(channel)) {
     throw new Error(`RPC channel is not available: ${channel}`);
+  }
+  if (req.headers.accept === PROGRESS_CONTENT_TYPE && PROGRESS_CHANNELS.has(channel)) {
+    // A request owns its response. Disconnecting drops transient progress while
+    // the handler finishes its existing operation and persists the formal result.
+    res.writeHead(200, { 'Content-Type': PROGRESS_CONTENT_TYPE + '; charset=utf-8', 'Cache-Control': 'no-store' });
+    const reportProgress = summary => {
+      if (!res.destroyed && !res.writableEnded && !res.writableNeedDrain) res.write(JSON.stringify({ progress: summary }) + '\n');
+    };
+    let result;
+    try { result = await ipcBridge.invoke(channel, body.payload, reportProgress); }
+    catch (error) { result = { ok: false, error: error?.message || String(error) }; }
+    if (!res.destroyed) res.end(JSON.stringify({ result: sanitizeRpcResultForLan(channel, result) }) + '\n');
+    return;
   }
   const result = await ipcBridge.invoke(channel, body.payload);
   sendJson(res, 200, sanitizeRpcResultForLan(channel, result));

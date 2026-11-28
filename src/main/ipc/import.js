@@ -10,6 +10,7 @@ const conflictDetector = require('../import/conflictDetector');
 const mergeEngine = require('../import/mergeEngine');
 const aiMerge = require('../import/aiMerge');
 const eventBus = require('../events/appEventBus');
+const { progressReporter } = require('../events/clientEvents');
 const { paths: getPaths } = require('../store/paths');
 const novelData = require('../store/novelData');
 const characterUpdates = require('../import/characterUpdates');
@@ -55,7 +56,7 @@ function registerImportIpc() {
   ipcMain.handle('mana:import:get', safeIpc(async (_e, { runId }) => saga().get(runId)));
   ipcMain.handle('mana:import:listRuns', safeIpc(async () => saga().store.listActive()));
   ipcMain.handle('mana:import:cancel', safeIpc(async (_e, { runId }) => saga().cancel(runId)));
-  ipcMain.handle('mana:import:resume', safeIpc(async (_e, { runId }) => saga().resume(runId)));
+  ipcMain.handle('mana:import:resume', safeIpc(async (event, { runId, progressRequestId }) => saga().resume(runId, progressReporter(event, progressRequestId))));
   ipcMain.handle('mana:import:finalize', safeIpc(async (_e, { runId, target }) => saga().finalize(runId, { target })));
   // Pick novel files (.md, .txt, .epub, Chatbox .html)
   ipcMain.handle('mana:import:pickFiles', safeIpc(async () => {
@@ -123,9 +124,6 @@ function registerImportIpc() {
     return stagingProject.cleanupExpiredProjects();
   }));
 
-  // Start parallel AI analysis — spawns subagents, returns runIds immediately.
-  // Frontend subscribes to agent:event, filters by runId, shows per-task progress.
-  // When all agent:done events received, frontend calls finalizeAnalysis.
   ipcMain.handle('mana:import:analyze', async (_e, { importId, retry, forceDomains, reviewFeedback }) => {
     try {
       const run = await saga().get(importId);

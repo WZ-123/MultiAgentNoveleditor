@@ -19,4 +19,14 @@ function subscribe(fn) {
   return () => subscribers.delete(fn);
 }
 
-module.exports = { emit, subscribe };
+// Progress belongs to the invocation. A renderer can disappear while its job continues.
+function progressReporter(event, requestId) {
+  if (event?.lanRemote) return event.reportProgress;
+  const frame = event?.senderFrame;
+  if (!frame || typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/i.test(requestId)) return undefined;
+  return (summary) => {
+    try { frame.send('mana:task:progress', { requestId, summary }); } catch { /* closed or navigated */ }
+  };
+}
+
+module.exports = { emit, subscribe, progressReporter };
