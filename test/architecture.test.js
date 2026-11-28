@@ -23,9 +23,10 @@ try {
   const sources = {
     'main.js': "require('./src/main/host')",
     'preload.js': '',
-    'src/main/first.js': 'const first = x => { return x + 1n; };',
+    'src/main/first.js': 'const first = function (x) { return x + 1n; };',
     'src/main/second.js': 'function second(x) { /* same */ return x + 1n; }',
     'src/main/third.js': 'async function third(x) { return x + 1n; }',
+    'src/main/arrow.js': 'const arrow = x => { return x + 1n; };',
     'mcp-server-entry.js': '',
     'src/main/host.js': "require('@/domain/core.mjs'); require('../domain/core'); require('../domain/core.mjs')",
     'src/domain/core.mjs': "import 'react/jsx-runtime'; import '../main/host.js'",
