@@ -6,7 +6,7 @@ import { WorkspaceSwitcher } from '@/components/WorkspaceSwitcher.jsx';
 import { RuntimeStatusIndicator } from '@/components/RuntimeStatusIndicator.jsx';
 import { AiChatPanel } from '@/components/AiChatPanel.jsx';
 import { ChapterEditor } from '@/components/ChapterEditor.jsx';
-import { serializeNovelStructure, restoreNovelStructure, chapterLocationMetadata } from '@/components/novelStructure.mjs';
+import { serializeNovelStructure, restoreNovelStructure, chapterLocationMetadata } from '@/domain/novelStructure.mjs';
 import { createChapterSaveQueue } from '@/components/chapterSaveQueue.mjs';
 import { mergeChapterIntoNovelTree } from '@/components/chapterTreeSync.mjs';
 import { countMeaningfulCharacters } from '@/domain/text.js';

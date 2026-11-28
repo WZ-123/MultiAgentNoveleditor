@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 (async () => {
-  const { serializeNovelStructure, restoreNovelStructure, chapterLocationMetadata } = await import('../src/components/novelStructure.mjs');
+  const { serializeNovelStructure, restoreNovelStructure, chapterLocationMetadata } = await import('../src/domain/novelStructure.mjs');
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mana-structure-'));
   const flatten = volumes => volumes.flatMap(v => v.sections.flatMap(s => s.chapters));
   const novel = { volumes: [

@@ -126,13 +126,13 @@ async function check(name, fn) { try { await fn(); passed++; console.log('PASS',
     await check('legacy tree deletion validates the reconstructed membership before upgrading', async () => {
       const dir = await fixture('legacy'); const legacy = { volumes: [{ name: '旧卷', sections: [{ name: '旧节' }] }] };
       await writeJson(path.join(dir, 'novel.json'), { id: 'legacy', structure: legacy });
-      const { restoreNovelStructure, serializeNovelStructure } = await import('../src/components/novelStructure.mjs');
+      const { restoreNovelStructure, serializeNovelStructure } = await import('../src/domain/novelStructure.mjs');
       const base = serializeNovelStructure({ volumes: restoreNovelStructure(legacy, await data.listChapterMetas(dir)) });
       await data.deleteStructure(dir, { ...request(), volumeId: 'vol-0', sectionId: 'sec-0-0', baseStructure: base });
       assert.equal(await data.readChapter(dir, 'chapter-002.md'), '其他卷正文');
     });
     await check('v2 unowned external file is recovered without numeric reassignment; legacy still restores', async () => {
-      const { restoreNovelStructure } = await import('../src/components/novelStructure.mjs');
+      const { restoreNovelStructure } = await import('../src/domain/novelStructure.mjs');
       const ch = { fileName: 'external.md', volume: 1, section: 1 };
       const volumes = restoreNovelStructure({ version: 2, volumes: [structure.volumes[1]] }, [ch]);
       assert.equal(volumes[0].sections[0].chapters.length, 0);
