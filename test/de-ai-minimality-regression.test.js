@@ -1,7 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 async function runDeAiMinimalityRegressionTest() {
-  const { assessDeAiMinimality: check } = await import('../src/services/deAiMinimality.mjs');
+  const { assessDeAiMinimality: check } = await import('../src/domain/deAiMinimality.mjs');
   for (const text of ['不是钥匙丢了，而是锁换了。', '“不是软弱，而是我的选择。”她想。']) {
     const result = check(text, text, { guidance: '保留这句准确的对比' });
     assert.equal(result.ok, true); assert.equal(result.semanticVerdict, 'not_assessed');
