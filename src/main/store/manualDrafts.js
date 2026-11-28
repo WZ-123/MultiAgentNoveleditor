@@ -8,12 +8,18 @@ const transactions = require('./projectTransactions');
 const { assertContainedFile } = require('./entityIdentity');
 const { isDeepStrictEqual: equal } = require('node:util');
 const conflict = () => Object.assign(new Error('资料在编辑后已变化；草稿已保留，请核对最新版本后重试'), { code: 'stale_manual_draft' });
-function entities(items) {
+function entities(items, dataType) {
   if (!Array.isArray(items)) throw new Error('集合必须是数组');
   const result = new Map();
   for (const item of items) {
-    if (!item || typeof item !== 'object' || Array.isArray(item) || typeof item.id !== 'string' || !item.id.trim() || result.has(item.id)) throw new Error('集合实体必须有唯一的非空 ID');
-    result.set(item.id, item);
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('集合实体必须有唯一的非空 ID');
+    const validId = dataType === 'timeline'
+      ? (typeof item.id === 'string' && item.id.trim()) || (typeof item.id === 'number' && Number.isFinite(item.id))
+      : typeof item.id === 'string' && item.id.trim();
+    if (!validId) throw new Error('集合实体必须有唯一的非空 ID');
+    const key = dataType === 'timeline' ? data.timelineEventIdKey(item.id) : item.id;
+    if (result.has(key)) throw new Error('集合实体必须有唯一的非空 ID');
+    result.set(key, item);
   }
   return result;
 }
@@ -30,24 +36,32 @@ async function commitManualDraft(root, request) {
     if (collections[dataType]) {
       const [list, write, remove] = collections[dataType];
       current = await list(root);
-      const before = entities(baseline), after = entities(value), live = entities(current);
+      const keyOf = item => dataType === 'timeline' ? data.timelineEventIdKey(item.id) : item.id;
+      const before = entities(baseline, dataType), after = entities(value, dataType), live = entities(current, dataType);
+      if (dataType === 'timeline') {
+        for (const [key, item] of after) {
+          const original = live.get(key) ?? before.get(key);
+          if (original && original.id !== item.id) after.set(key, { ...item, id: original.id });
+        }
+      }
       const changed = [...new Set([...before.keys(), ...after.keys()])].filter(id => !equal(before.get(id), after.get(id)));
+      const changedKeys = new Set(changed);
       for (const id of changed) if (!equal(before.get(id), live.get(id))) throw conflict();
       if (dataType === 'timeline') {
-        let merged = current.filter(item => !changed.includes(item.id) || after.has(item.id)).map(item => changed.includes(item.id) ? after.get(item.id) : item);
+        let merged = current.filter(item => !changedKeys.has(keyOf(item)) || after.has(keyOf(item))).map(item => changedKeys.has(keyOf(item)) ? after.get(keyOf(item)) : item);
         for (const id of changed) if (!live.has(id) && after.has(id)) merged.push(after.get(id));
-        const surviving = baseline.filter(item => after.has(item.id)).map(item => item.id);
-        const appended = value.filter(item => !before.has(item.id)).map(item => item.id);
-        const desired = value.map(item => item.id);
+        const surviving = baseline.filter(item => after.has(keyOf(item))).map(keyOf);
+        const appended = value.filter(item => !before.has(keyOf(item))).map(keyOf);
+        const desired = value.map(keyOf);
         if (!equal(desired, [...surviving, ...appended])) {
           // Ordering is a separate explicit operation. Keep unseen neighbors in
           // their existing slots and take unchanged entity values from live data.
-          if (!equal(current.filter(item => before.has(item.id) && after.has(item.id)).map(item => item.id), surviving)) throw conflict();
-          const values = new Map(merged.map(item => [item.id, item]));
+          if (!equal(current.filter(item => before.has(keyOf(item)) && after.has(keyOf(item))).map(keyOf), surviving)) throw conflict();
+          const values = new Map(merged.map(item => [keyOf(item), item]));
           const ordered = []; let cursor = 0;
           for (const item of current) {
-            if (!before.has(item.id)) { ordered.push(item); continue; }
-            if (!after.has(item.id)) continue;
+            if (!before.has(keyOf(item))) { ordered.push(item); continue; }
+            if (!after.has(keyOf(item))) continue;
             while (cursor < desired.length && !before.has(desired[cursor])) ordered.push(values.get(desired[cursor++]));
             ordered.push(values.get(desired[cursor++]));
           }
@@ -56,7 +70,7 @@ async function commitManualDraft(root, request) {
         }
         // Preserve untouched neighbors byte-for-field, including legacy schema.
         const file = require('./paths').novelPaths(root).timelineEvents;
-        const normalized = merged.map(item => changed.includes(item.id) ? data.normalizeTimelineEvent(item) : item);
+        const normalized = merged.map(item => changedKeys.has(keyOf(item)) ? data.normalizeTimelineEvent(item) : item);
         await transactions.writeFile(file, normalized.map(item => JSON.stringify(item)).join('\n') + (normalized.length ? '\n' : ''));
       } else {
         for (const id of changed) { if (after.has(id)) await write(root, after.get(id)); else await remove(root, id); }

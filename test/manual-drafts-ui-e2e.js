@@ -73,13 +73,21 @@ async function runManualDraftsUi(win) {
     await click('[data-testid="data-tab-save"]'); await wait(() => js(() => document.body.innerText.includes('fixture second card failure')), 'partial failure feedback missing');
     data.writeCharacter = originalWrite; assert.deepEqual(await data.listCharacters(a.dir), atomicBaseline); assert.equal(JSON.parse(await text())[0].atomicNote,'用户明确新增');
     await shot('partial-failure-retains-draft'); await save(); assert.equal((await data.listCharacters(a.dir)).every(c=>c.atomicNote==='用户明确新增'),true); pass('partial_write_failure_rolls_back_and_same_draft_retries');
-    await open('时间线'); await edit(); await save(); assert.deepEqual(await data.listTimeline(a.dir), [imported]); await shot('imported-timeline-noop'); pass('imported_timeline_noop_save_preserves_facts_and_sources');
+    const legacyZero = { ...imported, id: 0 };
+    await require('../src/main/store/projectTransactions').writeFile(path.join(a.dir, 'timeline/events.jsonl'), JSON.stringify(legacyZero) + '\n');
+    await open('时间线'); await edit(); await save(); assert.deepEqual(await data.listTimeline(a.dir), [legacyZero]); await shot('imported-timeline-noop'); pass('imported_timeline_noop_save_preserves_facts_and_sources');
     await data.appendTimelineEvent(a.dir,{id:'e2',description:'第二个事件'});
     await open('资产/物品'); await open('时间线'); await edit();
-    const reorderedTimeline=JSON.parse(await text()).reverse(); await input(JSON.stringify(reorderedTimeline)); await save();
-    assert.deepEqual((await data.listTimeline(a.dir)).map(event=>event.id),['e2','e1']);
-    assert.equal((await data.listTimeline(a.dir)).find(event=>event.id==='e1').evidence,'原文');
-    pass('explicit_timeline_reordering_is_formally_saved_without_projecting_sources');
+    const reorderedTimeline=JSON.parse(await text()).reverse();
+    reorderedTimeline.find(event=>event.id===0).event='乙交出钥匙（手改）';
+    await input(JSON.stringify(reorderedTimeline)); await save();
+    const savedTimeline=await data.listTimeline(a.dir);
+    assert.deepEqual(savedTimeline.map(event=>event.id),['e2',0]);
+    assert.equal(savedTimeline.find(event=>event.id===0).event,'乙交出钥匙（手改）');
+    assert.equal(savedTimeline.find(event=>event.id===0).evidence,'原文');
+    const diskTimeline=(await fs.readFile(path.join(a.dir,'timeline/events.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+    assert.equal(typeof diskTimeline.find(event=>event.id===0).id,'number');
+    pass('numeric_zero_timeline_edit_and_reordering_preserves_legacy_type_and_sources');
 
     await open('角色卡'); await edit(); const delayed = JSON.parse(await text()); delayed.find(c => c.id === 'person-a').name = '保存中旧稿'; await input(JSON.stringify(delayed));
     let release, entered = false; drafts.commitManualDraft = async (...args) => { entered = true; await new Promise(r => { release = r; }); return originalCommit(...args); };

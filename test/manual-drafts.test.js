@@ -89,6 +89,10 @@ async function main() {
     });
     await test('duplicate and identity-less entities fail without writes', async () => {
       await assert.rejects(commit('assets', [], [{ id: 'x' }, { id: 'x' }]), /唯一/);
+      for (const dataType of ['characters', 'assets']) {
+        await assert.rejects(commit(dataType, [], [{ id: 0 }]), /非空/);
+        await assert.rejects(commit(dataType, [], [{ id: '  ' }]), /非空/);
+      }
       assert.deepEqual(await data.listAssets(dir), []);
     });
     const imported = { id: 'e1', timestamp: '第二天上午', title: '交接', event: '乙交出钥匙', type: 'plot', importance: 'major', involvedCharacters: ['乙'], evidence: '原文', extension: { source: '导入' } };
@@ -106,6 +110,38 @@ async function main() {
       assert.deepEqual(data.normalizeTimelineEvent(migrated), migrated);
       assert.equal(data.normalizeTimelineEvent({ ...migrated, description: '', participants: [] }).description, '');
       await assert.rejects(data.replaceTimeline(dir, [{ ...imported, participants: 'invalid' }]), /participants/);
+    });
+    await test('timeline finite numeric IDs use logical keys and preserve stored number types', async () => {
+      const file = path.join(dir, 'timeline/events.jsonl');
+      const zero = { ...imported, id: 0, title: '零' };
+      const negative = { ...imported, id: -2.5, title: '负数' };
+      const positive = { ...imported, id: 42, title: '正数' };
+      const neighbor = { ...imported, id: 99, title: '未知邻居', custom: '并发新增保留' };
+      const baseline = [zero, negative, positive];
+      await tx.writeFile(file, [zero, neighbor, negative, positive].map(item => JSON.stringify(item)).join('\n') + '\n');
+      const value = [
+        { ...positive, title: '正数改' },
+        { ...zero, id: '0', title: '零改' },
+        { ...negative, title: '负数改' },
+      ];
+      const receipt = await commit('timeline', baseline, value);
+      assert.deepEqual(receipt.snapshot.map(item => item.id), [42, 99, 0, -2.5]);
+      assert.ok(receipt.snapshot.every(item => typeof item.id === 'number'));
+      const saved = await data.listTimeline(dir);
+      assert.deepEqual(saved, receipt.snapshot);
+      assert.equal(saved.find(item => item.id === 0).title, '零改');
+      assert.equal(saved.find(item => item.id === 0).evidence, '原文');
+      assert.equal(saved[1].custom, '并发新增保留');
+      const disk = (await fs.readFile(file, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      assert.ok(disk.every(item => typeof item.id === 'number'));
+      await assert.rejects(commit('timeline', baseline, value), e => e.code === 'stale_manual_draft');
+      const beforeInvalid = await fs.readFile(file, 'utf8');
+      for (const id of ['', '  ', NaN, Infinity, -Infinity, null, undefined, true, {}, []]) {
+        await assert.rejects(commit('timeline', [], [{ ...imported, id }]), /非空/);
+      }
+      await assert.rejects(commit('timeline', [], [{ ...imported, id: 0 }, { ...imported, id: '0' }]), /唯一/);
+      await assert.rejects(commit('timeline', [], [{ ...imported, id: 7 }, { ...imported, id: '7' }]), /唯一/);
+      assert.equal(await fs.readFile(file, 'utf8'), beforeInvalid);
     });
     await test('timeline ordering is explicit and preserves unseen neighbors and concurrent fields', async () => {
       const first={...imported,id:'order-a'},second={...imported,id:'order-b'};
