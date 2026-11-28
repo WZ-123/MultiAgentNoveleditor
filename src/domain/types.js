@@ -177,6 +177,8 @@
 /**
  * @typedef {'idle' | 'requirements' | 'remote_draft' | 'agent4' | 'agent5' | 'ready_to_save' | 'agent6' | 'done'} WritingPhase
  */
+
+/**
  * @typedef {Object} WritingRequirements
  * @property {number} targetWordCount
  * @property {number} chapterCount

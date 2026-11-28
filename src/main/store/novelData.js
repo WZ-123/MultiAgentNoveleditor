@@ -947,6 +947,15 @@ async function listTimeline(novelDir, options = {}) {
   return readJsonl(np.timelineEvents, { ...readOptions, ...(validateRecords ? { validate: timelineSearchRecordError } : {}) });
 }
 
+function timelineEventHasId(event, id) {
+  // References encode numeric IDs as text. An unassigned ID has no reference.
+  return event?.id != null && id != null && String(event.id) === String(id);
+}
+
+async function readTimelineEvent(novelDir, id) {
+  return (await listTimeline(novelDir)).find(event => timelineEventHasId(event, id)) || null;
+}
+
 async function appendTimelineEvent(novelDir, event) {
   const np = ensureNovelLayout(novelDir);
   const ev = normalizeTimelineEvent(event);
@@ -982,9 +991,8 @@ async function updateTimelineEvent(novelDir, id, patch) {
 async function replaceTimelineEvent(novelDir, id, value) {
   const np = ensureNovelLayout(novelDir);
   const events = await readJsonl(np.timelineEvents);
-  // Resource references encode IDs as text. Legacy JSONL can store numeric IDs.
-  if (value !== null && (value?.id == null || String(value.id) !== String(id))) throw new Error('timeline identity mismatch');
-  const index = events.findIndex(event => event.id != null && String(event.id) === String(id));
+  if (value !== null && !timelineEventHasId(value, id)) throw new Error('timeline identity mismatch');
+  const index = events.findIndex(event => timelineEventHasId(event, id));
   if (value === null) { if (index >= 0) events.splice(index, 1); }
   else if (index >= 0) events[index] = normalizeTimelineEvent(value);
   else events.push(normalizeTimelineEvent(value));
@@ -2543,7 +2551,7 @@ module.exports = {
   // assets
   normalizeAsset, listAssets, readAsset, upsertAsset, deleteAsset, grantAsset, revokeAsset, applyAssetPatch, auditAssets,
   // timeline
-  normalizeTimelineEvent, listTimeline, appendTimelineEvent, updateTimelineEvent, replaceTimelineEvent, replaceTimeline, dedupeTimeline, queryTimeline, syncTimelineEventsForChapter,
+  normalizeTimelineEvent, listTimeline, readTimelineEvent, appendTimelineEvent, updateTimelineEvent, replaceTimelineEvent, replaceTimeline, dedupeTimeline, queryTimeline, syncTimelineEventsForChapter,
   // summaries
   appendSummary, readSummary,
   // style

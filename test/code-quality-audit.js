@@ -309,78 +309,6 @@ function checkUnusedImports(file, content) {
 
 // ── Check 3: Circular dependencies ──────────────────────────────
 
-function extractRequires(content) {
-  const reqs = [];
-  const re = /require\(['"]([^'"]+)['"]\)/g;
-  let m;
-  while ((m = re.exec(content)) !== null) {
-    reqs.push(m[1]);
-  }
-  return reqs;
-}
-
-function resolveRelative(baseDir, relPath) {
-  const candidates = [
-    path.join(baseDir, relPath),
-    path.join(baseDir, relPath + '.js'),
-    path.join(baseDir, relPath + '.jsx'),
-    path.join(baseDir, relPath, 'index.js'),
-    path.join(baseDir, relPath, 'index.jsx'),
-  ];
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return path.relative(SRC_DIR, c);
-  }
-  return null;
-}
-
-function checkCircularDeps(files) {
-  const graph = new Map();
-  for (const file of files) {
-    const rel = path.relative(SRC_DIR, file);
-    const content = fs.readFileSync(file, 'utf8');
-    const baseDir = path.dirname(file);
-    const deps = new Set();
-    for (const src of extractRequires(content)) {
-      if (src.startsWith('.')) {
-        const resolved = resolveRelative(baseDir, src);
-        if (resolved) deps.add(resolved);
-      }
-    }
-    for (const imp of extractImports(content)) {
-      if (imp.source.startsWith('.')) {
-        const resolved = resolveRelative(baseDir, imp.source);
-        if (resolved) deps.add(resolved);
-      }
-    }
-    graph.set(rel, [...deps]);
-  }
-
-  const visited = new Set();
-  const stack = new Set();
-  const cycles = [];
-
-  function dfs(node, path) {
-    if (stack.has(node)) {
-      const cycleStart = path.indexOf(node);
-      if (cycleStart >= 0) cycles.push(path.slice(cycleStart).concat([node]));
-      return;
-    }
-    if (visited.has(node)) return;
-    visited.add(node);
-    stack.add(node);
-    for (const dep of (graph.get(node) || [])) {
-      if (dep.endsWith('.js') || dep.endsWith('.jsx')) dfs(dep, path.concat([node]));
-    }
-    stack.delete(node);
-  }
-
-  for (const node of graph.keys()) dfs(node, []);
-
-  for (const cycle of cycles) {
-    report(cycle[0], 1, 'CIRCULAR_DEP', cycle.join(' → '));
-  }
-}
-
 // ── Run ──────────────────────────────────────────────────────────
 
 console.log('═══════════════════════════════════════════');
@@ -400,7 +328,10 @@ for (const file of files) {
 }
 
 console.log('\n[Checking circular dependencies...]');
-checkCircularDeps(files);
+const { buildGraph, cyclicEdges } = require('../scripts/check-architecture');
+for (const edge of cyclicEdges(buildGraph().graph)) {
+  report(edge.split(' → ')[0], 1, 'CIRCULAR_DEP', edge);
+}
 
 console.log('\n═══════════════════════════════════════════');
 if (TOTAL_ISSUES === 0) {

@@ -246,7 +246,7 @@ async function readResource(entry, resourceRef) {
     ? await novelData.readCharacterMemory(entry.dir, parsed.key) : null;
   else if (parsed.kind === 'asset') value = await novelData.readAsset(entry.dir, parsed.key);
   else if (parsed.kind === 'timeline') value = await novelData.listTimeline(entry.dir);
-  else if (parsed.kind === 'timeline-event') value = (await novelData.listTimeline(entry.dir)).find((item) => String(item.id) === parsed.key) || null;
+  else if (parsed.kind === 'timeline-event') value = await novelData.readTimelineEvent(entry.dir, parsed.key);
   else if (parsed.kind === 'style') value = await novelData.readStyleMemory(entry.dir);
   else if (parsed.kind === 'outline' && parsed.key === 'nodes') value = await novelData.readOutlineNodes(entry.dir);
   else if (parsed.kind === 'outline' && parsed.key === 'hierarchy') value = await novelData.listOutlineHierarchy(entry.dir);
