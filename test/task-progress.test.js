@@ -70,6 +70,10 @@ test('private run logs stay local and retain redaction of internal reasoning', a
     await fs.rm(root, { recursive: true, force: true });
   });
   const bus = require('../src/main/events/appEventBus');
+  assert.match(bus.ensureRunId(), /^run-/);
+  assert.equal(bus.ensureRunId('enrich-旧书-2'), 'enrich-旧书-2');
+  assert.throws(() => bus.ensureRunId(' '), { code: 'invalid_resource_name' });
+  await assert.rejects(bus.emit({ runId: ' ', kind: 'running' }), { code: 'invalid_resource_name' });
   const received = [];
   t.after(require('../src/main/events/clientEvents').subscribe(packet => received.push(packet)));
   await bus.emit({ runId: 'private-run', kind: 'complete', data: { candidates: ['private draft'] } });

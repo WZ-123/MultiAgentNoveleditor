@@ -3,13 +3,10 @@
 const path = require('node:path');
 const { paths, generateId } = require('../store/paths');
 const { appendJsonl } = require('../store/jsonStore');
+const { assertEntityId, assertContainedFile } = require('../store/entityIdentity');
 
 function ensureRunId(runId) {
-  return runId || generateId('run');
-}
-
-function logFileForRun(runId) {
-  return path.join(paths().logs, `${runId}.jsonl`);
+  return assertEntityId(runId || generateId('run'));
 }
 
 function isThinkingEvent(event) {
@@ -54,7 +51,7 @@ function normalizeEventForEmission(event) {
 async function emit(event) {
   const normalizedEvent = normalizeEventForEmission(event);
   const payload = {
-    runId: normalizedEvent.runId,
+    runId: assertEntityId(normalizedEvent.runId),
     nodeId: normalizedEvent.nodeId || null,
     subagentId: normalizedEvent.subagentId || null,
     kind: normalizedEvent.kind,
@@ -62,7 +59,10 @@ async function emit(event) {
     ts: normalizedEvent.ts || Date.now(),
   };
   try {
-    await appendJsonl(logFileForRun(payload.runId), payload);
+    const directory = paths().logs;
+    const file = path.join(directory, `${payload.runId}.jsonl`);
+    await assertContainedFile(directory, file);
+    await appendJsonl(file, payload);
   } catch (err) {
     console.error('[eventBus] log write failed', err);
   }
