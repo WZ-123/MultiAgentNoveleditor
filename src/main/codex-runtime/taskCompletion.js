@@ -2,10 +2,10 @@
 
 const { normalizeTaskConstraints } = require('./taskLedger');
 const { bodyChineseCharacterCount, listResourceDescriptors, proseRepetitionEvidence, readResource } = require('../mcp/novelResources');
-const { observedReadRefs, reviewTargets } = require('./reviewLedger');
+const { reviewTargets } = require('./reviewLedger');
 const { hasMemoryBaselineSnapshot } = require('./memoryBaseline');
 
-const { completeReadRefs, successfulReadItems } = require('./readEvidence');
+const { completeReadRefs, observedReadRefs, successfulReadItems } = require('./readEvidence');
 
 async function currentResource(entry, resourceRef) {
   try { return { resource: await readResource(entry, resourceRef), missing: false }; }

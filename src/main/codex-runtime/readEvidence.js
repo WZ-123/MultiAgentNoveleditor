@@ -5,16 +5,26 @@ function readResult(item) {
   try { return JSON.parse((item.result?.content || []).filter(block => block.type === 'text').map(block => block.text).join('\n')); }
   catch { return null; }
 }
+function contextResources(value) {
+  if (value?.mode !== 'writing_context') return [];
+  const actorSources = (value.actors || []).flatMap(actor => [actor.card, actor.subjectiveMemory].filter(Boolean));
+  return [...(value.sharedSources || []), ...actorSources];
+}
+
 function successfulReadItems(items) {
   const expanded=(items||[]).flatMap(item=>{
     if(item.status!=='completed'||item.error||item.result?.isError)return [item];
-    const sources=String(item.tool||item.toolName||item.name||'').includes('read_writing_context')?require('./writingContext').contextResources(readResult(item)):[];
+    const sources=String(item.tool||item.toolName||item.name||'').includes('read_writing_context')?contextResources(readResult(item)):[];
     return sources.length?sources.map(source=>({...item,type:'writingContextSource',result:{structuredContent:source}})):[item];
   });
   return expanded.filter(item => item.status === 'completed' && !item.error && item.result?.isError !== true
     && (/read_novel_resource/u.test(String(item.tool || item.toolName || item.name || '')) || item.type==='roleplaySourceDelivery'&&item.origin==='host'&&!!item.executionRunId|| item.type==='writingContextSource'||item.type==='reviewSourceDelivery'&&item.origin==='host'||item.type==='writingSourceDelivery'&&item.origin==='host'&&item.purpose==='writing_preparation'&&!!item.executionRunId)
     && readResult(item)?.mode === 'content' && readResult(item)?.exists !== false && readResult(item)?.ok !== false);
 }
+function observedReadRefs(items) {
+  return new Set(successfulReadItems(items).map(item => readResult(item).resourceRef).filter(Boolean));
+}
+
 // Reading the verified logical style view covers its writing contract, not
 // the archival source bytes. Citation intervals still exclude that archive.
 function styleProjection(item,resource){
@@ -96,4 +106,4 @@ function readBeforeOwnWrites(items,commits) {
   }
   return covered;
 }
-module.exports = { completeReadRefs, readIntervals, readResult, successfulReadItems,readBeforeOwnWrites };
+module.exports = { completeReadRefs, contextResources, observedReadRefs, readBeforeOwnWrites, readIntervals, readResult, successfulReadItems };

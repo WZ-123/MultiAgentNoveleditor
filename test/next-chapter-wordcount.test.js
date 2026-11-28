@@ -32,7 +32,6 @@ async function main() {
   const resources = loadWith('src/main/mcp/novelResources.js', { '../store/novelData': data });
   const { evaluateTaskResult } = loadWith('src/main/codex-runtime/taskCompletion.js', {
     '../mcp/novelResources': resources,
-    './reviewLedger': { observedReadRefs: () => new Set() },
   });
   const oldRef = 'chapter:chapter-001.md';
   const nextRef = 'chapter:chapter-002.md';

@@ -1,7 +1,7 @@
 'use strict';
+const { observedReadRefs } = require('./readEvidence');
 const {readResource,listResourceDescriptors,parseResourceRef}=require('../mcp/novelResources');
 
-const contextResources=value=>value?.mode==='writing_context'?[...(value.sharedSources||[]),...(value.actors||[]).flatMap(actor=>[actor.card,actor.subjectiveMemory].filter(Boolean))]:[];
 async function buildWritingContext(entry,run,{includeDefaults=false,selectedCharactersOnly=false,freezeHistoricalChapters=false}={}) {
   const c=run.taskConstraints||{};let recentChapterRefs=[],deferredChapterRefs=[],characterDirectory=[],useDirectoryCast=false;
   const chapterTargets=(c.targetResourceRefs||[]).filter(ref=>ref.startsWith('chapter:'));
@@ -9,7 +9,7 @@ async function buildWritingContext(entry,run,{includeDefaults=false,selectedChar
   const historicalAnchors=chapterTargets.length?chapterTargets:editorChapter?[editorChapter]:[];
   const refs=new Set([...(c.requiredReadResourceRefs||[]),...(c.reviewTargetResourceRefs||[]),...(c.targetResourceRefs||[])]);
   for(const ref of c.allowedWriteResourceRefs||[])refs.add(ref);
-  for(const ref of require('./reviewLedger').observedReadRefs(run.items||[]))refs.add(ref);
+  for(const ref of observedReadRefs(run.items||[]))refs.add(ref);
   for(const ref of [run.selectionState?.resourceRef,run.editorResourceRef]){
     if(ref&&(!freezeHistoricalChapters||!ref.startsWith('chapter:')||historicalAnchors.includes(ref)))refs.add(ref);
   }
@@ -79,4 +79,4 @@ function castCandidates(context) {
     return {characterRef:a.characterRef,name,aliases:Array.isArray(aliases)?aliases:[],role:role||''};
   });
 }
-module.exports={buildWritingContext,contextResources,castCandidates};
+module.exports={buildWritingContext,castCandidates};

@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { readResource } = require('../mcp/novelResources');
-const { completeReadRefs, readIntervals, readResult, successfulReadItems } = require('./readEvidence');
+const { completeReadRefs, observedReadRefs, readIntervals, readResult, successfulReadItems } = require('./readEvidence');
 
 const queues = new Map();
 function fileFor(entry) { return path.join(entry.dir, '.mana', 'review-ledger.jsonl'); }
@@ -53,9 +53,6 @@ function stableIssue(raw) {
     evidenceComplete: Array.isArray(raw.evidence) && evidence.length === raw.evidence.length,
     verified: false,
   };
-}
-function observedReadRefs(items) {
-  return new Set(successfulReadItems(items).map(item => readResult(item).resourceRef).filter(Boolean));
 }
 // Context reads support a report. They become targets only for an unbound
 // observed-resources review, when there is no named or saved work to inspect.
@@ -214,4 +211,4 @@ async function invalidateForResources(entry, resources) {
   return invalidated;
 }
 
-module.exports = { fileFor, invalidateForResources, reviewTargets, observedReadRefs, parseLedgerBlock, assessReview, recordReview, stableIssue, mergeReviewFindings };
+module.exports = { fileFor, invalidateForResources, reviewTargets, parseLedgerBlock, assessReview, recordReview, stableIssue, mergeReviewFindings };

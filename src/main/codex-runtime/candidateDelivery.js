@@ -5,7 +5,7 @@ const { requiresRoleplayCandidate } = require('./writingScope');
 const crypto = require('node:crypto');
 const { readResource, parseResourceRef } = require('../mcp/novelResources');
 const { citationCatalogue, makeReviewSchema, resolveReview, reviewInput } = require('./narrativeReviewJobs');
-const { observedReadRefs } = require('./reviewLedger');
+const { observedReadRefs } = require('./readEvidence');
 const { contractError } = require('./contracts');
 const { narrativeReviewInstructions } = require('./executionPrinciples');
 const digest = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');

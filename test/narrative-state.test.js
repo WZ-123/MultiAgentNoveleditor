@@ -131,7 +131,7 @@ test('frozen source snapshots are not read receipts; only delivered bytes and re
  const source={resourceRef:'chapter:read.md',hash:'read-version',kind:'chapter',mode:'content',offset:0,content:'甲乙'};
  receipts.record(s,run,[source],{});assert.equal(run.items.length,0);
  const execution={runId:'actual-call',threadId:'t',turnId:'u',modelId:'k3.1-pro',reasoningEffort:'low'};
- receipts.record(s,run,[source],execution);assert.deepEqual([...require('../src/main/codex-runtime/reviewLedger').observedReadRefs(run.items)],['chapter:read.md']);
+ receipts.record(s,run,[source],execution);assert.deepEqual([...require('../src/main/codex-runtime/readEvidence').observedReadRefs(run.items)],['chapter:read.md']);
  const resource={resourceRef:'chapter:read.md',sourceHash:'read-version',content:'甲乙丙丁'};assert(!reads.completeReadRefs(run.items,[resource]).has(resource.resourceRef));
  receipts.record(s,run,[{...source,offset:Buffer.byteLength('甲乙','utf8'),content:'丙丁'}],execution);assert(reads.completeReadRefs(run.items,[resource]).has(resource.resourceRef));
  receipts.publish(s,run);assert.equal(run.items.length,2);assert(!run.items.some(i=>i.result.structuredContent.resourceRef==='chapter:unread.md'));

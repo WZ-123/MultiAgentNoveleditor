@@ -10,7 +10,8 @@ const crypto=require('node:crypto');
 const {paths}=require('../store/paths');
 const {REVIEW_RENDEZVOUS_TIMEOUT_MS}=require('./limits');
 const {readResource}=require('../mcp/novelResources');
-const {observedReadRefs,reviewTargets}=require('./reviewLedger');
+const { observedReadRefs } = require('./readEvidence');
+const {reviewTargets}=require('./reviewLedger');
 const {narrativeReviewInstructions}=require('./executionPrinciples');
 
 const directory=()=>path.join(paths().root,'narrative-review-jobs');

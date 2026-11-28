@@ -1,4 +1,5 @@
 'use strict';
+const { contextResources } = require('./readEvidence');
 
 // A small handoff adapter for the existing run, one-shot executor and patch
 // preparation tool. No candidate store, scheduler, approval or writer lives here.
@@ -32,12 +33,12 @@ async function prepareStage(service, run, { text, outputSchema, reviewCandidate=
     const context=await require('./writingContext').buildWritingContext(run.entry,run,{includeDefaults:true});
     assertCurrent();
     if(typeof outputSchema==='function')outputSchema=outputSchema(context);
-    stage.dependencies=require('./writingContext').contextResources(context).map(source=>({resourceRef:source.resourceRef,hash:source.exists===false?null:source.hash}));
+    stage.dependencies=contextResources(context).map(source=>({resourceRef:source.resourceRef,hash:source.exists===false?null:source.hash}));
     const result = existingCandidate?{text:JSON.stringify({participantCharacterRefs:existingCandidate.participantCharacterRefs,narrativePerspective:existingCandidate.narrativePerspective,changes:existingCandidate.expectedResources.map(r=>({resourceRef:r.resourceRef,content:existingCandidate.contents[r.resourceRef]}))})}:await service.runOneShot({ text:text+'\n'+JSON.stringify(context), outputSchema, readOnly: true, purpose: 'writing_preparation', parentRunId: run.runId, route: run.route, abortSignal: controller.signal,
       onStarted: async execution => {
         assertCurrent();
         stage.execution = execution;
-        run.items.push(...require('./writingContext').contextResources(context).filter(source=>source.exists!==false).map(source=>({type:'writingSourceDelivery',origin:'host',purpose:'writing_preparation',executionRunId:execution.runId,id:execution.runId+':'+source.resourceRef,status:'completed',result:{structuredContent:source}})));
+        run.items.push(...contextResources(context).filter(source=>source.exists!==false).map(source=>({type:'writingSourceDelivery',origin:'host',purpose:'writing_preparation',executionRunId:execution.runId,id:execution.runId+':'+source.resourceRef,status:'completed',result:{structuredContent:source}})));
         await service._checkpointRun(run.runId);
         assertCurrent();
       } });
@@ -48,7 +49,7 @@ async function prepareStage(service, run, { text, outputSchema, reviewCandidate=
       return value;
     };
     normalizeParticipants(authored);
-    const sources=require('./writingContext').contextResources(context);
+    const sources=contextResources(context);
     if(Array.isArray(authored.changes))authored.changes=authored.changes.map(change=>{
       const source=sources.find(source=>source.resourceRef===change.resourceRef&&source.exists!==false);
       return {...change,...(source?.hash?{baseHash:source.hash}:{})};

@@ -10,7 +10,8 @@ const { isDeepStrictEqual } = require('node:util');
 const { randomUUID,createHash } = require('node:crypto');
 const { readResource, parseResourceRef,bodyChineseCharacterCount,assertTimelineRepresentation } = require('./novelResources');
 const { resourceRelativePath } = require('../codex-runtime/nativeNovelWorkspace');
-const { assessReview, reviewTargets, observedReadRefs } = require('../codex-runtime/reviewLedger');
+const { contextResources, observedReadRefs } = require('../codex-runtime/readEvidence');
+const { assessReview, reviewTargets } = require('../codex-runtime/reviewLedger');
 const { evaluateTaskResult,wordCountCheck } = require('../codex-runtime/taskCompletion');
 const chatRuns = require('../store/chatRuns');
 const {assertMemoryBaseline,protectedMemoryBaseline}=require('../codex-runtime/memoryBaseline');
@@ -301,7 +302,7 @@ async function buildNovelPatch(args, ctx, cachedIdentity = null) {
 async function readWritingContext(args,ctx) {
   const run=await activeTask(ctx);
   const result=await require('../codex-runtime/writingContext').buildWritingContext(ctx.novel,run);
-  for(const source of require('../codex-runtime/writingContext').contextResources(result))await require('./readVersionReceipts').rememberReadVersion(ctx,source);
+  for(const source of contextResources(result))await require('./readVersionReceipts').rememberReadVersion(ctx,source);
   return result;
 }
 async function inspectWritingTask(args, ctx) {
