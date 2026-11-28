@@ -1,8 +1,9 @@
 'use strict';
 
+const { cloneJson: clone } = require('../../domain/json.mjs');
+
 const crypto = require('node:crypto');
 
-function clone(value) { return value == null ? value : JSON.parse(JSON.stringify(value)); }
 function hash(value) {
   const input = typeof value === 'string' || Buffer.isBuffer(value) ? value : JSON.stringify(value);
   return crypto.createHash('sha256').update(input == null ? 'null' : input).digest('hex');
@@ -14,4 +15,4 @@ function contractError(message, code = 'codex_protocol_error', details = null) {
   return error;
 }
 
-module.exports = { clone, contractError, hash };
+module.exports = { contractError, hash };

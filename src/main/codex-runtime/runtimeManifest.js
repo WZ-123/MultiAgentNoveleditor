@@ -6,12 +6,14 @@ const path = require('node:path');
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..', '..');
 const SOURCE_MANIFEST_PATH = path.join(PROJECT_ROOT, 'resources', 'codex-runtime', 'manifest.json');
 
+// Development Electron also defines resourcesPath. The location of this
+// module distinguishes application code in the archive from a source checkout.
+function loadedFromPackage() {
+  return Boolean(process.resourcesPath && path.relative(path.join(process.resourcesPath, 'app.asar'), PROJECT_ROOT) === '');
+}
+
 function manifestPath() {
-  if (process.resourcesPath) {
-    const packaged = path.join(process.resourcesPath, 'codex-runtime', 'manifest.json');
-    if (fs.existsSync(packaged)) return packaged;
-  }
-  return SOURCE_MANIFEST_PATH;
+  return loadedFromPackage() ? path.join(packagedRuntimeRoot(), 'manifest.json') : SOURCE_MANIFEST_PATH;
 }
 
 const MANIFEST_PATH = manifestPath();
@@ -53,7 +55,7 @@ function packagedRuntimeRoot() {
 
 function runtimeRoot(options = {}) {
   if (options.root) return path.resolve(options.root);
-  if (process.resourcesPath && options.packaged !== false) return packagedRuntimeRoot();
+  if (process.resourcesPath && (options.packaged ?? loadedFromPackage())) return packagedRuntimeRoot();
   return path.join(developmentCacheRoot(), 'staging');
 }
 

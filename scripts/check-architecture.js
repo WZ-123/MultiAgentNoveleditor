@@ -8,19 +8,32 @@ const { parse, VisitorKeys } = require('espree');
 const fastGlob = require('fast-glob');
 
 const projectRoot = path.resolve(__dirname, '..');
-const extensions = ['.js', '.jsx', '.mjs', '.cjs'];
+const sourceExtensions = ['.js', '.jsx', '.mjs', '.cjs'];
+const viteExtensions = ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.json'];
 const entries = ['main.js', 'preload.js', 'mcp-server-entry.js'];
 
-function readImports(source, file) {
+function visitSource(source, file, inspect) {
   let ast;
   try {
     ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module', ecmaFeatures: { jsx: true, globalReturn: true } });
   } catch (error) {
     throw new Error(file + ':' + error.lineNumber + ' ' + error.message, { cause: error });
   }
-  const imports = [];
-  function visit(node) {
+  function visit(node, parent) {
     if (!node) return;
+    inspect(node, parent);
+    for (const key of VisitorKeys[node.type] || []) {
+      const child = node[key];
+      if (Array.isArray(child)) child.forEach(item => visit(item, node));
+      else visit(child, node);
+    }
+  }
+  visit(ast);
+}
+
+function readImports(source, file) {
+  const imports = [];
+  visitSource(source, file, node => {
     let specifier;
     if (['ImportDeclaration', 'ExportNamedDeclaration', 'ExportAllDeclaration', 'ImportExpression'].includes(node.type)) {
       specifier = node.source;
@@ -30,13 +43,7 @@ function readImports(source, file) {
     const name = specifier?.type === 'TemplateLiteral' && !specifier.expressions.length
       ? specifier.quasis[0].value.cooked : specifier?.value;
     if (typeof name === 'string') imports.push({ name, commonjs: node.type === 'CallExpression' });
-    for (const key of VisitorKeys[node.type] || []) {
-      const child = node[key];
-      if (Array.isArray(child)) child.forEach(visit);
-      else visit(child);
-    }
-  }
-  visit(ast);
+  });
   return imports;
 }
 
@@ -52,7 +59,7 @@ function resolveLocal(file, name, commonjs, root) {
   // Shared domain modules must also load in Node. Vite resolution is renderer-only.
   if (layer(file) === 'renderer' && !commonjs) {
     const base = name.startsWith('@/') ? path.join(root, 'src', name.slice(2)) : path.resolve(path.dirname(full), name);
-    return [base, ...extensions.map(ext => base + ext), ...extensions.map(ext => path.join(base, 'index' + ext))]
+    return [base, ...viteExtensions.map(ext => base + ext), ...viteExtensions.map(ext => path.join(base, 'index' + ext))]
       .find(candidate => fs.statSync(candidate, { throwIfNoEntry: false })?.isFile());
   }
   if (name.startsWith('@/')) return;
@@ -65,14 +72,44 @@ function resolveLocal(file, name, commonjs, root) {
   if (fs.statSync(target, { throwIfNoEntry: false })?.isFile()) return target;
 }
 
+function productionFiles(root) {
+  return [...entries, ...fastGlob.sync('{src,relay-worker/src}/**/*.{js,jsx,mjs,cjs,json}', { cwd: root })].sort();
+}
+
+// This inventory suggests review candidates. Equal syntax can serve different contracts.
+function duplicateFunctions(directory = projectRoot) {
+  const groups = new Map();
+  for (const file of productionFiles(directory)) {
+    if (file.endsWith('.json')) continue;
+    const code = fs.readFileSync(path.join(directory, file), 'utf8');
+    visitSource(code, file, (node, parent) => {
+      if (!['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type)
+          || node.body.type !== 'BlockStatement') return;
+      const name = node.id?.name || (parent?.type === 'VariableDeclarator' ? parent.id?.name : parent?.key?.name);
+      if (!name) return;
+      const key = JSON.stringify([node.type === 'ArrowFunctionExpression', node.async, Boolean(node.generator), node.params, node.body], (field, value) => {
+        if (['start', 'end', 'raw'].includes(field)) return undefined;
+        return typeof value === 'bigint' ? value.toString() : value;
+      });
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push({ file, name });
+    });
+  }
+  return [...groups.values()].filter(group => new Set(group.map(item => item.file)).size > 1);
+}
+
 function buildGraph(directory = projectRoot) {
   const root = fs.realpathSync(directory);
-  const files = [...entries, ...fastGlob.sync('{src,relay-worker/src}/**/*.{js,jsx,mjs,cjs}', { cwd: root })].sort();
-  const graph = new Map(files.map(file => [file, new Set()]));
+  const graph = new Map(productionFiles(root).map(file => [file, new Set()]));
   const violations = [];
   for (const [file, deps] of graph) {
     const owner = layer(file);
     const source = fs.readFileSync(path.join(root, file), 'utf8');
+    if (file.endsWith('.json')) {
+      try { JSON.parse(source); }
+      catch (error) { throw new Error(file + ': ' + error.message, { cause: error }); }
+      continue;
+    }
     for (const { name, commonjs } of readImports(source, file)) {
       if (!name.startsWith('.') && !name.startsWith('@/')) {
         const hostOnly = isBuiltin(name) || name === 'electron' || name.startsWith('electron/');
@@ -90,7 +127,7 @@ function buildGraph(directory = projectRoot) {
       const dep = path.relative(root, resolved).split(path.sep).join('/');
       if (!graph.has(dep)) {
         // The desktop entry also dispatches development-only UI test commands.
-        if (extensions.includes(path.extname(dep)) && !(file === 'main.js' && dep.startsWith('test/'))) {
+        if (sourceExtensions.includes(path.extname(dep)) && !(file === 'main.js' && dep.startsWith('test/'))) {
           violations.push(file + ' → outside production: ' + dep);
         }
         continue;
@@ -135,7 +172,9 @@ function checkArchitecture() {
 }
 
 if (require.main === module) {
-  if (process.argv.includes('--dot')) {
+  if (process.argv.includes('--duplicates')) {
+    console.log(JSON.stringify(duplicateFunctions(), null, 2));
+  } else if (process.argv.includes('--dot')) {
     const { graph } = buildGraph();
     console.log('digraph dependencies {');
     for (const [file, deps] of graph) {
@@ -151,4 +190,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { buildGraph, checkArchitecture, cyclicEdges, readImports };
+module.exports = { buildGraph, checkArchitecture, cyclicEdges, duplicateFunctions, readImports };

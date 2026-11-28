@@ -1,4 +1,6 @@
 'use strict';
+
+const { cloneJson: clone } = require('../../domain/json.mjs');
 const {MAX_PATCH_RESOURCES}=require('./limits');
 const {writingExecution,executionPrinciplesVersion}=require('./executionPrinciples');
 
@@ -8,7 +10,6 @@ const { EventEmitter } = require('node:events');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { app } = require('electron');
 const modelConfig = require('../modelConfig');
 const { templateById, assertRuntimeCompatible, matchTemplate } = require('../modelConfig/providerTemplates');
 const chatHistory = require('../store/chatHistory');
@@ -21,7 +22,6 @@ const { applyPrepared, prepareChanges } = require('../mcp/mutationService');
 const { CodexProcessManager } = require('./processManager');
 const { createDeepSeekNoReasoningBridge } = require('./deepseekNoReasoningBridge');
 const { collectNativeNovelChanges, resourceRefFromRelativePath, resourceRelativePath, syncNativeNovelWorkspace } = require('./nativeNovelWorkspace');
-const { developmentCacheRoot } = require('./runtimeManifest');
 const { TaskLedger, normalizeTaskConstraints, plainText } = require('./taskLedger');
 const { evaluateTaskResult } = require('./taskCompletion');
 const { prepareTaskContinuation } = require('./taskContinuation');
@@ -33,7 +33,6 @@ const { getAuthorization, revokeAuthorization, setAuthorization, withAuthorizati
 const { getProgress, saveProgress } = require('./writingProgress');
 const { assertSelectionChange, evidenceForNativeChanges, isAuthorizedProseAppend, nativeChangeFingerprint } = require('./nativeChangePolicy');
 
-function clone(value) { return value == null ? value : JSON.parse(JSON.stringify(value)); }
 function digest(value) { return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
 function requiresNativeFunctionTools(route) {
   if (route.connection.kind === 'codexSubscription') return false;
@@ -330,7 +329,6 @@ class CodexSessionService extends EventEmitter {
     this.processManager = new CodexProcessManager({
       providerConfig: { model_provider, ...(model_providers ? { model_providers } : {}) },
       identityOnly:this.identityRuntime,
-      runtimeRoot: app?.isPackaged ? null : path.join(developmentCacheRoot(), 'staging'),
       extraEnv: route.connection.kind === 'api' ? { MANA_CODEX_API_KEY: route.apiKey } : {},
       modelCatalog: runtimeCatalog,
       requestHandler: (method, params, message) => this._handleServerRequest(method, params, message),

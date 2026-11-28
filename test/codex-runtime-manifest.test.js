@@ -3,9 +3,32 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { readManifest } = require('../src/main/codex-runtime/runtimeManifest');
+const runtimeManifest = require.resolve('../src/main/codex-runtime/runtimeManifest');
+const { readManifest } = require(runtimeManifest);
+
+function checkResourcePaths() {
+  const resources = path.resolve('fixture', 'Resources');
+  function loadAt(root) {
+    const module = { exports: {} };
+    require('node:vm').runInNewContext(fs.readFileSync(runtimeManifest, 'utf8'), {
+      __dirname: path.join(root, 'src', 'main', 'codex-runtime'),
+      module, require, process: { resourcesPath: resources },
+    });
+    return module.exports;
+  }
+  const checkout = path.resolve('fixture', 'checkout');
+  const development = loadAt(checkout);
+  assert.equal(development.manifestPath(), path.join(checkout, 'resources', 'codex-runtime', 'manifest.json'));
+  assert.equal(development.runtimeRoot(), path.join(checkout, '.cache', 'codex-runtime', 'staging'));
+  const archive = loadAt(path.join(resources, 'app.asar'));
+  assert.equal(archive.runtimeRoot(), path.join(resources, 'codex-runtime'));
+  assert.equal(archive.manifestPath(), path.join(resources, 'codex-runtime', 'manifest.json'));
+  assert.throws(() => archive.readManifest(), { code: 'ENOENT' });
+  assert.equal(archive.runtimeRoot({ root: checkout }), checkout);
+}
 
 function run() {
+  checkResourcePaths();
   const manifest = readManifest();
   assert.equal(manifest.runtimeVersion, '0.166.0');
   const expected = ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64'];

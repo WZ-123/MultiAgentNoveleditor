@@ -1,5 +1,7 @@
 'use strict';
 
+const { cloneJson: clone } = require('../../domain/json.mjs');
+
 const { createSerialQueue } = require('../store/serialQueue');
 
 const crypto = require('node:crypto');
@@ -17,7 +19,6 @@ const VERIFICATION_VALUES = new Set(['unknown', 'ok', 'failed']);
 const writeQueue = createSerialQueue();
 
 function filePath() { return paths().modelConfig; }
-function clone(value) { return value == null ? value : JSON.parse(JSON.stringify(value)); }
 function normalizeId(value, prefix) {
   return String(value || '').trim().toLowerCase().replace(/[^a-z0-9._-]+/gu, '-').replace(/^-+|-+$/gu, '') || `${prefix}-${crypto.randomUUID()}`;
 }

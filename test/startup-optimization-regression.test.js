@@ -4,6 +4,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
+const { parse } = require('espree');
+const appStatements = require('./fixtures/app-statements.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const novelData = require(path.join(ROOT, 'src/main/store/novelData.js'));
@@ -48,37 +51,51 @@ async function runStartupOptimizationRegressionTest() {
     assert.equal(batchMeta[0].section, null);
     pass('SOR1b_list_chapter_metas_batches_startup_reads', 'chapter metadata can now be collected in one main-process sweep for startup hydration');
 
-    const appCode = await fs.readFile(path.join(ROOT, 'src/App.jsx'), 'utf8');
-    const syncStart = appCode.indexOf('async function syncNovelTreeFromDisk');
-    const syncEnd = appCode.indexOf('  const chapterEntries = useMemo', syncStart);
-    const syncBlock = appCode.slice(syncStart, syncEnd);
-    assert.ok(syncBlock.includes('listChapterMetas'));
-    assert.ok(syncBlock.includes('chapterMeta.displayName'));
-    assert.equal(syncBlock.includes('readChapterMeta('), false);
-    assert.equal(syncBlock.includes('readChapter('), false);
-    assert.equal(appCode.includes('function buildChapterDisplayName('), false);
-    assert.ok(appCode.includes('const ensureChapterContentLoaded = useCallback(async (chapterId) => {'));
-    assert.ok(appCode.includes('await ensureChapterContentLoaded(chapterId);'));
-    pass('SOR2_app_syncs_tree_from_batched_metadata_and_loads_body_on_open', 'startup sync now batches chapter metadata reads, uses main-process display names, and defers body loading until open/write paths');
+    const { restoreNovelStructure } = await import('../src/domain/novelStructure.mjs');
+    const entry = { id: 'startup-test', dir: tmpNovelDir };
+    const tree = { current: { volumes: [] } };
+    let batches = 0, bodyReads = 0;
+    const novel = {
+      async listChapterMetas(id) { assert.equal(id, entry.id); batches++; return novelData.listChapterMetas(tmpNovelDir); },
+      async readChapter(id, file) { assert.equal(id, entry.id); bodyReads++; return novelData.readChapter(tmpNovelDir, file); },
+      async computeChapterDisplayName(id, index, title) { assert.equal(id, entry.id); return '项目名规则 ' + index + ' ' + title; },
+    };
+    const context = {
+      window: { mana: { novel, fs: { readFile: fs.readFile } } },
+      currentProjectRef: { current: entry.id }, currentNovelRef: tree, treeRefreshVersionRef: { current: 0 },
+      chapterRefreshVersionsRef: { current: new Map() }, chapterSaveQueueRef: { current: { drain: async () => {} } },
+      structureSaveQueuesRef: { current: new Map() }, restoreNovelStructure, setNovel(value) { tree.current = value; },
+      resolveChapterTitle: ({ metadataTitle }) => metadataTitle, console,
+    };
+    vm.runInNewContext(appStatements(['readNovelTreeFromDisk']) + '\nthis.refresh = readNovelTreeFromDisk;', context);
+    assert.equal(await context.refresh(entry), true);
+    assert.equal(batches, 1); assert.equal(bodyReads, 0);
+    const chapter = tree.current.volumes[0].sections[0].chapters[0];
+    assert.equal(chapter.isContentLoaded, false); assert.equal(chapter.displayName, '项目名规则 1 序章');
+    chapter.isContentLoaded = true;
+    assert.equal(await context.refresh(entry), true); assert.equal(bodyReads, 1);
+    pass('SOR2_cold_tree_uses_metadata_and_reloads_only_open_text');
 
     const mainIndexCode = await fs.readFile(path.join(ROOT, 'src/main/index.js'), 'utf8');
-    const initStart = mainIndexCode.indexOf('async function initBackend()');
-    const attachStart = mainIndexCode.indexOf('function attachWindow', initStart);
-    const initBlock = mainIndexCode.slice(initStart, attachStart);
-    assert.equal(initBlock.includes('await ensureSkillSeed();'), false);
-    assert.equal(initBlock.includes('await subagentsStore.ensureBuiltinSeeds();'), false);
-    assert.equal(initBlock.includes('await dagsStore.ensureBuiltinSeeds();'), false);
-    assert.ok(mainIndexCode.includes('async function startDeferredStartup()'));
-    assert.ok(mainIndexCode.includes('ensureSkillSeed(),'));
-    assert.ok(mainIndexCode.includes('subagentsStore.ensureBuiltinSeeds(),'));
-    assert.ok(mainIndexCode.includes('dagsStore.ensureBuiltinSeeds(),'));
+    const functions = parse(mainIndexCode, { ecmaVersion: 'latest' }).body.filter(node => node.type === 'FunctionDeclaration');
+    const functionSource = name => {
+      const node = functions.find(item => item.id.name === name);
+      assert.ok(node, 'missing backend entry point ' + name);
+      return mainIndexCode.slice(node.start, node.end);
+    };
+    const deferred = functionSource('startDeferredStartup');
+    const initialize = functionSource('initBackend');
+    for (const task of ['migrateSkills()', 'enforceQuota(', 'feedbackSyncWorker.start()', 'cleanupExpiredProjects()']) {
+      assert.ok(deferred.includes(task), 'expected deferred task ' + task);
+      assert.equal(initialize.includes(task), false);
+    }
 
     const mainCode = await fs.readFile(path.join(ROOT, 'main.js'), 'utf8');
     const createWindowIndex = mainCode.indexOf('await createWindow();');
     const deferredIndex = mainCode.indexOf('backend.startDeferredStartup?.().catch');
     assert.ok(createWindowIndex >= 0);
     assert.ok(deferredIndex > createWindowIndex);
-    pass('SOR3_main_process_defers_noncritical_startup_work', 'seed/quota/worker cleanup tasks now run after createWindow instead of blocking initBackend');
+    pass('SOR3_main_process_defers_noncritical_startup_work', 'Skill migration, quota enforcement, feedback sync and staging cleanup run after createWindow instead of blocking initBackend');
   } catch (err) {
     fail('SOR_harness', err && err.stack ? err.stack : String(err));
   } finally {
@@ -96,7 +113,7 @@ async function runStartupOptimizationRegressionTest() {
 module.exports = { runStartupOptimizationRegressionTest };
 
 if (require.main === module) {
-  runStartupOptimizationRegressionTest().catch((err) => {
+  runStartupOptimizationRegressionTest().then(result => { if (result.failed) process.exitCode = 1; }).catch((err) => {
     console.error(err);
     process.exitCode = 1;
   });
