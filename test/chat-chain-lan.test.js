@@ -28,7 +28,7 @@ async function main() {
     catch (error) { return { ok: false, error: error.message, code: error.code }; }
   };
   try {
-    const status = await remote.start({ port: 0 });
+    const status = await remote.start({ host: '127.0.0.1', port: 0 });
     const origin = `http://127.0.0.1:${status.port}`;
     const auth = await fetch(origin + '/api/lan/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: status.accessCode }), redirect: 'manual' });
     const cookie = auth.headers.get('set-cookie').split(';')[0];
