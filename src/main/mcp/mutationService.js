@@ -6,7 +6,7 @@ const crypto = require('node:crypto');
 const fsp = require('node:fs/promises');
 const novelData = require('../store/novelData');
 const { readJson, writeJson } = require('../store/jsonStore');
-const { atomicWriteFile } = require('../store/resourceIdentity');
+const storage = require('../store/projectTransactions');
 const { outlineChapterPath, paths } = require('../store/paths');
 const { hash } = require('../codex-runtime/contracts');
 const { parseResourceRef, readResource, stableJson } = require('./novelResources');
@@ -112,12 +112,12 @@ async function writeResource(entry, resourceRef, content) {
   else if (parsed.kind === 'outline' && parsed.key === 'nodes') await novelData.writeOutlineNodes(entry.dir, JSON.parse(value));
   else if (parsed.kind === 'outline' && parsed.key === 'hierarchy') await novelData.writeHierarchicalOutline(entry.dir, JSON.parse(value));
   else if (parsed.kind === 'outline' && parsed.key === 'master') await novelData.writeOutlineMaster(entry.dir, value);
-  else if (parsed.kind === 'outline' && parsed.key === 'chapter') await atomicWriteFile(outlineChapterPath(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex), value);
+  else if (parsed.kind === 'outline' && parsed.key === 'chapter') await storage.writeFile(outlineChapterPath(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex), value);
   else if (parsed.kind === 'world') {
     const world = await novelData.readWorld(entry.dir);
     await novelData.writeWorld(entry.dir, parsed.key === 'lore' ? { lore: value } : { places: JSON.parse(value) }, { baseLore: world.lore || '' });
   } else if (parsed.kind === 'novel') await writeJson(path.join(entry.dir, 'novel.json'), JSON.parse(value));
-  else if (parsed.kind === 'chapter-summary') await atomicWriteFile(path.join(entry.dir, 'summaries', `${parsed.key}.md`), value);
+  else if (parsed.kind === 'chapter-summary') await storage.writeFile(path.join(entry.dir, 'summaries', `${parsed.key}.md`), value);
   else throw new Error(`该资源暂不支持写入：${resourceRef}`);
 }
 async function deleteResource(entry, resourceRef) {
@@ -231,7 +231,7 @@ async function applyPreparedTransaction(entry, prepared, { assertCurrent } = {})
 async function applyPrepared(entry, prepared, options = {}) {
   const operation = mutationQueue.then(async () => {
     await recoverIncompleteTransactions();
-    return require('../store/projectTransactions').transaction(entry.dir,()=>applyPreparedTransaction(entry, prepared, options));
+    return storage.transaction(entry.dir,()=>applyPreparedTransaction(entry, prepared, options));
   });
   mutationQueue = operation.catch(() => {});
   return operation;

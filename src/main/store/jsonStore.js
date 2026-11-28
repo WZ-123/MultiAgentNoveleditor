@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const fsp = fs.promises;
-const { atomicWriteFile } = require('./resourceIdentity');
+const storage = require('./projectTransactions');
 
 async function readJson(file, fallback = null) {
   try {
@@ -17,7 +17,7 @@ async function readJson(file, fallback = null) {
 
 async function writeJson(file, data, options = {}) {
   const mode = options.mode == null ? undefined : options.mode;
-  await atomicWriteFile(file, JSON.stringify(data, null, 2), { ...(mode == null ? {} : { mode }) });
+  await storage.writeFile(file, JSON.stringify(data, null, 2), { mode });
   if (mode != null) {
     try { await fsp.chmod(file, mode); } catch { /* POSIX mode unavailable */ }
   }
@@ -44,10 +44,10 @@ async function readAllJson(dir) {
 }
 
 async function deleteFile(file) {
-  return require('./projectTransactions').writeFile(file, null);
+  return storage.writeFile(file, null);
 }
 async function appendJsonl(file, line) {
-  return require('./projectTransactions').appendFile(file, JSON.stringify(line) + '\n');
+  return storage.appendFile(file, JSON.stringify(line) + '\n');
 }
 
 async function readJsonl(file, { onError, validate } = {}) {

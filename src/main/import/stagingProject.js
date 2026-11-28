@@ -19,7 +19,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { paths, generateId } = require('../store/paths');
 const { readJson, writeJson } = require('../store/jsonStore');
-const { atomicWriteFile, contentHashExact } = require('../store/resourceIdentity');
+const storage = require('../store/projectTransactions');
+const { contentHashExact } = require('../store/resourceIdentity');
 
 const STAGING_DIR = 'import-staging';
 const STAGING_REGISTRY = 'staging-registry.json';
@@ -52,7 +53,7 @@ async function _writeRegistry(registry) {
 }
 
 function _novelPaths(projectDir) {
-  require('../store/projectTransactions').registerRoot(projectDir);
+  storage.registerRoot(projectDir);
   return {
     root: projectDir,
     novelJson: path.join(projectDir, 'novel.json'),
@@ -331,10 +332,9 @@ async function updateStagingStatus(importId, status) {
 async function discardImport(importId) {
   const run = await new (require('./importSaga').ImportSagaService)().cancel(importId);
   if (!['cancelled', 'completed'].includes(run.state)) throw Object.assign(new Error('请先恢复未完成的提交'), { code: 'recovery_required' });
-  return require('../store/projectTransactions').exclusive(paths().root, () => require('../store/projectTransactions').transaction(projectDir(importId), () => discardStagingProject(importId)));
+  return storage.exclusive(paths().root, () => storage.transaction(projectDir(importId), () => discardStagingProject(importId)));
 }
 async function cleanupExpiredProjects() {
-  const storage = require('../store/projectTransactions');
   const registry = await storage.exclusive(paths().root, _readRegistry);
   const deleted = [];
   for (const entry of registry.projects || []) {
@@ -359,14 +359,14 @@ async function preparePromotion(importId, operation, abortSignal) {
   const sourceDir = projectDir(importId);
   if ((await require('./reviewStore').list(sourceDir)).length) throw Object.assign(new Error('请完成候选事实审阅后再创建项目'), { code: 'unresolved_facts' });
   const targetDir = operation.targetDir;
-  const canonical = require('../store/projectTransactions').canonicalRoot;
+  const canonical = storage.canonicalRoot;
   const source = canonical(sourceDir), target = canonical(targetDir);
   if (source === target || target.startsWith(source + path.sep) || source.startsWith(target + path.sep)) throw Object.assign(new Error('正式目标目录不能与暂存来源重叠'), { code: 'invalid_import_target', retryable: true });
   const parentDir = path.dirname(targetDir);
   const tempDir = operation.tempDir;
   await fs.mkdir(parentDir, { recursive: true });
-  require('../store/projectTransactions').registerRoot(tempDir);
-  await atomicWriteFile(path.join(tempDir, '.mana', 'promotion-owner.json'), JSON.stringify(require('./promotionTransactions').owner(operation)));
+  storage.registerRoot(tempDir);
+  await storage.writeFile(path.join(tempDir, '.mana', 'promotion-owner.json'), JSON.stringify(require('./promotionTransactions').owner(operation)));
 
   async function copyDir(src, dst) {
     assertNotAborted();
@@ -410,7 +410,7 @@ async function preparePromotion(importId, operation, abortSignal) {
     novelMeta.title = result.title;
     novelMeta.updatedAt = new Date().toISOString();
     await writeJson(novelJsonPath, novelMeta);
-    await atomicWriteFile(path.join(tempDir, '.mana-project'), JSON.stringify({ type: 'novel', version: 1, id: result.id, title: result.title, createdAt: new Date().toISOString() }, null, 2));
+    await storage.writeFile(path.join(tempDir, '.mana-project'), JSON.stringify({ type: 'novel', version: 1, id: result.id, title: result.title, createdAt: new Date().toISOString() }, null, 2));
 
     const manifest = [];
     async function scan(dirPath, prefix = '') {
@@ -427,18 +427,18 @@ async function preparePromotion(importId, operation, abortSignal) {
     await scan(tempDir);
     assertNotAborted();
     if (!manifest.some((item) => item.path === 'novel.json') || !manifest.some((item) => item.path === '.mana-project')) throw new Error('promotion manifest is incomplete');
-    await atomicWriteFile(path.join(tempDir, '.mana', 'import-manifest.json'), JSON.stringify({ schemaVersion: 2, operationId: operation.operationId, resources: manifest }, null, 2));
+    await storage.writeFile(path.join(tempDir, '.mana', 'import-manifest.json'), JSON.stringify({ schemaVersion: 2, operationId: operation.operationId, resources: manifest }, null, 2));
     assertNotAborted();
-    await require('../store/projectTransactions').transaction(tempDir, async () => {});
+    await storage.transaction(tempDir, async () => {});
     await fs.rm(path.join(tempDir, '.mana', 'transactions'), { recursive: true, force: true });
     return manifest;
 }
 
-const completePromotion = (importId) => require('../store/projectTransactions').exclusive(paths().root, () =>
-  require('../store/projectTransactions').transaction(projectDir(importId), () => updateStagingStatus(importId, 'promoted')));
+const completePromotion = (importId) => storage.exclusive(paths().root, () =>
+  storage.transaction(projectDir(importId), () => updateStagingStatus(importId, 'promoted')));
 async function executePromotion(importId, options, authority) {
   return require('./promotionTransactions').commit(importId, options,
-    (id, operation, signal) => require('../store/projectTransactions').transaction(projectDir(id), () => preparePromotion(id, operation, signal)), completePromotion, authority);
+    (id, operation, signal) => storage.transaction(projectDir(id), () => preparePromotion(id, operation, signal)), completePromotion, authority);
 }
 async function promoteToNovel(importId, options = {}) { return new (require('./importSaga').ImportSagaService)().promoteImport(importId, options); }
 async function cleanupPromotion(importId) {
@@ -468,5 +468,5 @@ module.exports = {
 
 for (const name of ['createStagingProject', 'updateStagingStatus']) {
   const operation = module.exports[name];
-  module.exports[name] = (...args) => require('../store/projectTransactions').exclusive(paths().root, () => operation(...args));
+  module.exports[name] = (...args) => storage.exclusive(paths().root, () => operation(...args));
 }

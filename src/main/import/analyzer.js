@@ -13,6 +13,7 @@ const { readJson, writeJson } = require('../store/jsonStore');
 const { assignEntityIds, entityFileName } = require('../store/entityIdentity');
 const { normalizeWorld, worldLore } = require('./worldSchema');
 const { snapshot, commitPlan } = require('./resourcePlan');
+const storage = require('../store/projectTransactions');
 const { contentHashExact } = require('../store/resourceIdentity');
 const { attachEvidence } = require('./nativeAnalysis');
 
@@ -83,8 +84,8 @@ async function startAnalyses(stagingDir, options = {}) {
   const provider = require('./asyncTasks').boundedProvider(resolved.provider,options.concurrency||3),tier=resolved.tier;
   const analysisSource = sourceHints ? `【用户设定与导入线索】\n${sourceHints}\n\n【小说正文】\n${fullText}` : fullText;
   const sourceFile = `.mana/analysis-sources/${contentHashExact(analysisSource)}.txt`;
-  await require('../store/resourceIdentity').atomicWriteFile(path.join(stagingDir, sourceFile), analysisSource);
-  await require('../store/resourceIdentity').atomicWriteFile(path.join(stagingDir, '.mana', 'analysis-source.txt'), analysisSource);
+  await storage.writeFile(path.join(stagingDir, sourceFile), analysisSource);
+  await storage.writeFile(path.join(stagingDir, '.mana', 'analysis-source.txt'), analysisSource);
   const runIds = TASK_DEFS.map(task => `import-${task.id}-${Date.now().toString(36)}`);
   const taskIds = TASK_DEFS.map(task => task.id);
   const checkpointFile = path.join(stagingDir, '.mana', 'analysis-progress.json');
@@ -220,7 +221,7 @@ async function finalizeAnalyses(stagingDir) {
       }];
     }));
     const fields = reviews.fieldsForChanges(changes, { analysisMarkdown });
-    await require('../store/projectTransactions').transaction(stagingDir, async () => {
+    await storage.transaction(stagingDir, async () => {
     if (fields.length) {
       const review = await reviews.create(stagingDir, { kind: 'analysis', fields, plan, sourceAssessments: parsed.filter(r => r.status === 'complete').map(r => ({ domain: r.taskId, ...r.verification })) });
       result.reviewId = review.id; result.reviewState = 'review'; result.status = 'partial';

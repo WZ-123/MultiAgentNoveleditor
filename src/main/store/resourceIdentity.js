@@ -61,15 +61,10 @@ function contentHashExact(value) {
   return crypto.createHash('sha256').update(buffer).digest('hex');
 }
 
-async function atomicWriteFile(file, value, options = {}) {
-  return require('./projectTransactions').writeFile(file, value, options);
-}
-
 module.exports = {
   assertChapterName,
   assertNoChapterCollision,
   assertWritableChapterName,
-  atomicWriteFile,
   chapterIdentityKey,
   chapterPath,
   contentHashExact,
