@@ -28,6 +28,7 @@ function canonicalPlatform(value) {
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
     cwd: options.cwd || ROOT,
+    windowsHide: true,
     env: options.env || process.env,
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
@@ -217,6 +218,22 @@ async function verifyPackagedMcp(executable, resourcesRoot) {
   }
 }
 
+function verifyPackagedResponses(executable, resourcesRoot) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'mana-release-responses-'));
+  const evidence = path.join(temp, 'result.json');
+  try {
+    run(executable, [path.join(__dirname, 'verify-packaged-responses.js'), resourcesRoot, evidence], {
+      label: 'packaged Responses and MCP verification',
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', MANA_USER_DATA_ROOT: path.join(temp, 'data') },
+    });
+    const result = JSON.parse(fs.readFileSync(evidence, 'utf8'));
+    assert.deepEqual(result, { fakeProviderMcpTurn: true, cancellation: true });
+    return result;
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+}
+
 async function verifyReleasePackage(options = {}) {
   const platform = canonicalPlatform(options.platform);
   const arch = String(options.arch || process.arch);
@@ -242,6 +259,7 @@ async function verifyReleasePackage(options = {}) {
   const signature = { checked: false, signed: false, policy: signingPolicy };
   const appImage = platform === 'linux' ? verifyLinuxAppImage(artifact, arch) : null;
   await verifyPackagedMcp(app.executable, resourcesRoot);
+  const responses = verifyPackagedResponses(app.executable, resourcesRoot);
   const artifactSha256 = await sha256File(artifact);
   const appExecutableSha256 = await sha256File(app.executable);
   const extension = platform === 'darwin' ? '.dmg' : platform === 'win32' ? '.exe' : '.AppImage';
@@ -271,6 +289,7 @@ async function verifyReleasePackage(options = {}) {
       asarStructure: asarInfo.fileCount > 0,
       resourceSecretScan: secretScan.findings.length === 0,
       packagedMcpMinimality: true,
+      ...responses,
       appImageVerified: platform === 'linux' ? Boolean(appImage?.extracted) : null,
     },
   };
@@ -295,6 +314,7 @@ module.exports = {
   verifyAsar,
   verifyPublicConfig,
   verifyPackagedMcp,
+  verifyPackagedResponses,
   verifyReleasePackage,
   verifySkills,
 };
