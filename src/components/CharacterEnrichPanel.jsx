@@ -1,5 +1,5 @@
 import { FactReviewDialog } from './FactReviewDialog.jsx';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Globe, X, Search, CheckCircle, AlertCircle, Loader2, Clock, Sparkles } from 'lucide-react';
 
 const STATUS_ICON = {

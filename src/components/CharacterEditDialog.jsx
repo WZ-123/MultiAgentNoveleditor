@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { createCharacterDraft, finishCharacterDraft } from './characterFormDraft.mjs';
 const formDrafts = new Map();
 import { Loader2, Plus, Save, Trash2, X } from 'lucide-react';

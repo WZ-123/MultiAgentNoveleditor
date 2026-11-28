@@ -1,5 +1,3 @@
-import React from 'react';
-
 const text = value => value != null && typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value ?? '');
 const present = value => value != null && value !== '';
 

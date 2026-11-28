@@ -1,5 +1,5 @@
 import { styleBody } from '../domain/styleEnvelope.mjs';
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 function SourceOpinion({ opinion, label }) {
   if (!opinion) return null;

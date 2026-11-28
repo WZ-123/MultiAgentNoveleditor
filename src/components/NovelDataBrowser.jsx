@@ -1,6 +1,6 @@
 import { styleBody } from '../domain/styleEnvelope.mjs';
 import { committedSections } from './chatRunState.mjs';
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { User, Globe, Book, Pen, Calendar, ChevronRight, ChevronDown, Package } from 'lucide-react';
 
 

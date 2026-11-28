@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Download, Plus, Save, Trash2, Upload } from 'lucide-react';
 
 export function SkillSettings() {

@@ -1,6 +1,6 @@
 import { styleBody } from '../domain/styleEnvelope.mjs';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { X, RotateCcw, Save, AlertTriangle } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { X, RotateCcw, Save } from 'lucide-react';
 import { MergeFileTree } from './MergeFileTree.jsx';
 import { MergeDiffView } from './MergeDiffView.jsx';
 import { MergeConflictItem } from './MergeConflictItem.jsx';

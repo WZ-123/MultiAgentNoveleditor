@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { AlertTriangle, Check, ChevronDown, ChevronRight, User, Globe, Book, Pen, AlertCircle, Info } from 'lucide-react';
 
 const severityConfig = {

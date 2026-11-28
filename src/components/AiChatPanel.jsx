@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bot, Check, ChevronLeft, ChevronRight, Copy, MoreHorizontal, RotateCcw, MessageSquare, Pencil, Plus, Send, ShieldCheck, Square, Trash2, X } from 'lucide-react';
 import { ChatMarkdown } from '@/components/ChatMarkdown.jsx';
 import { mergeRunState, terminalRun, executionValidationDisplay } from '@/components/chatRunState.mjs';

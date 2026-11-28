@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Wifi, X, Trash2, Save } from 'lucide-react';
 
 export function OfflineSyncDialog({ novelId, onClose }) {

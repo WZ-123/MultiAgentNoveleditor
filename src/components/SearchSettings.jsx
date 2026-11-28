@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Globe, Sparkles, Users } from 'lucide-react';
 
 const ENGINES = [
