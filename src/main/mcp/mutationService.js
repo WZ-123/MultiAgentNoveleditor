@@ -1,5 +1,7 @@
 'use strict';
 
+const { cloneJson: clone } = require('../../domain/json.mjs');
+
 const { createSerialQueue } = require('../store/serialQueue');
 const {MAX_PATCH_RESOURCES}=require('../codex-runtime/limits');
 
@@ -17,7 +19,6 @@ const locks = new ResourceLockService();
 const walQueue = createSerialQueue();
 const mutationQueue = createSerialQueue();
 
-function clone(value) { return value == null ? value : JSON.parse(JSON.stringify(value)); }
 async function current(entry, resourceRef) {
   try { return { exists: true, ...(await readResource(entry, resourceRef)) }; }
   catch (error) {

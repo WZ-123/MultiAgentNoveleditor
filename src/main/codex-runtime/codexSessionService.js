@@ -1,4 +1,6 @@
 'use strict';
+
+const { cloneJson: clone } = require('../../domain/json.mjs');
 const {MAX_PATCH_RESOURCES}=require('./limits');
 const {writingExecution,executionPrinciplesVersion}=require('./executionPrinciples');
 
@@ -33,7 +35,6 @@ const { getAuthorization, revokeAuthorization, setAuthorization, withAuthorizati
 const { getProgress, saveProgress } = require('./writingProgress');
 const { assertSelectionChange, evidenceForNativeChanges, isAuthorizedProseAppend, nativeChangeFingerprint } = require('./nativeChangePolicy');
 
-function clone(value) { return value == null ? value : JSON.parse(JSON.stringify(value)); }
 function digest(value) { return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
 function requiresNativeFunctionTools(route) {
   if (route.connection.kind === 'codexSubscription') return false;
