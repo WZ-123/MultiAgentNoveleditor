@@ -62,6 +62,9 @@ async function main(){
   await test('writing skills do not impose scene, memory, review or output contracts on normal chat',async()=>{
    for(const skillName of ['mana-fiction-writing','mana-de-ai','mana-outline','mana-consistency-review']){
     const run=await start('skill-chat-'+skillName,'解释人物资料如何编辑',{skillName});
+    const selected = received.at(-1).input.find(item => item.type === 'skill' && item.name === skillName);
+    assert.ok(selected);
+    assert.deepEqual(run.ordinaryBrief.writingGuidance, [{ name: skillName, text: await fs.readFile(selected.path, 'utf8') }]);
     assert.equal(run.taskConstraints.operation,'unspecified');assert.equal(run.taskConstraints.memoryUpdateRequired,false);assert.equal(run.taskConstraints.reviewRequired,false);
     assert.equal(received.at(-1).outputSchema,undefined);assert.equal(run.preparationStage,undefined);
     require('../src/main/codex-runtime/writingScope').assertWriteScope(run.taskConstraints,['character:a','world:lore']);
