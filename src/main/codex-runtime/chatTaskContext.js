@@ -4,6 +4,30 @@ const chatHistory = require('../store/chatHistory');
 const tree = require('../store/chatTree');
 const { contractError } = require('./contracts');
 
+const logicalTaskId = source => source.taskId || source.userMessageId || source.runId;
+function requestEdited(branch, source) {
+  const user = branch.find(message => message.id === source?.userMessageId && message.role === 'user');
+  return !!user?.edited && (!source.requestText || String(user.text || '').trim() !== String(source.requestText).trim());
+}
+
+// A client can stop after recording a continuation but before opening a model
+// turn. Such a startup record must not replace the actual execution snapshot.
+async function executionCheckpoint(source, branch, {canSkip = run => !run.turnId && !run.roleplay, skipped} = {}) {
+  const seen = new Set();
+  let current = source;
+  while (current?.continuedFromRunId && canSkip(current) && !requestEdited(branch,current) && !seen.has(current.runId)) {
+    seen.add(current.runId);
+    const prior = await chatRuns.get(current.continuedFromRunId);
+    if (!prior || prior.novelId !== source.novelId || prior.conversationId !== source.conversationId
+      || logicalTaskId(prior) !== logicalTaskId(source) || requestEdited(branch, prior)
+      || !branch.some(message => message.runtimeTaskRunId === prior.runId)) break;
+    if (seen.has(prior.runId)) break;
+    skipped?.push(current);
+    current = prior;
+  }
+  return current;
+}
+
 function taskContext(novelId, request = {}, defaultMode = 'ordinary') {
   const editor = request.editorContext || {};
   if (editor.novelId && editor.novelId !== novelId) throw new Error('命令属于其他小说，请返回原项目');
@@ -67,9 +91,9 @@ async function resolveChatContext(payload) {
     const source = await chatRuns.get(payload.continueFromRunId);
     if (!source || source.conversationId !== history.id || (source.novelId || null) !== (history.novelId || null)
       || !branch.some(item => item.runtimeTaskRunId === source.runId)) throw contractError('未找到当前分支可继续的任务', 'continuation_mismatch');
-    return contextFromRun(source, await require('./taskContinuation').executionCheckpoint(source, branch));
+    return contextFromRun(source, await executionCheckpoint(source, branch));
   }
   return taskContext(payload.novelId, payload, history.executionMode);
 }
 
-module.exports = { resolveChatContext, contextFromRun };
+module.exports = { resolveChatContext, contextFromRun, executionCheckpoint, logicalTaskId, requestEdited };

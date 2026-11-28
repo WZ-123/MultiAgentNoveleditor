@@ -139,9 +139,9 @@ async function main() {
     assert.equal(runtimeHistory.messages.filter(m => m.id === 'new-root').length, 1);
     pass('save-and-send startup failure keeps durable user variant and retries without duplicate users');
 
-    const continuation = require('../src/main/codex-runtime/taskContinuation');
-    assert.equal(continuation.requestEdited([{ id: 'u', role: 'user', text: '新要求', edited: true }], { userMessageId: 'u', requestText: '旧要求' }), true);
-    assert.equal(continuation.requestEdited([{ id: 'u', role: 'user', text: '新要求', edited: true }], { userMessageId: 'u', requestText: '新要求' }), false);
+    const { requestEdited } = require('../src/main/codex-runtime/chatTaskContext');
+    assert.equal(requestEdited([{ id: 'u', role: 'user', text: '新要求', edited: true }], { userMessageId: 'u', requestText: '旧要求' }), true);
+    assert.equal(requestEdited([{ id: 'u', role: 'user', text: '新要求', edited: true }], { userMessageId: 'u', requestText: '新要求' }), false);
     pass('edited original request invalidates old continuation but permits new attempts');
     console.log(`chat-tree: ok (${checks.length} groups)`);
   } finally {

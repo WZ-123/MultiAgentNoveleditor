@@ -392,7 +392,7 @@ async function inherit(service,run,{useCurrentProfile=false,replayArgs}={}){
  const authorizedRetry=sourceId&&service.runRecords.get(run.runId)?.retryRequest?.retryFromRunId===source.runId&&run.userMessageId===source.userMessageId&&branch.some(m=>m.id===source.userMessageId&&m.role==='user');
  if((!branch.some(m=>m.runtimeTaskRunId===source.runId)&&!authorizedRetry)||source.novelId!==run.entry.id)return null;
  const skipped=[];
- source=await require('./taskContinuation').executionCheckpoint(source,branch,{
+ source=await require('./chatTaskContext').executionCheckpoint(source,branch,{
   skipped,canSkip:attempt=>!attempt.roleplay?.id&&!attempt.userRejection&&!attempt.taskResult?.goalVerified&&
    !attempt.savedResources?.length&&!attempt.taskResult?.savedResources?.length&&
    (!attempt.turnId||(['interrupted','failed'].includes(attempt.status)&&isRoleplay(attempt)))&&

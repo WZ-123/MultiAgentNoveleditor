@@ -98,7 +98,7 @@ async function main(){
    assert.equal(prepared.continuation.sourceRunId,stopped.runId);
    assert.equal(prepared.continuation.memoryBaselinesAvailable,true);
    assert.deepEqual(prepared.continuation.memoryBaselines,old.memoryBaselines);
-   const checkpoint=await require('../src/main/codex-runtime/taskContinuation').executionCheckpoint(stopped,history.getBranch(await history.getThread(payload.conversationId)));
+   const checkpoint=await require('../src/main/codex-runtime/chatTaskContext').executionCheckpoint(stopped,history.getBranch(await history.getThread(payload.conversationId)));
    assert.equal(checkpoint.roleplay.id,'actual-scene');
   });
   await test('startup ancestry never crosses logical tasks or an actual model turn',async()=>{
@@ -106,7 +106,7 @@ async function main(){
    const old=await attempt('original',{memoryBaselinesAvailable:true,memoryBaselines:{old:true}});
    for(const overrides of [{taskId:'different-task'},{turnId:'new-actual-turn'}]){
     const latest=await attempt('new-'+String(!!overrides.turnId),{continuedFromRunId:old.runId,...overrides});
-    const checkpoint=await require('../src/main/codex-runtime/taskContinuation').executionCheckpoint(latest,history.getBranch(await history.getThread(payload.conversationId)));
+    const checkpoint=await require('../src/main/codex-runtime/chatTaskContext').executionCheckpoint(latest,history.getBranch(await history.getThread(payload.conversationId)));
     assert.equal(checkpoint.runId,latest.runId);
    }
   });

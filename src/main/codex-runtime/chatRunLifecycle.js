@@ -156,7 +156,7 @@ module.exports = {
       .filter(item => item.conversationId === conversationId && String(item.novelId || '') === String(history.novelId || '') && branchRuns.has(item.runId))
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
     const selected = presentRecord(this, await this._refreshEndingRecord(run));
-    if (selected && require('./taskContinuation').requestEdited(chatHistory.getBranch(history), selected)) selected.historyRequestEdited = true;
+    if (selected && require('./chatTaskContext').requestEdited(chatHistory.getBranch(history), selected)) selected.historyRequestEdited = true;
     if (selected && ['failed', 'interrupted'].includes(selected.status) && !selected.retryRequest && selected.requestText
       && (!selected.editScope?.mode || selected.editScope.mode === 'unrestricted')) {
       selected.retryRequest = { conversationId, novelId: history.novelId || null, persistence: 'chat', userMessageId: selected.userMessageId,

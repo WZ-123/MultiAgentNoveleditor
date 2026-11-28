@@ -4,29 +4,7 @@ const chatHistory = require('../store/chatHistory');
 const { normalizeTaskConstraints } = require('./taskLedger');
 const { contractError } = require('./contracts');
 const { hasMemoryBaselineSnapshot } = require('./memoryBaseline');
-const logicalTaskId = source => source.taskId || source.userMessageId || source.runId;
-function requestEdited(branch, source) {
-  const user = branch.find(message => message.id === source?.userMessageId && message.role === 'user');
-  return !!user?.edited && (!source.requestText || String(user.text || '').trim() !== String(source.requestText).trim());
-}
-
-// A client can stop after recording a continuation but before opening a model
-// turn. Such a startup record must not replace the actual execution snapshot.
-async function executionCheckpoint(source, branch, {canSkip = run => !run.turnId && !run.roleplay, skipped} = {}) {
-  const seen = new Set();
-  let current = source;
-  while (current?.continuedFromRunId && canSkip(current) && !requestEdited(branch,current) && !seen.has(current.runId)) {
-    seen.add(current.runId);
-    const prior = await chatRuns.get(current.continuedFromRunId);
-    if (!prior || prior.novelId !== source.novelId || prior.conversationId !== source.conversationId
-      || logicalTaskId(prior) !== logicalTaskId(source) || requestEdited(branch, prior)
-      || !branch.some(message => message.runtimeTaskRunId === prior.runId)) break;
-    if (seen.has(prior.runId)) break;
-    skipped?.push(current);
-    current = prior;
-  }
-  return current;
-}
+const { contextFromRun, executionCheckpoint, logicalTaskId, requestEdited } = require('./chatTaskContext');
 
 async function prepareTaskContinuation(payload) {
   if (!payload.continueFromRunId) return { ...payload, continuation: null };
@@ -55,7 +33,7 @@ async function prepareTaskContinuation(payload) {
   }
   const saved = [...(source.taskResult.reusedSavedResources || []), ...(source.savedResources || [])];
   const checkpoint = await executionCheckpoint(source, currentBranch);
-  const context = require('./chatTaskContext').contextFromRun(source, checkpoint);
+  const context = contextFromRun(source, checkpoint);
   if (context.editScope.mode !== 'unrestricted') throw contractError('限定范围任务需要重新选择当前选区后发送', 'continuation_scope_required');
   return { ...payload, ...context, taskId: logicalTaskId(source), taskConstraints: constraints,
     continuation: { sourceRunId: source.runId, savedResources: [...new Map(saved.map(resource => [resource.resourceRef, resource])).values()],
@@ -103,4 +81,4 @@ async function eligibleSources(payload, branch, verifiedSource) {
   return candidates;
 }
 async function continuationCandidate(payload) {return (await continuationCandidates(payload))[0]||null;}
-module.exports = { prepareTaskContinuation, continuationCandidate, continuationCandidates, requestEdited, executionCheckpoint };
+module.exports = { prepareTaskContinuation, continuationCandidate, continuationCandidates };
