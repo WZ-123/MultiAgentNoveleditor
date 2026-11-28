@@ -72,8 +72,8 @@ async function initBackend() {
   registerChatHistoryIpc();
   registerOfflineLogIpc();
   registerImportIpc();
-  registerFeedbackIpc();
-  registerFeedbackSyncIpc();
+  registerFeedbackIpc(getFeedbackSyncWorker);
+  registerFeedbackSyncIpc(getFeedbackSyncWorker);
   registerUpdaterIpc();
   registerLanRemoteIpc();
   try { await lanRemote.syncFromAppConfig(); }

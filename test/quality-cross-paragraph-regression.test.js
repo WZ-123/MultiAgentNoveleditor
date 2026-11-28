@@ -23,7 +23,7 @@ async function runQualityCrossParagraphRegressionTest() {
 
   try {
     const qualityReviewModule = await import(
-      pathToFileURL(path.join(ROOT, 'src/services/qualityReview.mjs')).href
+      pathToFileURL(path.join(ROOT, 'src/domain/qualityReview.mjs')).href
     );
     const {
       buildQualityReviewPayload,

@@ -5,7 +5,6 @@ const fs = require('node:fs').promises;
 const path = require('node:path');
 const fileParser = require('../import/fileParser');
 const stagingProject = require('../import/stagingProject');
-const analyzer = require('../import/analyzer');
 const characterEnricher = require('../import/characterEnricher');
 const conflictDetector = require('../import/conflictDetector');
 const mergeEngine = require('../import/mergeEngine');

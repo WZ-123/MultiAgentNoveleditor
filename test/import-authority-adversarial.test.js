@@ -7,8 +7,10 @@ const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { ImportSagaService } = require('../src/main/import/importSaga');
 const staging = require('../src/main/import/stagingProject');
+const stagingStorage = require('../src/main/import/stagingStorage');
 const novels = require('../src/main/store/novels');
 const merge = require('../src/main/import/mergeEngine');
+const mergeSessions = require('../src/main/import/mergeSessions');
 const data = require('../src/main/store/novelData');
 const analyzer = { startAnalyses: async () => ({}), finalizeAnalyses: async () => ({ status: 'complete' }) };
 function barrier() { let release; const promise = new Promise((r) => { release = r; }); return { promise, release }; }
@@ -31,7 +33,7 @@ async function ready(service, input = {}) {
     });
     await check('source creation finishing after cancellation retains its canonical cancelled owner', async () => {
       const reached = barrier(), release = barrier(); let created;
-      const service = new ImportSagaService({ analyzer, staging: { ...staging, createStagingProject: async (...args) => { created = await staging.createStagingProject(...args); reached.release(); await release.promise; return created; } } });
+      const service = new ImportSagaService({ analyzer, staging: { ...stagingStorage, createStagingProject: async (...args) => { created = await staging.createStagingProject(...args); reached.release(); await release.promise; return created; } } });
       const pending = service.start({ parsed: { chapters: [{ title: '迟到来源', content: '原始正文' }] } }); await reached.promise;
       const run = (await service.store.listActive()).find((r) => r.state === 'parsed');
       try { assert.equal((await service.cancel(run.runId)).state, 'cancelled'); } finally { release.release(); }
@@ -88,7 +90,7 @@ async function ready(service, input = {}) {
     await check('formal execution cannot read an unacknowledged choice that will roll back', async () => {
       const target = await novels.createNovel({ dir: path.join(temp, 'pending-choice'), title: '取舍隔离' });
       const service = new ImportSagaService({ analyzer }); const run = await ready(service, { targetNovelId: target.id }); const session = await service.createMerge(run.runId, target.id);
-      const sync = require('node:fs'), read = sync.readFileSync, rename = fs.rename, execute = merge.executeMerge;
+      const sync = require('node:fs'), read = sync.readFileSync, rename = fs.rename, execute = mergeSessions.executeMerge;
       const reached = barrier(), release = barrier(), entered = barrier(); let pending = false, reads = 0, once = true, failed = false;
       fs.rename = async (a, b, ...args) => {
         if (!failed && path.basename(b) === run.runId + '.json') { failed = true; throw Object.assign(new Error('choice authority EIO'), { code: 'EIO' }); }
@@ -97,7 +99,7 @@ async function ready(service, input = {}) {
         return result;
       };
       sync.readFileSync = (file, ...args) => { if (pending && path.basename(String(file)) === session.sessionId + '.json') reads++; return read(file, ...args); };
-      merge.executeMerge = (...args) => { entered.release(); return execute(...args); };
+      mergeSessions.executeMerge = (...args) => { entered.release(); return execute(...args); };
       let selecting, submitting;
       try {
         selecting = assert.rejects(merge.resolveConflict(session.sessionId, session.items[0].id, 'left'), { code: 'EIO' }); await reached.promise;
@@ -107,7 +109,7 @@ async function ready(service, input = {}) {
         assert.equal(unacknowledgedReads, 0, 'the executor must recover/serialize choice material before reading it');
         assert.equal(await fs.access(path.join(target.dir, 'chapters/chapter-001.md')).then(() => true, () => false), false);
         assert.equal((await service.get(run.runId)).commitDecision, null);
-      } finally { pending = false; release.release(); fs.rename = rename; sync.readFileSync = read; merge.executeMerge = execute; await Promise.allSettled([selecting, submitting].filter(Boolean)); }
+      } finally { pending = false; release.release(); fs.rename = rename; sync.readFileSync = read; mergeSessions.executeMerge = execute; await Promise.allSettled([selecting, submitting].filter(Boolean)); }
     });
     await check('recovery executes the full authoritative merge plan instead of changed checkpoint choices', async () => {
       const target = await novels.createNovel({ dir: path.join(temp, 'plan-authority'), title: '计划权威' }); const service = new ImportSagaService({ analyzer });

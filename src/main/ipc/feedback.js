@@ -1,14 +1,11 @@
 'use strict';
 
+const { safeIpc } = require('./safeIpc');
 const { ipcMain } = require('electron');
 const feedbackOutbox = require('../store/feedbackOutbox');
 const recentLogBuffer = require('../store/recentLogBuffer');
 const appConfig = require('../store/appConfig');
 const modelConfig = require('../modelConfig');
-
-function getFeedbackSyncWorker() {
-  return require('../index').getFeedbackSyncWorker();
-}
 
 async function hideUiOverlaysForScreenshot(webContents) {
   if (!webContents?.executeJavaScript) return [];
@@ -95,14 +92,7 @@ async function collectSanitizedSettings() {
   }
 }
 
-function safeIpc(handler) {
-  return async (event, ...args) => {
-    try { return { ok: true, value: await handler(event, ...args) }; }
-    catch (err) { return { ok: false, error: err.message || String(err) }; }
-  };
-}
-
-function registerFeedbackIpc() {
+function registerFeedbackIpc(getFeedbackSyncWorker) {
   ipcMain.handle('mana:feedback:submit', safeIpc(async (event, { payload, options }) => {
     const nextPayload = payload && typeof payload === 'object' ? { ...payload } : {};
     if (nextPayload.feedbackId != null && nextPayload.feedbackId !== '') feedbackOutbox.validateFeedbackId(nextPayload.feedbackId);

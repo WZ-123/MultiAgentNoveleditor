@@ -5,7 +5,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const yaml = require('js-yaml');
 const transactions = require('./projectTransactions');
-const { atomicWriteFile } = require('./resourceIdentity');
 const { paths } = require('./paths');
 const { readJson, writeJson, listJsonFiles } = require('./jsonStore');
 
@@ -44,7 +43,7 @@ async function loadIndex() { return readJson(indexFile(), { schemaVersion: SCHEM
 async function saveIndex(index) { await writeJson(indexFile(), { schemaVersion: SCHEMA_VERSION, skills: index.skills || [] }, { mode: 0o600 }); }
 async function writeSkill(name, displayName, description, content, source) {
   const serialized = frontMatter(name, description, content);
-  await atomicWriteFile(path.join(root(), assertId(name), 'SKILL.md'), serialized, { mode: 0o600 });
+  await transactions.writeFile(path.join(root(), assertId(name), 'SKILL.md'), serialized, { mode: 0o600 });
   return { name, displayName, description: String(description || name), enabled: true, builtIn: false, source };
 }
 async function writeMigratedSkill(name, description, content, source, occupied) {

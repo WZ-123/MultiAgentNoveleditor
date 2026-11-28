@@ -14,14 +14,14 @@ const lockfile = require('proper-lockfile');
 const { novelPaths, ensureNovelLayout, generateId, outlineVolumePath, outlineSectionPath, outlineChapterPath, outlineVolumeDir, outlineSectionDir } = require('./paths');
 const { parseFrontmatter, serializeFrontmatter, readFrontmatterFromFile, computeNextInsertName } = require('./frontmatter');
 const { readJson, writeJson, listJsonFiles, deleteFile, appendJsonl, readJsonl } = require('./jsonStore');
+const storage = require('./projectTransactions');
 const {
   assertChapterName,
   assertWritableChapterName,
-  atomicWriteFile,
   chapterPath,
   contentHashExact,
 } = require('./resourceIdentity');
-const { resolveAnchoredTextMatches } = require('../../domain/textMatch.cjs');
+const { resolveAnchoredTextMatches } = require('../../domain/textMatch.mjs');
 
 // Global mutex per file path for jsonl writes (in-process serialization)
 const _mutex = new Map();
@@ -974,7 +974,7 @@ async function updateTimelineEvent(novelDir, id, patch) {
     events[index] = next;
     const content = events.map((event) => JSON.stringify(event)).join('\n');
     await fs.mkdir(path.dirname(np.timelineEvents), { recursive: true });
-    await atomicWriteFile(np.timelineEvents, content ? `${content}\n` : '', 'utf8');
+    await storage.writeFile(np.timelineEvents, content ? `${content}\n` : '', 'utf8');
     return next;
   });
 }
@@ -987,7 +987,7 @@ async function replaceTimelineEvent(novelDir, id, value) {
   if (value === null) { if (index >= 0) events.splice(index, 1); }
   else if (index >= 0) events[index] = normalizeTimelineEvent(value);
   else events.push(normalizeTimelineEvent(value));
-  await atomicWriteFile(np.timelineEvents, events.map(event => JSON.stringify(event)).join('\n') + (events.length ? '\n' : ''), 'utf8');
+  await storage.writeFile(np.timelineEvents, events.map(event => JSON.stringify(event)).join('\n') + (events.length ? '\n' : ''), 'utf8');
 }
 
 async function replaceTimeline(novelDir, events) {
@@ -998,7 +998,7 @@ async function replaceTimeline(novelDir, events) {
   return withMutex(np.timelineEvents, async () => {
     await fs.mkdir(path.dirname(np.timelineEvents), { recursive: true });
     const content = normalized.map((event) => JSON.stringify(event)).join('\n');
-    await atomicWriteFile(np.timelineEvents, content ? `${content}\n` : '', 'utf8');
+    await storage.writeFile(np.timelineEvents, content ? `${content}\n` : '', 'utf8');
     return normalized;
   });
 }
@@ -1033,7 +1033,7 @@ async function dedupeTimeline(novelDir, options = {}) {
     const deduped = keep === 'last' ? kept.reverse() : kept;
     const content = deduped.map((event) => JSON.stringify(event)).join('\n');
     await fs.mkdir(path.dirname(np.timelineEvents), { recursive: true });
-    await atomicWriteFile(np.timelineEvents, content ? `${content}\n` : '', 'utf8');
+    await storage.writeFile(np.timelineEvents, content ? `${content}\n` : '', 'utf8');
     return {
       before: existing.length,
       after: deduped.length,
@@ -1121,7 +1121,7 @@ async function syncTimelineEventsForChapter(novelDir, chapterRef, events) {
     const nextEvents = withOrder.map((entry) => entry.event);
     const content = nextEvents.map((event) => JSON.stringify(event)).join('\n');
     await fs.mkdir(path.dirname(np.timelineEvents), { recursive: true });
-    await atomicWriteFile(np.timelineEvents, content ? `${content}\n` : '', 'utf8');
+    await storage.writeFile(np.timelineEvents, content ? `${content}\n` : '', 'utf8');
     const validation = await validateTimelineCoverage(novelDir, nextEvents);
     return {
       before: beforeEvents.length,
@@ -1149,7 +1149,7 @@ async function appendSummary(novelDir, { chapterRef, summary, supplementMarkdown
     .filter(Boolean)
     .join('\n');
   await fs.mkdir(path.dirname(file), { recursive: true });
-  await atomicWriteFile(file, block, 'utf8');
+  await storage.writeFile(file, block, 'utf8');
   return { file, chapterRef };
 }
 
@@ -1182,7 +1182,7 @@ async function appendStyleMemory(novelDir, { delta }) {
     const stamp = new Date().toISOString();
     const next = `${prev}${prev && !prev.endsWith('\n') ? '\n' : ''}\n<!-- ${stamp} -->\n${delta || ''}\n`;
     await fs.mkdir(path.dirname(np.styleMemory), { recursive: true });
-    await atomicWriteFile(np.styleMemory, next, 'utf8');
+    await storage.writeFile(np.styleMemory, next, 'utf8');
     return { length: next.length };
   });
 }
@@ -1191,7 +1191,7 @@ async function writeStyleMemory(novelDir, text) {
   const np = ensureNovelLayout(novelDir);
   return withMutex(np.styleMemory, async () => {
     await fs.mkdir(path.dirname(np.styleMemory), { recursive: true });
-    await atomicWriteFile(np.styleMemory, String(text || ''), 'utf8');
+    await storage.writeFile(np.styleMemory, String(text || ''), 'utf8');
     return { length: (text || '').length };
   });
 }
@@ -1497,7 +1497,7 @@ async function writeHierarchicalOutline(novelDir, hierarchy) {
     const volDir = outlineVolumeDir(novelDir, volIdx);
     await fs.mkdir(volDir, { recursive: true });
 
-    await atomicWriteFile(
+    await storage.writeFile(
       outlineVolumePath(novelDir, volIdx),
       _volumeOutlineToMd(vol, volIdx),
       'utf8'
@@ -1514,7 +1514,7 @@ async function writeHierarchicalOutline(novelDir, hierarchy) {
       const secDir = outlineSectionDir(novelDir, volIdx, secIdx);
       await fs.mkdir(secDir, { recursive: true });
 
-      await atomicWriteFile(
+      await storage.writeFile(
         outlineSectionPath(novelDir, volIdx, secIdx),
         _sectionOutlineToMd(sec, secIdx),
         'utf8'
@@ -1529,7 +1529,7 @@ async function writeHierarchicalOutline(novelDir, hierarchy) {
       for (const ch of sec.chapterOutlines) {
         const chIdx = ch.chapterIndex;
 
-        await atomicWriteFile(
+        await storage.writeFile(
           outlineChapterPath(novelDir, volIdx, secIdx, chIdx),
           _chapterOutlineToMd(ch, chIdx),
           'utf8'
@@ -1575,7 +1575,7 @@ async function resolveOutlineMasterPath(novelDir) {
 }
 async function writeOutlineMaster(novelDir, text) {
   ensureNovelLayout(novelDir);
-  await atomicWriteFile(await resolveOutlineMasterPath(novelDir), text, 'utf8');
+  await storage.writeFile(await resolveOutlineMasterPath(novelDir), text, 'utf8');
 }
 async function readOutlineMaster(novelDir) {
   try { return await fs.readFile(await resolveOutlineMasterPath(novelDir), 'utf8'); }
@@ -1808,7 +1808,7 @@ async function writeChapter(novelDir, name, content) {
   const np = ensureNovelLayout(novelDir);
   const safe = await assertWritableChapterName(novelDir, name);
   const file = path.join(np.chapters, safe);
-  const receipt = await atomicWriteFile(file, sanitizeChapterContent(content));
+  const receipt = await storage.writeFile(file, sanitizeChapterContent(content));
   return { name: safe, path: file, contentHash: receipt.contentHash, bytes: receipt.bytes };
 }
 
@@ -1859,7 +1859,7 @@ async function writeChapterWithMeta(novelDir, name, content, metadata) {
   } else {
     output = serializeFrontmatter(metadata || {}, sanitizedContent);
   }
-  const receipt = await atomicWriteFile(file, output);
+  const receipt = await storage.writeFile(file, output);
   return { name: safe, path: file, contentHash: receipt.contentHash, bytes: receipt.bytes, generation };
 }
 
@@ -1878,7 +1878,7 @@ function _chapterRevisionPaths(novelDir, name) {
 
 async function _writeJsonlFile(file, entries) {
   const lines = (Array.isArray(entries) ? entries : []).map((entry) => JSON.stringify(entry));
-  await atomicWriteFile(file, lines.length ? `${lines.join('\n')}\n` : '');
+  await storage.writeFile(file, lines.length ? `${lines.join('\n')}\n` : '');
 }
 
 async function createChapterRevision(novelDir, name, content, metadata = null, options = {}) {
@@ -1904,7 +1904,7 @@ async function createChapterRevision(novelDir, name, content, metadata = null, o
     snapshotFile,
     metadata: metadata || null,
   };
-  await atomicWriteFile(path.join(paths.snapshots, snapshotFile), serializeFrontmatter(metadata || {}, String(content ?? '')));
+  await storage.writeFile(path.join(paths.snapshots, snapshotFile), serializeFrontmatter(metadata || {}, String(content ?? '')));
   await appendJsonl(paths.index, entry);
   return entry;
 }
@@ -1932,7 +1932,7 @@ async function readChapterRevision(novelDir, name, revisionId) {
     entry,
     previewHash: contentHashExact(raw),
     targetGeneration: await readChapterGeneration(novelDir, safeName),
-    targetHash: require('./projectTransactions').hash(await fs.readFile(chapterPath(novelDir, safeName)).catch(error => { if (error.code === 'ENOENT') return null; throw error; })),
+    targetHash: storage.hash(await fs.readFile(chapterPath(novelDir, safeName)).catch(error => { if (error.code === 'ENOENT') return null; throw error; })),
     content: metadata ? body : raw,
     metadata: metadata || entry.metadata || null,
   };
@@ -2073,118 +2073,6 @@ async function deleteStructure(novelDir, request = {}) {
   return receipt;
 }
 
-function _findLiteralRanges(haystack, needle) {
-  if (!needle) return [];
-  const matches = [];
-  let cursor = 0;
-  while (cursor <= haystack.length) {
-    const index = haystack.indexOf(needle, cursor);
-    if (index < 0) break;
-    matches.push({ start: index, end: index + needle.length });
-    cursor = index + needle.length;
-  }
-  return matches;
-}
-
-function _normalizeMatchChar(rawChar) {
-  if (/[\u0000-\u001f]/u.test(rawChar) && rawChar !== '\n' && rawChar !== '\t' && rawChar !== '\r') {
-    return rawChar;
-  }
-  if ('“”„‟〝〞＂'.includes(rawChar)) return '"';
-  if ('‘’‚‛＇'.includes(rawChar)) return '\'';
-  return rawChar.normalize('NFKC');
-}
-
-function _buildNormalizedTextIndex(text) {
-  const source = typeof text === 'string' ? text : '';
-  let normalized = '';
-  const ranges = [];
-  let originalIndex = 0;
-
-  while (originalIndex < source.length) {
-    const rawChar = source[originalIndex];
-    let originalEnd = originalIndex + 1;
-    let normalizedChunk = rawChar;
-
-    if (rawChar === '\r') {
-      if (source[originalIndex + 1] === '\n') originalEnd = originalIndex + 2;
-      normalizedChunk = '\n';
-    } else if (rawChar === '\u00a0' || rawChar === '\u3000' || rawChar === '\t') {
-      normalizedChunk = ' ';
-    } else if (/[\u200b\u200c\u200d\ufeff]/u.test(rawChar)) {
-      originalIndex = originalEnd;
-      continue;
-    }
-
-    normalizedChunk = Array.from(normalizedChunk, _normalizeMatchChar).join('');
-    for (const normalizedChar of normalizedChunk) {
-      normalized += normalizedChar;
-      ranges.push({ start: originalIndex, end: originalEnd });
-    }
-    originalIndex = originalEnd;
-  }
-
-  return { text: normalized, ranges };
-}
-
-function _findNormalizedRanges(currentIndex, searchText) {
-  const normalizedNeedle = _buildNormalizedTextIndex(searchText).text;
-  if (!normalizedNeedle) return [];
-
-  const matches = [];
-  let cursor = 0;
-  while (cursor <= currentIndex.text.length) {
-    const normalizedStart = currentIndex.text.indexOf(normalizedNeedle, cursor);
-    if (normalizedStart < 0) break;
-    const normalizedEnd = normalizedStart + normalizedNeedle.length;
-    const firstRange = currentIndex.ranges[normalizedStart];
-    const lastRange = currentIndex.ranges[normalizedEnd - 1];
-    if (firstRange && lastRange) {
-      matches.push({
-        start: firstRange.start,
-        end: lastRange.end,
-        normalizedStart,
-        normalizedEnd,
-      });
-    }
-    cursor = normalizedEnd;
-  }
-
-  const deduped = [];
-  const seen = new Set();
-  for (const match of matches) {
-    const key = `${match.start}:${match.end}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    deduped.push(match);
-  }
-  return deduped;
-}
-
-function _filterRangesByContext(matches, currentIndex, options = {}) {
-  const beforeContext = typeof options.beforeContext === 'string' ? options.beforeContext : '';
-  const afterContext = typeof options.afterContext === 'string' ? options.afterContext : '';
-  if (!beforeContext && !afterContext) return matches;
-
-  const normalizedBefore = _buildNormalizedTextIndex(beforeContext).text;
-  const normalizedAfter = _buildNormalizedTextIndex(afterContext).text;
-  const lookaround = Math.max(240, normalizedBefore.length + normalizedAfter.length + 40);
-
-  return matches.filter((match) => {
-    if (normalizedBefore) {
-      const leftEdge = Math.max(0, match.normalizedStart - lookaround);
-      const leftText = currentIndex.text.slice(leftEdge, match.normalizedStart);
-      if (!leftText.includes(normalizedBefore)) return false;
-    }
-    if (normalizedAfter) {
-      const rightEdge = Math.min(currentIndex.text.length, match.normalizedEnd + lookaround);
-      const rightText = currentIndex.text.slice(match.normalizedEnd, rightEdge);
-      if (!rightText.includes(normalizedAfter)) return false;
-    }
-    return true;
-  });
-}
-
 function _applyRangesToText(current, matches, replacement) {
   if (!matches.length) return current;
   const sorted = [...matches].sort((left, right) => left.start - right.start);
@@ -2222,10 +2110,6 @@ function _applyResolvedEditRanges(current, resolvedRanges) {
   return nextContent;
 }
 
-function _resolveReplaceChapterMatches(current, search, options = {}) {
-  return resolveAnchoredTextMatches(current, search, options);
-}
-
 function _resolveAnchoredTextPatchEdit(current, edit, index, label) {
   const targetText = typeof edit?.targetText === 'string' ? edit.targetText : '';
   const replacement = typeof edit?.replacement === 'string' ? edit.replacement : '';
@@ -2233,7 +2117,7 @@ function _resolveAnchoredTextPatchEdit(current, edit, index, label) {
     throw new Error(`${label} ${index + 1} is missing targetText`);
   }
 
-  const resolved = _resolveReplaceChapterMatches(current, targetText, {
+  const resolved = resolveAnchoredTextMatches(current, targetText, {
     expectedMatchCount: Number.isInteger(edit?.expectedMatchCount) ? edit.expectedMatchCount : 1,
     beforeContext: typeof edit?.beforeContext === 'string' ? edit.beforeContext : '',
     afterContext: typeof edit?.afterContext === 'string' ? edit.afterContext : '',
@@ -2298,7 +2182,7 @@ async function replaceChapterText(novelDir, name, targetText, replacementText, o
     throw new Error('chapter snapshot mismatch: the chapter changed after it was read. Read the latest chapter again before applying this replacement.');
   }
   const replacement = typeof replacementText === 'string' ? replacementText : '';
-  const resolved = _resolveReplaceChapterMatches(current, search, options);
+  const resolved = resolveAnchoredTextMatches(current, search, options);
   const matchCount = resolved.matches.length;
 
   if (matchCount === 0) {
@@ -2439,7 +2323,7 @@ async function writeWorld(novelDir, { lore, places }) {
   }
   const np = ensureNovelLayout(novelDir);
   if (typeof lore === 'string') {
-    await atomicWriteFile(np.worldLore, lore, 'utf8');
+    await storage.writeFile(np.worldLore, lore, 'utf8');
   }
   if (Array.isArray(places)) {
     await writeJson(np.worldPlaces, { schemaVersion: 1, places });
@@ -2685,6 +2569,6 @@ module.exports = {
 for (const [name, operation] of Object.entries(module.exports)) {
   if (operation.constructor.name !== 'AsyncFunction') continue;
   module.exports[name] = async function (novelDir, ...args) {
-    return require('./projectTransactions').transaction(novelDir, () => operation(novelDir, ...args));
+    return storage.transaction(novelDir, () => operation(novelDir, ...args));
   };
 }

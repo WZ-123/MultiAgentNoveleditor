@@ -1,7 +1,6 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const path = require('node:path');
 
 async function runTextMatchSharedRegressionTest() {
   const results = { total: 0, passed: 0, failed: 0 };
@@ -19,7 +18,7 @@ async function runTextMatchSharedRegressionTest() {
   }
 
   try {
-    const matcher = require(path.join(__dirname, '..', 'src/domain/textMatch.cjs'));
+    const matcher = require('../src/domain/textMatch.mjs');
 
     const normalizedCandidates = matcher.collectPreferredTextMatches(
       '她说：　“今夜先别走。”',
@@ -65,7 +64,9 @@ async function runTextMatchSharedRegressionTest() {
 module.exports = { runTextMatchSharedRegressionTest };
 
 if (require.main === module) {
-  runTextMatchSharedRegressionTest().catch((err) => {
+  runTextMatchSharedRegressionTest().then(({ failed }) => {
+    if (failed) process.exitCode = 1;
+  }).catch((err) => {
     console.error(err);
     process.exitCode = 1;
   });

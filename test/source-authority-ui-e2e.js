@@ -36,6 +36,13 @@ async function runSourceAuthorityUi(win) {
     async function menu(){if(!await js(()=>!!document.querySelector('[data-testid="switch-novel"]')))await click('[data-testid="workspace-switcher-trigger"]');}
     async function switchTo(id){await menu();await wait(()=>js(id=>!!document.querySelector(`[data-novel-id="${id}"] [data-testid="switch-novel"]`),id),'target missing');await click(`[data-novel-id="${id}"] [data-testid="switch-novel"]`);await wait(async()=> (await require('../src/main/store/appConfig').load()).lastNovelId===id,'project not switched');await sleep(400);}
     await switchTo(b.id);assert.equal((await data.listChapters(b.dir)).length,0);assert.equal(await data.readStyleMemory(b.dir),'');pass('opening_other_project_does_not_claim_global_cache');
+    const cacheBeforeClose = await js(() => localStorage.getItem('mana-chapters-v1'));
+    assert.ok(cacheBeforeClose);
+    await menu();
+    await js(() => [...document.querySelectorAll('button')].find(button => button.textContent.trim() === '关闭当前').click());
+    await wait(() => js(() => !document.querySelector('[data-testid="workspace-switcher-trigger"]').textContent.includes('不属于旧缓存的作品')), 'project did not close');
+    assert.equal(await js(() => localStorage.getItem('mana-chapters-v1')), cacheBeforeClose);
+    pass('closing_project_preserves_unclaimed_legacy_chapters');
     await switchTo(a.id);assert.equal((await data.listChapters(a.dir)).length,0);
     await menu();await wait(()=>js(()=>!!document.querySelector('[data-testid="legacy-import-confirm"]')),'explicit choice missing');await shot('legacy-destination-choice');
     await click('[data-testid="legacy-import-confirm"]');await wait(()=>js(()=>document.body.innerText.includes('旧缓存已导入：1 章。')),'receipt not shown');

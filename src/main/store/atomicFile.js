@@ -2,8 +2,7 @@
 const crypto = require('node:crypto');
 const path = require('node:path');
 const fsp = require('node:fs/promises');
-const contentHashExact = (v) => crypto.createHash('sha256').update(v).digest('hex');
-function identityError(message, code) { return Object.assign(new Error(message), { code }); }
+const { contentHashExact, identityError } = require('./resourceIdentity');
 async function rawAtomicWriteFile(file, value, options = {}) {
   const target = path.resolve(String(file));
   const directory = path.dirname(target);

@@ -4,14 +4,13 @@ import { FileText, Settings, Search, MessageSquare, Cpu } from 'lucide-react';
 import { FeedbackDialog } from '@/components/FeedbackDialog.jsx';
 import { WorkspaceSwitcher } from '@/components/WorkspaceSwitcher.jsx';
 import { RuntimeStatusIndicator } from '@/components/RuntimeStatusIndicator.jsx';
-import { saveNovelTree } from '@/services/chapterStore.js';
 import { AiChatPanel } from '@/components/AiChatPanel.jsx';
 import { ChapterEditor } from '@/components/ChapterEditor.jsx';
 import { serializeNovelStructure, restoreNovelStructure, chapterLocationMetadata } from '@/components/novelStructure.mjs';
 import { createChapterSaveQueue } from '@/components/chapterSaveQueue.mjs';
 import { mergeChapterIntoNovelTree } from '@/components/chapterTreeSync.mjs';
 import { countMeaningfulCharacters } from '@/domain/text.js';
-import { collectPreferredTextMatches } from '@/domain/textMatch.js';
+import { collectPreferredTextMatches } from '@/domain/textMatch.mjs';
 import { useI18n } from '@/i18n/LanguageContext.jsx';
 import DiffMatchPatch from 'diff-match-patch';
 
@@ -229,14 +228,11 @@ function App() {
   const [saveToast, setSaveToast] = useState(null); // { type: 'success' | 'warning' | 'error', message: string } | null
   const hasInitializedActiveNovelRef = useRef(false);
 
-  const resetNovelUiState = useCallback((clearCache = false) => {
+  const resetNovelUiState = useCallback(() => {
     setNovel({ volumes: [] });
     setOpenChapterIds([]);
     setOpenSettingsIds([]);
     activateEditorTab('');
-    if (clearCache) {
-      try { localStorage.removeItem('mana-chapters-v1'); } catch { /* ignore */ }
-    }
   }, []);
 
   const applySavedChapterSnapshot = useCallback((chapterId, snapshot, options = {}) => {
@@ -452,14 +448,14 @@ function App() {
       currentProjectRef.current = nextId;
       setActiveNovelId(nextId);
       if (!nextId) {
-        resetNovelUiState(true);
+        resetNovelUiState();
         return null;
       }
 
       // An import callback may retain the previous render's project ID. Compare
       // the current identity so a second refresh cannot close newly opened tabs.
       if (projectChanged || options.resetUi) {
-        resetNovelUiState(false);
+        resetNovelUiState();
       }
       await syncNovelTreeFromDisk(activeEntry);
       return activeEntry;
@@ -2845,33 +2841,7 @@ function App() {
           existingNovels={existingNovels}
           activeNovelId={activeNovelId}
           initialScan={initialChapterScan}
-          onImportComplete={async (result) => {
-            console.log('[App] import complete', result);
-            if (result?.id) {
-              await refreshActiveNovelState();
-              return;
-            }
-            if (result?.chapters?.length > 0) {
-              const chapters = result.chapters.map((ch, i) => ({
-                id: `chapter-imported-${i}-${Date.now()}`,
-                fileName: `${ch.title || `chapter${i + 1}`}.md`,
-                content: ch.content || '',
-              }));
-              const newNovel = {
-                volumes: [{
-                  id: `volume-imported-${Date.now()}`,
-                  name: '卷1',
-                  sections: [{
-                    id: `section-imported-${Date.now()}`,
-                    name: '节1',
-                    chapters,
-                  }],
-                }],
-              };
-              saveNovelTree(newNovel);
-              setNovel(newNovel);
-            }
-          }}
+          onProjectOpened={refreshActiveNovelState}
           onEnterMergeMode={(importId, novelId) => {
             setMergePanel({ importId, novelId });
           }}

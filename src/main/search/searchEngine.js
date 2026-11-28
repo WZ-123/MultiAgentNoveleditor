@@ -3,10 +3,10 @@
 /**
  * Cross-project search engine for MultiAgentNovelAssistant.
  * Searches chapter content, chapter names, character cards, assets, world lore, and timeline events.
- * Uses the existing textMatch.cjs for normalized (NFKC/fullwidth) text matching.
+ * Uses the existing textMatch.mjs for normalized (NFKC/fullwidth) text matching.
  */
 
-const { buildNormalizedTextIndex, findNormalizedRanges } = require('../../domain/textMatch.cjs');
+const { buildNormalizedTextIndex, findNormalizedRanges } = require('../../domain/textMatch.mjs');
 const novelData = require('../store/novelData');
 
 const DEFAULT_MAX_PER_CATEGORY = 10;
@@ -99,7 +99,7 @@ async function searchNovel(novelDir, query, options = {}) {
 
 /**
  * Search chapter full-text content.
- * Uses normalized text matching (NFKC, fullwidth/halfwidth) from textMatch.cjs.
+ * Uses normalized text matching (NFKC, fullwidth/halfwidth) from textMatch.mjs.
  * @param {string} novelDir
  * @param {string} query - NFKC-normalized search string
  * @param {number} maxResults

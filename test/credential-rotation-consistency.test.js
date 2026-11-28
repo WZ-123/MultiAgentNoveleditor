@@ -21,6 +21,30 @@ function fixture() {
 }
 function gate() { let release; const promise = new Promise(resolve => { release = resolve; }); return { promise, release }; }
 async function run() {
+  // An edit without a required revision may commit after a pending write,
+  // but must not replay the configuration it read before that write finished.
+  for (const edit of [
+    (config, revision) => config.saveConnection({ id: 'conn-a', name: 'Renamed connection' }, revision),
+    (config, revision) => config.deleteConnection('conn-b', revision),
+    (config, revision) => config.saveCodexSubscription([{ id: 'fixture-model' }], revision),
+  ]) {
+    const f = fixture();
+    const entered = gate(), resume = gate();
+    f.hook(async p => {
+      if (p === 'config') { entered.release(); await resume.promise; }
+    });
+    const pending = f.config.mutateState(state => { state.selectionNotice = 'concurrent change'; });
+    await entered.promise;
+    const second = edit(f.config, null);
+    const implicitConflict = assert.rejects(edit(f.config, undefined), { code: 'model_config_stale' });
+    await new Promise(resolve => setImmediate(resolve));
+    resume.release();
+    await Promise.all([pending, second, implicitConflict]);
+    assert.equal(f.disk.config.selectionNotice, 'concurrent change');
+    assert.equal(f.disk.config.revision, 9);
+    await assert.rejects(edit(f.config, 7), { code: 'model_config_stale', message: '模型配置已被其他窗口修改，请刷新后重试' });
+    assert.equal((await edit(f.config, '9')).revision, 10, 'legacy numeric-string revisions remain accepted');
+  }
   // Exact original interleaving: hold secret write, submit another normal edit, release.
   {
     const f = fixture(), entered = gate(), resume = gate();

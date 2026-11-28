@@ -1,5 +1,3 @@
-'use strict';
-
 function findLiteralRanges(haystack, needle) {
   if (!needle) return [];
   const matches = [];
@@ -160,7 +158,7 @@ function resolveAnchoredTextMatches(current, search, options = {}) {
   };
 }
 
-module.exports = {
+export {
   buildNormalizedTextIndex,
   collectPreferredTextMatches,
   filterRangesByContext,

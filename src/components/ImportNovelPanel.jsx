@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FileText, Upload, AlertTriangle, Check, X, FolderOpen, Loader2, Sparkles, User, Globe, Book, Pen, Shield, Clock } from 'lucide-react';
 import { ConflictReportPanel } from './ConflictReportPanel.jsx';
 
-export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelId, initialScan, onImportComplete, onEnterMergeMode }) {
+export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelId, initialScan, onProjectOpened, onEnterMergeMode }) {
   const mana = typeof window !== 'undefined' ? window.mana : null;
 
   const [factReviewId, setFactReviewId] = useState(null);
@@ -31,7 +31,6 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
   const [duplicateInfo, setDuplicateInfo] = useState(null); // { isDuplicate, existingImportId, existingTitle, existingImportedAt }
   const unsubscribeRef = useRef(null);
   const runIdSetRef = useRef(null);
-  const chaptersRef = useRef([]); // persist chapter data across re-renders
 
   const reset = useCallback(() => {
     setFactReviewId(null);
@@ -59,7 +58,6 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
     setDuplicateInfo(null);
     if (unsubscribeRef.current) { unsubscribeRef.current(); unsubscribeRef.current = null; }
     runIdSetRef.current = null;
-    chaptersRef.current = [];
   }, []);
 
   useEffect(() => {
@@ -86,14 +84,14 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
     // Saved authority is sufficient for the success view. Temporary material
     // and opening the editor are separate, fallible follow-up operations.
     setImportResult((prev) => ({ ...prev, importId: snapshot.importId, runId: snapshot.runId, promotedId: result?.id, title: result?.title,
-      chapterCount: prev?.chapterCount ?? snapshot.checkpoints?.find((item) => item.phase === 'staged')?.chapterCount ?? chaptersRef.current.length }));
+      chapterCount: prev?.chapterCount ?? snapshot.checkpoints?.find((item) => item.phase === 'staged')?.chapterCount ?? snapshot.parsed?.chapters?.length ?? 0 }));
     setStep('done');
     setOpeningProject(true);
     try {
       if (result?.id) {
         await mana.novel.open(result.id);
         if (mana.config?.setApp) await mana.config.setApp({ lastNovelId: result.id });
-        if (onImportComplete) await onImportComplete({ ...result, chapters: chaptersRef.current });
+        await onProjectOpened?.();
       }
     } finally { setOpeningProject(false); }
   }
@@ -145,7 +143,6 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
     setError('');
     try {
       const result = await mana.import.parseFiles(filePaths);
-      chaptersRef.current = result.chapters || [];
       setParsed(result);
       if (!projectName.trim()) {
         const fallbackTitle = result.metadata?.title
@@ -186,10 +183,7 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
       setImportRun(snapshot);
       if (snapshot.state === 'cancelled') { setStep('cancelled'); setLoading(false); return; }
       if (snapshot.state === 'failed' || snapshot.state === 'interrupted') throw new Error(snapshot.error?.message || '导入 staging 失败');
-      const result = { importId: snapshot.importId, runId: snapshot.runId, chapterCount: parsed.chapters.length, runSnapshot: snapshot };
-      setImportRun(snapshot);
-      setImportResult(result);
-      if (onImportComplete) onImportComplete({ ...result, chapters: chaptersRef.current });
+      setImportResult({ importId: snapshot.importId, runId: snapshot.runId, chapterCount: parsed.chapters.length, runSnapshot: snapshot });
       setStep('analysis');
       setLoading(false);
       handleStartAnalysis(snapshot.runId);
@@ -398,7 +392,6 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
       const existing = await mana.import.getStaging(importId);
       if (existing) {
         setImportResult({ importId, chapterCount: existing.chapters?.length || 0, title: existing.novelMeta?.title });
-        chaptersRef.current = existing.chapters || [];
         snapshot = await mana.import.get(snapshot.runId);
         setImportRun(snapshot);
         if (snapshot.state === 'completed') { await showCompleted(snapshot); return; }

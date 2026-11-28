@@ -1,18 +1,8 @@
 'use strict';
 
+const { safeIpc } = require('./safeIpc');
 const { ipcMain } = require('electron');
 const { checkForUpdates } = require('../updater/versionChecker');
-
-function safeIpc(handler) {
-  return async (event, ...args) => {
-    try {
-      const value = await handler(event, ...args);
-      return { ok: true, value };
-    } catch (err) {
-      return { ok: false, error: err.message || String(err) };
-    }
-  };
-}
 
 let registered = false;
 

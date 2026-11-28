@@ -85,6 +85,7 @@ const tests = [
   'test/next-chapter-wordcount.test.js',
   'test/chat-feedback-payload.test.js',
   'test/feedback-sync.test.js',
+  'test/ipc-result-contract.test.js',
   'test/feedback-path-security.test.js',
   'test/perimeter-security-regression.test.js',
   'test/chat-chain-contract.test.js',

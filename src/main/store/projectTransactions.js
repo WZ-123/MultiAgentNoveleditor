@@ -8,6 +8,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const lockfile = require('proper-lockfile');
+const { assertContainedFile } = require('./entityIdentity');
 const { rawAtomicWriteFile } = require('./atomicFile');
 const context = new AsyncLocalStorage();
 const leases = new AsyncLocalStorage();
@@ -21,11 +22,11 @@ function registerRoot(root) { const canonical = canonicalRoot(root); roots.add(c
 function within(root, file) { const r = path.relative(root, file); return !!r && !r.startsWith('..') && !path.isAbsolute(r); }
 async function rootFor(file) {
   const alias = [...rootAliases.keys()].filter((r) => within(r, file)).sort((a, b) => b.length - a.length)[0];
-  if (alias) { await require('./entityIdentity').assertContainedFile(alias, file); return rootAliases.get(alias); }
+  if (alias) { await assertContainedFile(alias, file); return rootAliases.get(alias); }
   const known = [...roots].filter((r) => within(r, file)).sort((a, b) => b.length - a.length)[0];
   if (known) return known;
   for (let dir = path.dirname(file); dir !== path.dirname(dir); dir = path.dirname(dir)) {
-    try { if ((await fs.stat(path.join(dir, '.mana'))).isDirectory()) { await require('./entityIdentity').assertContainedFile(dir, file); registerRoot(dir); return canonicalRoot(dir); } } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    try { if ((await fs.stat(path.join(dir, '.mana'))).isDirectory()) { await assertContainedFile(dir, file); registerRoot(dir); return canonicalRoot(dir); } } catch (e) { if (e.code !== 'ENOENT') throw e; }
   }
   return null;
 }
@@ -41,7 +42,7 @@ async function rollback(tx) {
   for (const entry of [...tx.entries].reverse()) {
     if (entry.state === 'restored') continue;
     const file = path.resolve(tx.root, entry.relative);
-    await require('./entityIdentity').assertContainedFile(tx.root, file);
+    await assertContainedFile(tx.root, file);
     const decode = (v) => v === null ? null : entry.encoding === 'base64' ? Buffer.from(v, 'base64') : v;
     const before = decode(entry.before), after = decode(entry.after);
     const current = await fs.readFile(file).then(hash, (e) => { if (e.code === 'ENOENT') return hash(null); throw e; });
@@ -58,7 +59,7 @@ async function recover(root) {
   let names; try { names = await fs.readdir(path.join(root, '.mana', 'transactions')); } catch (e) { if (e.code === 'ENOENT') return; throw e; }
   for (const name of names.filter((n) => n.endsWith('.json')).sort()) {
     const journal = path.join(root, '.mana', 'transactions', name);
-    await require('./entityIdentity').assertContainedFile(root, journal);
+    await assertContainedFile(root, journal);
     const tx = JSON.parse(await fs.readFile(journal, 'utf8'));
     if (tx.root !== root || !Array.isArray(tx.entries)) throw new Error('transaction identity mismatch');
     if (!['committed', 'rolled_back'].includes(tx.state)) await rollback(tx);
@@ -77,7 +78,7 @@ async function locked(root, fn) {
   let releaseDisk;
   const token = { active: true };
   try {
-    await require('./entityIdentity').assertContainedFile(root, path.join(root, '.mana', 'storage'));
+    await assertContainedFile(root, path.join(root, '.mana', 'storage'));
     await fs.mkdir(path.join(root, '.mana'), { recursive: true });
     releaseDisk = await lockfile.lock(path.join(root, '.mana', 'storage'), { realpath: false, retries: { retries: 100, minTimeout: 20, maxTimeout: 200 }, stale: 10000 });
     await recover(root);
@@ -123,7 +124,7 @@ async function writeFile(file, value, options = {}) {
   file = canonicalFile(original);
   if (!root) return put(file, value, options);
   return transaction(root, async (tx) => {
-    await require('./entityIdentity').assertContainedFile(root, file);
+    await assertContainedFile(root, file);
     const after = value === null ? null : Buffer.isBuffer(value) ? value : Buffer.from(String(value), options.encoding || 'utf8');
     const before = await fs.readFile(file).catch((e) => { if (e.code === 'ENOENT') return null; throw e; });
     if (hash(before) === hash(after)) return { path: file, bytes: after?.length || 0, contentHash: hash(after) };
@@ -145,7 +146,7 @@ async function commitPlan(root, plan) {
   return transaction(root, async () => {
     const resources = [];
     for (const c of plan.changes) {
-      await require('./entityIdentity').assertContainedFile(root, path.resolve(root, c.relative));
+      await assertContainedFile(root, path.resolve(root, c.relative));
       if (hash(await read(path.resolve(root, c.relative))) !== c.beforeHash) throw Object.assign(new Error(`审阅后资源已变化，请重新审阅：${c.relative}`), { code: 'stale_import_review', retryable: true });
     }
     for (const c of plan.changes) {

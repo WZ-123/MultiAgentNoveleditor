@@ -1,20 +1,10 @@
 'use strict';
 
+const { safeIpc } = require('./safeIpc');
 const { ipcMain } = require('electron');
 const feedbackOutbox = require('../store/feedbackOutbox');
 
-function getFeedbackSyncWorker() {
-  return require('../index').getFeedbackSyncWorker();
-}
-
-function safeIpc(handler) {
-  return async (event, ...args) => {
-    try { return { ok: true, value: await handler(event, ...args) }; }
-    catch (err) { return { ok: false, error: err.message || String(err) }; }
-  };
-}
-
-function registerFeedbackSyncIpc() {
+function registerFeedbackSyncIpc(getFeedbackSyncWorker) {
   ipcMain.handle('mana:feedback:listOutbox', safeIpc(async () => {
     const records = await feedbackOutbox.listAllRecords();
     return records.map((r) => ({

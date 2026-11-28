@@ -120,7 +120,7 @@ const TOOLS = [
     description: 'Check empty content and explicit paragraph structure policy; return non-binding style signals for semantic review against the original and user guidance. Signals do not prove added content or poor prose.',
     inputSchema: { type: 'object', properties: { original: { type: 'string' }, candidate: { type: 'string' }, guidance: { type: 'string' }, allowParagraphMerge: { type: 'boolean', description: 'Structured paragraph decision after interpreting the user request; false unless re-paragraphing is authorized. Guidance text itself never authorizes merging.' } }, required: ['original', 'candidate'], additionalProperties: false },
     async handler(args) {
-      const { assessDeAiMinimality } = await import('../../services/deAiMinimality.mjs');
+      const { assessDeAiMinimality } = await import('../../domain/deAiMinimality.mjs');
       return textResult(assessDeAiMinimality(args.original, args.candidate, { guidance: args.guidance || '', allowParagraphMerge: args.allowParagraphMerge === true }));
     },
   },

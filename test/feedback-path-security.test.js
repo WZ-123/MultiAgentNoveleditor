@@ -17,13 +17,14 @@ async function main() {
   const electron = { ipcMain: { handle: (channel, listener) => handlers.set(channel, listener) } };
   Module._load = function(request, parent, ...args) {
     if (request === 'electron') return electron;
-    if (request === '../index' && /ipc[/\\]feedback/.test(parent.filename)) return { getFeedbackSyncWorker: () => worker };
     return originalLoad.call(this, request, parent, ...args);
   };
   const bridge = require('../src/main/lan/ipcBridge');
   bridge.install();
-  require('../src/main/ipc/feedback').registerFeedbackIpc();
-  require('../src/main/ipc/feedbackSync').registerFeedbackSyncIpc();
+  let activeWorker = null;
+  const getWorker = () => activeWorker;
+  require('../src/main/ipc/feedback').registerFeedbackIpc(getWorker);
+  require('../src/main/ipc/feedbackSync').registerFeedbackSyncIpc(getWorker);
   const remote = require('../src/main/lan/remoteServer');
   let checks = 0;
   const test = async (name, fn) => { await fn(); checks++; console.log('PASS feedback-security ' + name); };
@@ -36,6 +37,11 @@ async function main() {
     return { statusCode: 200, data: { fileToken: 'fixture-file', recordId: 'fixture-record' } };
   };
   try {
+    await test('registered handlers use the worker created during deferred startup', async () => {
+      assert.deepEqual(await invoke('triggerSync'), { ok: false, error: 'Sync worker not initialized' });
+      activeWorker = worker;
+      assert.deepEqual(await invoke('triggerSync'), { ok: true, value: { triggered: true } });
+    });
     const sentinel = path.join(root, 'sentinel.json');
     await fs.writeFile(sentinel, '{"marker":"untouched"}');
     await test('invalid IDs rejected across storage and IPC', async () => {

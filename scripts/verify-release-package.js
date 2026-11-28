@@ -202,10 +202,27 @@ function verifyLinuxAppImage(artifact, requiredArch) {
   }
 }
 
-function verifyPackagedTurn(_executable, resourcesRoot) {
-  assert.ok(fs.existsSync(path.join(resourcesRoot, 'codex-skills')), 'packaged Codex Skills are missing');
-  assert.ok(asar.listPackage(path.join(resourcesRoot, 'app.asar')).includes('/mcp-server-entry.js'), 'packaged stdio MCP entry is missing');
-  return { codexSkills: true, stdioMcp: true };
+async function verifyPackagedMcp(executable, resourcesRoot) {
+  const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+  const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
+  const client = new Client({ name: 'release-check', version: '1' });
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mana-packaged-mcp-'));
+  try {
+    await client.connect(new StdioClientTransport({
+      command: executable,
+      args: [path.join(resourcesRoot, 'app.asar', 'mcp-server-entry.js')],
+      env: { ELECTRON_RUN_AS_NODE: '1', MANA_USER_DATA_ROOT: dataRoot },
+    }));
+    const { structuredContent } = await client.callTool({
+      name: 'check_de_ai_minimality',
+      arguments: { original: '甲。\n\n乙。', candidate: '甲。乙。' },
+    });
+    assert.equal(structuredContent?.semanticVerdict, 'not_assessed');
+    assert.deepEqual(structuredContent?.violations.map(item => item.id), ['flattened_paragraph_rhythm']);
+  } finally {
+    await client.close();
+    fs.rmSync(dataRoot, { recursive: true, force: true });
+  }
 }
 
 async function verifyReleasePackage(options = {}) {
@@ -232,7 +249,7 @@ async function verifyReleasePackage(options = {}) {
   // local result as a release signature.
   const signature = { checked: false, signed: false, policy: signingPolicy };
   const appImage = platform === 'linux' ? verifyLinuxAppImage(artifact, arch) : null;
-  const packagedTurn = verifyPackagedTurn(app.executable, resourcesRoot);
+  await verifyPackagedMcp(app.executable, resourcesRoot);
   const artifactSha256 = await sha256File(artifact);
   const appExecutableSha256 = await sha256File(app.executable);
   const extension = platform === 'darwin' ? '.dmg' : platform === 'win32' ? '.exe' : '.AppImage';
@@ -261,9 +278,7 @@ async function verifyReleasePackage(options = {}) {
       sidecarInitialize: Boolean(sidecar.initialize),
       asarStructure: asarInfo.fileCount > 0,
       resourceSecretScan: secretScan.findings.length === 0,
-      fakeProviderMcpTurn: packagedTurn.fakeProviderMcpTurn,
-      cancellation: packagedTurn.cancellation,
-      reasoningRedacted: packagedTurn.reasoningRedacted,
+      packagedMcpMinimality: true,
       appImageVerified: platform === 'linux' ? Boolean(appImage?.extracted) : null,
     },
   };
@@ -287,6 +302,7 @@ module.exports = {
   resourcesForTarget,
   verifyAsar,
   verifyPublicConfig,
+  verifyPackagedMcp,
   verifyReleasePackage,
   verifySkills,
 };

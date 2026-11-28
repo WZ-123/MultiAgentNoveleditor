@@ -7,7 +7,8 @@ const os = require('node:os');
 const path = require('node:path');
 
 const novelData = require('../src/main/store/novelData');
-const { assertChapterName, atomicWriteFile } = require('../src/main/store/resourceIdentity');
+const { assertChapterName } = require('../src/main/store/resourceIdentity');
+const storage = require('../src/main/store/projectTransactions');
 
 async function run() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mana-storage-atomicity-'));
@@ -43,7 +44,7 @@ async function run() {
     assert.deepEqual(await novelData.deleteChapter(novelDir, 'chapter-delete.md', { confirmed: true, commandId: 'delete-once' }), deleted);
 
     const atomicTarget = path.join(root, 'atomic', 'value.txt');
-    const write = await atomicWriteFile(atomicTarget, Buffer.from('exact\r\nbytes\n'));
+    const write = await storage.writeFile(atomicTarget, Buffer.from('exact\r\nbytes\n'));
     assert.equal(write.contentHash.length, 64);
     assert.deepEqual(await fsp.readFile(atomicTarget), Buffer.from('exact\r\nbytes\n'));
     assert.equal((await fsp.readdir(path.dirname(atomicTarget))).some((name) => name.includes('.tmp-')), false);

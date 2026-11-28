@@ -10,6 +10,7 @@ const { scanExistingChapters } = require('../src/main/import/existingChapterScan
 const { ImportSagaService } = require('../src/main/import/importSaga');
 const { contentHashExact } = require('../src/main/store/resourceIdentity');
 const reviews = require('../src/main/import/reviewStore');
+const reviewRecords = require('../src/main/import/reviewRecords');
 const plans = require('../src/main/import/resourcePlan');
 (async () => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'mana-existing-scan-'));
@@ -61,8 +62,8 @@ const plans = require('../src/main/import/resourcePlan');
     characterChange.after = await fs.readFile(path.join(staged, 'characters/alice.json'), 'utf8');
     await fs.unlink(path.join(staged, 'characters/alice.json'));
     const factReview = await reviews.create(staged, { kind: 'analysis', plan: { changes: [characterChange] }, fields: reviews.fieldsForChanges([characterChange]) });
-    await reviews.executeDecide(staged, factReview.id, Object.fromEntries(factReview.fields.map(field => [field.id, 0])));
-    await reviews.executeFinish(staged, factReview.id, true);
+    await reviewRecords.decide(staged, factReview.id, Object.fromEntries(factReview.fields.map(field => [field.id, 0])));
+    await reviewRecords.finish(staged, factReview.id, true);
     await data.writeWorld(staged, { lore: '新章世界资料', places: [] });
     await fs.writeFile(path.join(staged, 'world/meta.json'), JSON.stringify({ rules: '新章规则', society: '', _importAuthorConstraints: [], _analysisCandidates: { rules: [{ value: '新章规则', sources: [{ sourceFile: relative }] }] } }));
     let session;

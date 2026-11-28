@@ -139,6 +139,24 @@ async function check(name, fn) { try { await fn(); passed++; console.log('PASS',
       assert.equal(volumes[0].sections[1].name, '未分组章节');
       assert.equal(restoreNovelStructure({ volumes: [structure.volumes[1]] }, [ch])[0].sections[0].chapters.length, 1);
     });
+    await check('editor matching, full-text search and disk replacement resolve the same original span', async () => {
+      const { collectPreferredTextMatches } = await import('../src/domain/textMatch.mjs');
+      const dir = await fixture('normalized-match');
+      const file = 'chapter-001.md';
+      const original = '引号前缀。她说：　“今夜先别走。”后续不变。';
+      const query = '她说: "今夜先别走。"';
+      await data.writeChapter(dir, file, original);
+      const preview = collectPreferredTextMatches(original, query);
+      assert.equal(preview.matches.length, 1);
+      const { start, end } = preview.matches[0];
+      const result = await search.searchNovel(dir, query, { categories: ['chapters'] });
+      const hits = result.results.filter(hit => hit.type === 'chapter_content');
+      assert.equal(hits.length, 1);
+      assert.deepEqual([hits[0].target.startOffset, hits[0].target.endOffset], [start, end]);
+      assert.equal(original.slice(start, end), '她说：　“今夜先别走。”');
+      await data.replaceChapterText(dir, file, query, '新句');
+      assert.equal(await data.readChapter(dir, file), original.slice(0, start) + '新句' + original.slice(end));
+    });
     await check('search distinguishes complete empty, partial unreadable resources and total failure', async () => {
       const originals = { listChapters: data.listChapters, readChapter: data.readChapter, listChapterMetas: data.listChapterMetas, listCharacters: data.listCharacters };
       try {
