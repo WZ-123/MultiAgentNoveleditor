@@ -6,10 +6,6 @@ const recentLogBuffer = require('../store/recentLogBuffer');
 const appConfig = require('../store/appConfig');
 const modelConfig = require('../modelConfig');
 
-function getFeedbackSyncWorker() {
-  return require('../index').getFeedbackSyncWorker();
-}
-
 async function hideUiOverlaysForScreenshot(webContents) {
   if (!webContents?.executeJavaScript) return [];
   return webContents.executeJavaScript(`
@@ -102,7 +98,7 @@ function safeIpc(handler) {
   };
 }
 
-function registerFeedbackIpc() {
+function registerFeedbackIpc(getFeedbackSyncWorker) {
   ipcMain.handle('mana:feedback:submit', safeIpc(async (event, { payload, options }) => {
     const nextPayload = payload && typeof payload === 'object' ? { ...payload } : {};
     if (nextPayload.feedbackId != null && nextPayload.feedbackId !== '') feedbackOutbox.validateFeedbackId(nextPayload.feedbackId);

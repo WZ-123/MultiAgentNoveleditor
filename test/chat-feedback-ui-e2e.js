@@ -7,7 +7,8 @@ const http = require('node:http');
 async function runChatFeedbackUiRegressionTest(win) {
   const store = require('../src/main/store/feedbackOutbox');
   const backend = require('../src/main/index');
-  const { FeedbackSyncWorker } = require('../src/main/sync/feedbackSyncWorker');
+  const { mock } = require('node:test');
+  const { getSessionManager } = require('../src/main/license/sessionManager');
   const evidence = path.join(__dirname, '../artifacts/chat-chain-audit');
   await fs.mkdir(evidence, { recursive: true });
   let checks = 0;
@@ -27,17 +28,15 @@ async function runChatFeedbackUiRegressionTest(win) {
     });
   });
   await new Promise(resolve => relay.listen(0, '127.0.0.1', resolve));
-  const worker = new FeedbackSyncWorker({ sessionManager: {
-    getRelayBaseUrl: async () => `http://127.0.0.1:${relay.address().port}`,
-    getAccessToken: async () => 'fixture-token',
-  } });
-  const originalGetWorker = backend.getFeedbackSyncWorker;
+  await backend.startDeferredStartup();
+  const worker = backend.getFeedbackSyncWorker();
+  worker.stop();
+  const session = getSessionManager();
+  const relayUrl = mock.method(session, 'getRelayBaseUrl', async () => `http://127.0.0.1:${relay.address().port}`);
+  const accessToken = mock.method(session, 'getAccessToken', async () => 'fixture-token');
   const originalSubmit = store.submitFeedback;
   const originalList = store.listAllRecords;
   const originalCapture = win.webContents.capturePage.bind(win.webContents);
-  backend.getFeedbackSyncWorker()?.stop();
-  // Real IPC/store/worker; only the session points at a local HTTP relay fixture.
-  backend.getFeedbackSyncWorker = () => worker;
   store.submitFeedback = async (...args) => {
     submissions++;
     await new Promise(resolve => setTimeout(resolve, 150));
@@ -236,7 +235,8 @@ async function runChatFeedbackUiRegressionTest(win) {
     return { failed: 1 };
   } finally {
     store.submitFeedback = originalSubmit; store.listAllRecords = originalList;
-    backend.getFeedbackSyncWorker = originalGetWorker; win.webContents.capturePage = originalCapture;
+    relayUrl.mock.restore(); accessToken.mock.restore();
+    win.webContents.capturePage = originalCapture;
     worker.stop(); await new Promise(resolve => relay.close(resolve));
   }
 }
