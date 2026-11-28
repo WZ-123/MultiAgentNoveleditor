@@ -88,7 +88,7 @@ async function testLanProxyUsesOnlyConfiguredEditor() {
     process.env[RENDERER_DEV_URL_ENV] = `http://127.0.0.1:${editorPort}`;
 
     const lanPort = await findAvailablePort(18788);
-    const status = await remoteServer.start({ port: lanPort });
+    const status = await remoteServer.start({ host: '127.0.0.1', port: lanPort });
     const lanOrigin = `http://127.0.0.1:${lanPort}`;
     const cookie = await authenticate(lanOrigin, status.accessCode);
 
