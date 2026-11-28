@@ -12,7 +12,7 @@
 | 主工作区已有开发改动，治理前 | 256 | 737 | 54 | 29 |
 | 治理分支到 5fc65ec | 236 | 646 | 2 | 2 |
 
-用 `node scripts/check-architecture.js --dot` 输出当前源码的逐文件有向图。用 `npm test -- test:architecture` 检查允许的层间方向、无法解析的本地模块和循环的具体边。[可执行检查](../scripts/check-architecture.js) 与[反例和现状检查](../test/architecture.test.js)同源。[已有循环清单](../test/architecture-cycles.json)登记遗留依赖，新增循环或已经解决却仍在清单中的边都会使检查失败。旧债的登记不表示已获架构批准。
+用 `node scripts/check-architecture.js --dot` 输出当前源码的逐文件有向图。用 `npm test -- test:architecture` 检查允许的层间方向、无法解析的本地模块和循环的具体边。[可执行检查](../scripts/check-architecture.js) 与[反例和现状检查](../test/architecture.test.js)同源。每一条生产源码循环都会使检查失败。基线登记已随最后两条循环消除。
 
 ## 模块、接口与状态所有权
 

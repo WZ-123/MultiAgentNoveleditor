@@ -52,4 +52,4 @@ try {
 
 const { files, edges, cycles, errors } = checkArchitecture();
 assert.deepEqual(errors, [], errors.join('\n'));
-console.log(`Architecture verified across ${files} modules and ${edges} local imports. Existing cyclic edges: ${cycles.length}.`);
+console.log(`Architecture verified across ${files} modules and ${edges} local imports. Cyclic edges: ${cycles.length}.`);
