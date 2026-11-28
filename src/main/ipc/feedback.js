@@ -1,5 +1,6 @@
 'use strict';
 
+const { safeIpc } = require('./safeIpc');
 const { ipcMain } = require('electron');
 const feedbackOutbox = require('../store/feedbackOutbox');
 const recentLogBuffer = require('../store/recentLogBuffer');
@@ -89,13 +90,6 @@ async function collectSanitizedSettings() {
   } catch {
     return null;
   }
-}
-
-function safeIpc(handler) {
-  return async (event, ...args) => {
-    try { return { ok: true, value: await handler(event, ...args) }; }
-    catch (err) { return { ok: false, error: err.message || String(err) }; }
-  };
 }
 
 function registerFeedbackIpc(getFeedbackSyncWorker) {

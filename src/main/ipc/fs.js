@@ -1,19 +1,10 @@
 'use strict';
 
+const { safeIpc } = require('./safeIpc');
 const { ipcMain, dialog, BrowserWindow } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const fsp = fs.promises;
-
-function safeIpc(handler) {
-  return async (event, ...args) => {
-    try {
-      return { ok: true, value: await handler(event, ...args) };
-    } catch (err) {
-      return { ok: false, error: err.message || String(err) };
-    }
-  };
-}
 
 function getWindow(event) {
   return BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow();

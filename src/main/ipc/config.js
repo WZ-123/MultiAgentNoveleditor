@@ -1,16 +1,10 @@
 'use strict';
 
+const { safeIpc } = require('./safeIpc');
 const { ipcMain } = require('electron');
 const secretsStore = require('../store/secrets');
 const appConfig = require('../store/appConfig');
 const skillsStore = require('../store/skills');
-
-function safeIpc(handler) {
-  return async (event, ...args) => {
-    try { return { ok: true, value: await handler(event, ...args) }; }
-    catch (err) { return { ok: false, error: err.message || String(err) }; }
-  };
-}
 
 function assertGeneralAppPatchAllowed(patch) {
   if (
