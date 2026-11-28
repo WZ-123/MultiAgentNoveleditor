@@ -12,7 +12,7 @@ async function run() {
   const novelData = require('../src/main/store/novelData');
   const { readJson, writeJson } = require('../src/main/store/jsonStore');
   const { hash } = require('../src/main/codex-runtime/contracts');
-  const { readResource } = require('../src/main/mcp/novelResources');
+  const { listResourceDescriptors, readResource } = require('../src/main/mcp/novelResources');
   const { prepareChanges, applyPrepared, recoverIncompleteTransactions } = require('../src/main/mcp/mutationService');
 
   const novel = await novels.createNovel({ title: '事务测试', dir: path.join(tmp, 'novel') });
@@ -69,6 +69,45 @@ async function run() {
   }));
   assert.equal(timelineEvent.status, 'committed');
   assert.match((await readResource(entry, 'timeline:event:black-tide-01')).content, /黑潮抵达外港/u);
+
+  // Legacy numeric IDs share their text reference, and must keep their on-disk type.
+  const timelineFile = path.join(entry.dir, 'timeline/events.jsonl');
+  const neighbor = { id: 'other', event: '邻近旧记录', extra: { source: 7 } };
+  await fsp.writeFile(timelineFile, [neighbor, { id: 0, event: '旧零号记录' }].map(row => JSON.stringify(row)).join('\n') + '\n');
+  const zeroRef = 'timeline:event:0';
+  assert((await listResourceDescriptors(entry, { kinds: ['timeline'] })).some(row => row.resourceRef === zeroRef));
+  assert.equal((await novelData.listTimeline(entry.dir, { validateRecords: true }))[1].id, 0);
+  for (const id of [0, '0']) {
+    assert.equal((await novelData.readTimelineEvent(entry.dir, id)).id, 0);
+    await assert.rejects(novelData.appendTimelineEvent(entry.dir, { id }), /already exists/);
+    assert.equal((await novelData.updateTimelineEvent(entry.dir, id, { description: '已修改' })).id, 0);
+    const resource = await readResource(entry, zeroRef);
+    const preparedZero = await prepareChanges(entry, {
+      reason: '修订零号记录', changes: [{ resourceRef: zeroRef, baseHash: resource.sourceHash, mode: 'replace', content: { id, description: '保留数字身份' } }],
+    });
+    assert.equal(JSON.parse(preparedZero.preview[0].after).id, 0);
+    const receipt = await applyPrepared(entry, preparedZero);
+    const saved = await readResource(entry, zeroRef);
+    assert.equal(JSON.parse(saved.content).id, 0);
+    assert.equal(receipt.resources[0].afterHash, saved.sourceHash);
+    assert.equal((await fsp.readFile(timelineFile, 'utf8')).split('\n')[0], JSON.stringify(neighbor));
+  }
+  const empty = await novelData.appendTimelineEvent(entry.dir, { id: '', description: '自动编号' });
+  const missing = await novelData.appendTimelineEvent(entry.dir, { description: '缺少编号' });
+  assert.match(empty.id, /^evt/u);
+  assert.match(missing.id, /^evt/u);
+  assert.notEqual(empty.id, missing.id);
+  const createdZero = await novelData.replaceTimeline(entry.dir, [{ id: 0, event: '重放零号' }, { id: '', title: '旧事件' }, { title: '未分配身份的旧事件' }]);
+  assert.equal(createdZero[0].id, 0);
+  assert.equal((await novelData.readTimelineEvent(entry.dir, '0')).id, 0);
+  assert.equal(await novelData.readTimelineEvent(entry.dir, ''), null);
+  assert.equal(await novelData.readTimelineEvent(entry.dir), null);
+  await assert.rejects(novelData.updateTimelineEvent(entry.dir, '', {}), /id required/);
+  await assert.rejects(novelData.updateTimelineEvent(entry.dir, undefined, {}), /id required/);
+  await fsp.writeFile(timelineFile, [{ id: 0, description: '旧版' }, { id: '0', description: '新版' }].map(row => JSON.stringify(row)).join('\n') + '\n');
+  const deduped = await novelData.dedupeTimeline(entry.dir);
+  assert.deepEqual(deduped.removedIds, [0]);
+  assert.deepEqual(deduped.deduped.map(row => row.id), ['0']);
 
   const beforeStale = await readResource(entry, 'chapter:chapter-001.md');
   const stalePrepared = await prepareChanges(entry, { reason: '陈旧版本测试', changes: [{ resourceRef: 'chapter:chapter-001.md', baseHash: beforeStale.sourceHash, mode: 'replace', content: '不应写入。' }] });
