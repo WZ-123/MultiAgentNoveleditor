@@ -481,7 +481,7 @@ function registerNovelIpc() {
     active.controller.abort(new DOMException('用户已取消角色补全', 'AbortError'));
     return { cancelled: true, runId };
   }));
-  ipcMain.handle('mana:novel:enrichCharacters', safeIpc(async (_e, { id, fanworkName, characterIds, runId }) => {
+  ipcMain.handle('mana:novel:enrichCharacters', safeIpc(async (event, { id, fanworkName, characterIds, runId, progressRequestId }) => {
     const np = await novelsStore.pathsFor(id);
     let characters = await novelData.listCharacters(np.root);
     if (!characters.length) {
@@ -515,9 +515,15 @@ function registerNovelIpc() {
     enrichmentRuns.set(id, { runId: resolvedRunId, controller });
     try {
 
-    // Progress callback emits events via eventBus so renderer can subscribe
+    const report = clientEvents.progressReporter(event, progressRequestId);
+    const selectedIds = new Set(characters.map(character => character.id));
+    const phases = new Set(['searching', 'fetching', 'extracting', 'review', 'success', 'failed', 'skipped']);
     let progressQueue = Promise.resolve();
     const onProgress = (evt) => {
+      if (evt.status === 'start') report?.({ status: 'start', total: characters.length });
+      else if (selectedIds.has(evt.characterId) && phases.has(evt.status)) {
+        report?.({ characterId: evt.characterId, status: evt.status });
+      }
       progressQueue = progressQueue.then(() => eventBus.emit({
         runId: resolvedRunId,
         subagentId: 'character-enricher',

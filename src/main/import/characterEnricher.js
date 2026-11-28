@@ -90,12 +90,13 @@ async function enrichCharacters(characters, worldOutput, userLang = 'zh-CN', opt
   const tasks = characters.map((ch) => async () => {
     assertNotAborted(abortSignal);
     if (ch.isOriginal !== false) {
-      onProgress?.({ charName: ch.name || ch.id || '?', status: 'skipped', message: '原创角色，跳过补全' });
+      onProgress?.({ characterId: ch.id, charName: ch.name || ch.id || '?', status: 'skipped', message: '原创角色，跳过补全' });
       return { ch, merged: null, status: 'skipped' };
     }
     if (!ch.name) return { ch, merged: null, status: 'no-name' };
-    try { return await require('./nativeCharacterResearch').researchCharacter(ch, routing, { route, abortSignal, onProgress }); }
-    catch (error) { assertNotAborted(abortSignal); onProgress?.({ charName: ch.name, status: 'failed', message: error.message }); return { ch: { ...ch, _enrichmentError: error.message }, merged: null, status: 'failed' }; }
+    const report = (event) => onProgress?.({ ...event, characterId: ch.id });
+    try { return await require('./nativeCharacterResearch').researchCharacter(ch, routing, { route, abortSignal, onProgress: report }); }
+    catch (error) { assertNotAborted(abortSignal); report({ charName: ch.name, status: 'failed', message: error.message }); return { ch: { ...ch, _enrichmentError: error.message }, merged: null, status: 'failed' }; }
   });
   const results = await _runWithConcurrency(tasks, concurrency, abortSignal);
 

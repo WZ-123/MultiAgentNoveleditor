@@ -101,7 +101,7 @@ export function CharacterEnrichPanel({ novelId, characters, onClose, onComplete,
   useEffect(() => {
     if (!mana?.novel?.active) return;
     mana.novel.active().then((active) => {
-      if (active?.dir) {
+      if (active?.dir && active.id === novelId) {
         mana.fs.readJson(`${active.dir}/world/meta.json`, null)
           .then((meta) => {
             if (meta?.possibleFanworkOf && meta.possibleFanworkOf !== 'null' && meta.possibleFanworkOf !== '原创作品') {
@@ -111,55 +111,29 @@ export function CharacterEnrichPanel({ novelId, characters, onClose, onComplete,
           .catch(() => {});
       }
     }).catch(() => {});
-  }, [mana]);
+  }, [mana, novelId]);
 
-  // Subscribe to runtime progress events
-  useEffect(() => {
-    if (!mana?.runtime?.on || !runId) return;
-    const unsub = mana.runtime.on('agent:event', (payload) => {
-      if (payload.runId !== runId) return;
-      if (payload.subagentId !== 'character-enricher') return;
-      const { charName, status, message, total, successCount, failCount } = payload.data || {};
-
-      if (status === 'start' && total) {
-        setLogs((prev) => [...prev, `开始补全 ${total} 个角色`]);
-        setSummary({ total, done: 0, success: 0, fail: 0 });
-      } else if (status === 'complete') {
-        setLogs((prev) => [...prev, message || `完成: ${successCount} 成功, ${failCount} 失败`]);
-        setSummary((s) => s ? { ...s, done: s.total } : s);
-        setRunning(false);
-        setCompletionNotice({ successCount: successCount || 0, failCount: failCount || 0, message: message || `完成: ${successCount} 成功, ${failCount} 失败` });
-        // Extraction completion is not a saved review. Refreshing the parent
-        // here unmounts this panel and loses the still-pending review callback.
-      } else if (charName && charName !== '_all') {
-        setCharStatus((prev) => ({
-          ...prev,
-          ...(() => {
-            const matching = Object.values(prev).find((item) => item.name === charName);
-            const key = matching?.id || charName;
-            return { [key]: { ...(matching || { id: key, name: charName }), status: status || 'pending', message: (message || '').split('\n')[0] } };
-          })(),
-        }));
-        // Split multi-line messages into separate log entries for readability
-        const basePrefix = `[${charName}] ${STATUS_LABEL[status] || status}`;
-        if (message && message.includes('\n')) {
-          setLogs((prev) => [...prev, `${basePrefix}:`, ...message.split('\n').map((ln) => `  ${ln}`)]);
-        } else {
-          setLogs((prev) => [...prev, `${basePrefix}${message ? ': ' + message : ''}`]);
-        }
-        if (status === 'success' || status === 'failed' || status === 'skipped') {
-          setSummary((s) => s ? { ...s, done: s.done + 1, success: status === 'success' ? s.success + 1 : s.success, fail: status === 'failed' || status === 'skipped' ? s.fail + 1 : s.fail } : s);
-        }
-      } else if (charName === '_all' && message) {
-        if (message.includes('\n')) {
-          setLogs((prev) => [...prev, ...message.split('\n')]);
-        } else {
-          setLogs((prev) => [...prev, message]);
-        }
-      }
-    });
-    return unsub;
-  }, [mana, runId]);
+  function showProgress({ characterId, status, total }) {
+    if (status === 'start') {
+      setLogs((prev) => [...prev, `开始补全 ${total} 个角色`]);
+      setSummary({ total, done: 0, success: 0, fail: 0 });
+      return;
+    }
+    const phase = status === 'review' ? 'success' : status;
+    const card = characters.find(item => item.id === characterId);
+    if (!card || !STATUS_LABEL[phase]) return;
+    setCharStatus((prev) => ({
+      ...prev, [characterId]: { ...prev[characterId], status: phase, message: '' },
+    }));
+    setLogs((prev) => [...prev, `[${card.name}] ${STATUS_LABEL[phase]}`]);
+    if (['success', 'failed', 'skipped'].includes(phase)) {
+      setSummary((previous) => previous && ({
+        ...previous, done: previous.done + 1,
+        success: previous.success + Number(phase === 'success'),
+        fail: previous.fail + Number(phase !== 'success'),
+      }));
+    }
+  }
 
   // Auto-scroll log to bottom
   useEffect(() => {
@@ -189,13 +163,9 @@ export function CharacterEnrichPanel({ novelId, characters, onClose, onComplete,
     });
     try {
       const selectedArray = Array.from(selectedIds);
-      // Generate runId BEFORE the IPC call so the useEffect subscription
-      // has the matching runId when progress/completion events arrive.
-      // Events fired during enrichment are dropped if runId is still ''.
       const expectedRunId = `enrich-${novelId || ''}-${Date.now()}`;
       setRunId(expectedRunId);
-      const result = await mana.novel.enrichCharacters(novelId, fanworkName.trim() || undefined, selectedArray, expectedRunId);
-      // The IPC result survives events emitted before the effect subscribes.
+      const result = await mana.novel.enrichCharacters(novelId, fanworkName.trim() || undefined, selectedArray, expectedRunId, showProgress);
       // Bind failures by identity so same-named cards retain separate outcomes.
       setCharStatus((prev) => {
         const next = { ...prev };
@@ -205,6 +175,7 @@ export function CharacterEnrichPanel({ novelId, characters, onClose, onComplete,
         }
         return next;
       });
+      setSummary((previous) => previous && ({ ...previous, done: previous.total }));
       setRunning(false);
       if (result.reviewId) setReviewId(result.reviewId);
       setCompletionNotice({ successCount: result.written || 0, failCount: result.failures?.length || 0, message: result.needReview ? '已准备候选事实，逐项审阅后保存。' : `正式保存 ${result.written || 0}/${result.total || 0} 个角色；字段冲突 ${result.conflicts?.length || 0}，保存失败 ${result.failures?.length || 0}${result.cancelled ? '（已取消）' : ''}` });
