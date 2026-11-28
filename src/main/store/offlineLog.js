@@ -212,7 +212,7 @@ async function enforceQuota(maxBytes) {
 // Local IPC logs describe operations already committed to this same disk. They
 // are acknowledged without executing them a second time. Legacy summaries lack
 // that proof and must never become overwrite payloads.
-const { ResourceLockService } = require('../mcp/resourceLockService');
+const { ResourceLockService } = require('./resourceLockService');
 const syncLocks = new ResourceLockService();
 async function syncEntry(novelId, entryId) {
   if (!novelId) throw new Error('offline sync requires a bound novel');
