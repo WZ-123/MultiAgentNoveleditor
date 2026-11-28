@@ -1,6 +1,7 @@
 'use strict';
 // Delivery checks for the actual native diff. The dialogue remains the author;
 // the host freezes bytes and asks the existing read-only reviewer for an opinion.
+const { requiresRoleplayCandidate } = require('./writingScope');
 const crypto = require('node:crypto');
 const { readResource, parseResourceRef } = require('../mcp/novelResources');
 const { citationCatalogue, makeReviewSchema, resolveReview, reviewInput } = require('./narrativeReviewJobs');
@@ -33,7 +34,7 @@ async function reviewNativeCandidate(service, run, evidence, {controller = new A
   };
   const sources = [];
   const dependencies = [];
-  const roleplay=require('./roleplaySession').requiresCandidate(run,evidence.map(e=>e.resourceRef))?await require('../store/roleplaySessions').get(run.roleplay?.id):null;
+  const roleplay=requiresRoleplayCandidate(run,evidence.map(e=>e.resourceRef))?await require('../store/roleplaySessions').get(run.roleplay?.id):null;
   const refs = [...new Set([...evidence.map(change => change.resourceRef), 'style:memory', ...(roleplay?.sources||[]).filter(s=>s.hash).map(s=>s.resourceRef), ...observedReadRefs(run.items), ...(run.taskConstraints.requiredReadResourceRefs || [])])].sort();
   try {
     for (const ref of refs) {

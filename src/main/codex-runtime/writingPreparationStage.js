@@ -2,6 +2,7 @@
 
 // A small handoff adapter for the existing run, one-shot executor and patch
 // preparation tool. No candidate store, scheduler, approval or writer lives here.
+const { requiresRoleplayCandidate } = require('./writingScope');
 const { contractError, hash } = require('./contracts');
 const runs = require('../store/chatRuns');
 const { readResource } = require('../mcp/novelResources');
@@ -169,7 +170,7 @@ async function commitInput(service, run) {
 async function assertCommitCandidate(run, evidence) {
   if (!run.preparationStage) {
     const refs=evidence.map(e=>e.resourceRef);
-    if(typeof run.requestText==='string'&&evidence.some(e=>e.resourceRef.startsWith('chapter:')&&typeof e.afterContent==='string'&&e.afterContent.trim())&&!require('./roleplaySession').requiresCandidate(run,refs))throw contractError('正文必须先调用 prepare_novel_patch 完成全文审查、完整旧稿修订和复审；使用工具返回的最终 patch，不能直接写入初稿。','postwrite_preparation_required');
+    if(typeof run.requestText==='string'&&evidence.some(e=>e.resourceRef.startsWith('chapter:')&&typeof e.afterContent==='string'&&e.afterContent.trim())&&!requiresRoleplayCandidate(run,refs))throw contractError('正文必须先调用 prepare_novel_patch 完成全文审查、完整旧稿修订和复审；使用工具返回的最终 patch，不能直接写入初稿。','postwrite_preparation_required');
     return;
   }
   if (run.interruptionRequested || run.preparationStage.phase !== 'native_commit') throw contractError('当前阶段不允许提交', 'preparation_commit_not_active');

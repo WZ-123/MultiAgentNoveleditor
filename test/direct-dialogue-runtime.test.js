@@ -1,4 +1,5 @@
 'use strict';
+const { requiresRoleplayCandidate } = require('../src/main/codex-runtime/writingScope');
 const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
 const os=require('node:os');
@@ -46,10 +47,10 @@ async function main(){
    const run=await start('roleplay-maintenance','修改角色卡人设',{executionMode:'roleplay'});
    assert.equal(run.taskConstraints.operation,'unspecified');assert.equal(run.taskConstraints.memoryUpdateRequired,false);
    require('../src/main/codex-runtime/writingScope').assertWriteScope(run.taskConstraints,['character:a','world:lore','character-memory:a']);
-   assert.equal(rp.requiresCandidate(run,['character:a','world:lore']),false);
-   assert.equal(rp.requiresCandidate(run,[ref]),false);
+   assert.equal(requiresRoleplayCandidate(run,['character:a','world:lore']),false);
+   assert.equal(requiresRoleplayCandidate(run,[ref]),false);
    assert.deepEqual(await rp.completeCandidateEvidence(run,[{resourceRef:ref,afterContent:'用户指定的替换正文'}]),[{resourceRef:ref,afterContent:'用户指定的替换正文'}]);
-   run.taskConstraints.operation='roleplay';assert.equal(rp.requiresCandidate(run,[ref]),true);
+   run.taskConstraints.operation='roleplay';assert.equal(requiresRoleplayCandidate(run,[ref]),true);
    assert.deepEqual(await rp.completeCandidateEvidence(run,[{resourceRef:'character:a',afterContent:'人设'}]),[{resourceRef:'character:a',afterContent:'人设'}]);
    await assert.rejects(rp.completeCandidateEvidence(run,[{resourceRef:ref,afterContent:'越权正文'}]),{code:'roleplay_scope_denied'});
    await finish(run);

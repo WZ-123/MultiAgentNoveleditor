@@ -4,6 +4,14 @@ const {normalizeTaskConstraints}=require('./taskLedger');
 const {contractError}=require('./contracts');
 const sameSet=(a,b)=>a.length===b.length&&a.every(ref=>b.includes(ref));
 
+// Selection makes enactment available; only an actual/declared enactment owns its prose.
+// Exact chapter maintenance must not be forced to invent a scene or participants.
+function requiresRoleplayCandidate(run, refs) {
+  const sessionId = run?.roleplay?.id;
+  if (!sessionId && run?.taskConstraints?.operation !== 'roleplay') return false;
+  return refs.some(ref => ref.startsWith('chapter:') || (sessionId && ref.startsWith('character-memory:')));
+}
+
 function assertWriteScope(constraints,refs) {
   if(refs.length&&['read_only','chat_only'].includes(constraints.savePolicy))throw contractError('本次请求只读或只在聊天作答，不能修改项目资源','task_write_not_requested');
   const allowed=constraints.allowedWriteResourceRefs||[];
@@ -36,4 +44,4 @@ async function bindCandidateScope(entry,constraints,{participantCharacterRefs,re
   assertWriteScope(next,resourceRefs);
   return next;
 }
-module.exports={assertWriteScope,bindCandidateScope};
+module.exports={assertWriteScope,bindCandidateScope,requiresRoleplayCandidate};

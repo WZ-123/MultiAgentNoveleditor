@@ -3,6 +3,7 @@
 // Local host/MCP rendezvous. This schedules one read-only inference for an
 // immutable source bundle, not a retry of the writing turn. Failed jobs cache
 // their failure too. No novel mutation or approval travels through this channel.
+const { requiresRoleplayCandidate } = require('./writingScope');
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const crypto=require('node:crypto');
@@ -62,7 +63,7 @@ async function reviewCandidate(service,run,material,{signal,assertCurrent,onStar
     sources:resources.map(source=>({resourceRef:source.resourceRef,kind:source.kind,hash:source.sourceHash,content:source.content,...(source.styleProfile?{styleProfile:source.styleProfile}:{})})),citations:citationCatalogue(resources),priorMemories:run.memoryBaselines||{},priorFindings:priorFindings.map(({sourceSnapshots,...finding})=>finding)};
   const history=run.preparationStage.postwrite?.revisions||[];
   bundle.previousDrafts=history.length?[{contents:history.at(-1).previousContents}]:[];
-  if(require('./roleplaySession').requiresCandidate(run,targets)){const session=await require('../store/roleplaySessions').get(run.roleplay?.id);bundle.roleplay={revision:session.candidate?.revision,events:session.events,perceptions:session.perceptions||[],plotPlan:session.plotPlan||[],plotProgress:session.plotProgress||[],rounds:session.rounds,participants:session.participants};}
+  if(requiresRoleplayCandidate(run,targets)){const session=await require('../store/roleplaySessions').get(run.roleplay?.id);bundle.roleplay={revision:session.candidate?.revision,events:session.events,perceptions:session.perceptions||[],plotPlan:session.plotPlan||[],plotProgress:session.plotProgress||[],rounds:session.rounds,participants:session.participants};}
   const response=await service.runOneShot({text:reviewInput(bundle),identityInstructions:narrativeReviewInstructions,outputSchema:makeReviewSchema(bundle),abortSignal:signal,readOnly:true,purpose:'writing_candidate_review',parentRunId:run.runId,route:run.route,onStarted});
   assertCurrent();
   const report=resolveReview(JSON.parse(response.text),bundle);report.coveredResourceRefs=targets;
@@ -233,7 +234,7 @@ function attachJobHost(service) {
               await service._syncDeclaredRequirements(parent);
               parent.taskConstraints=await require('./writingScope').bindCandidateScope(parent.entry,parent.taskConstraints,{participantCharacterRefs:material.participantCharacterRefs,resourceRefs:material.expectedResources.map(item=>item.resourceRef)});
               if(material.narrativePerspective)parent.taskConstraints.narrativePerspective=material.narrativePerspective;
-              if(!require('./roleplaySession').requiresCandidate(parent,material.expectedResources.map(r=>r.resourceRef))&&(!parent.preparationStage||parent.preparationStage.phase==='readback_complete')){
+              if(!requiresRoleplayCandidate(parent,material.expectedResources.map(r=>r.resourceRef))&&(!parent.preparationStage||parent.preparationStage.phase==='readback_complete')){
                 if(parent.preparationStage){parent.preparationHistory=[...(parent.preparationHistory||[]),parent.preparationStage];parent.preparationStage=null;}
                 const stage=require('./writingPreparationStage');
                 const input=require('./ordinaryWriting').preparationInput({text:parent.requestText,editorContext:parent.editorContext},parent,[],[]);
