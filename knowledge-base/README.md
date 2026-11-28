@@ -69,6 +69,7 @@
 | 文档 | 负责的唯一主题 |
 | --- | --- |
 | [系统总览](system-overview.md) | 产品功能、模块边界和执行链 |
+| [架构治理记录](architecture-governance.md) | 逐文件依赖图、状态归属、重构决策、验证证据和待确认事项 |
 | [运行契约](codex-native-runtime-contract.md) | 聊天、工具、原生补丁、批准与完成的共同语义 |
 | [数据与编辑器](data-and-editor.md) | 项目身份、磁盘布局、编辑器保存、资源映射 |
 | [模型接入](model-config-v8.md) | 配置、验证、激活和供应商兼容 |
