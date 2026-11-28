@@ -1,8 +1,8 @@
 'use strict';
+const { prepareAutomatic } = require('../../src/main/codex-runtime/roleplaySession');
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const automatic = require('../../src/main/codex-runtime/automaticRoleplay');
 const narrative = require('../../src/main/codex-runtime/narrativeState');
 const creation = require('../../src/main/codex-runtime/roleplayCreation');
 
@@ -68,7 +68,7 @@ async function completedParent(protocolVersion) {
     }
     parent.theatres.push({ id: scene.id, status: 'fragment_ready', session: child });
   }
-  await automatic.prepare({
+  await prepareAutomatic({
     s: parent, run: { items: [], taskConstraints: {} }, controller: new AbortController(),
     live() {}, async checkpoint() {},
     service: { async runOneShot() { assert.fail('accepted scenes should not invoke a model'); } },

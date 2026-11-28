@@ -25,7 +25,7 @@ async function draft({prior,service,route,save,writeBody,deadlineAt,requireCompl
  const fullScope='优先写成完整第81回，4100至6200汉字。事实只取已接受事件与冻结前80回，不能补造未发生的关键回答、选择、秘密或未来结果。可以取舍、压缩重复询问、组织场景、展开有据内心与关系，并选择章回叙述落点。世界中的悬念未解不等于章回不能收束，但必须形成因果、转折、照应和完整阅读容量，不能截断问话或解释未知来凑字。保留有效旧稿和人物直接对白，不写梗概或审计说明，不使用记忆中的旧81回或后40回。若现有材料确实不足成一回，返回replay及具体行动缺口，不能伪造补齐。';
  const effectiveScope=scopeOverride||(requireComplete?fullScope+' 先前作者所说必须先改变家庭安排只是可调整的创作方案，不是用户硬性终点，不能自行升级为拒写条件。完整一回不要求解决所有悬念；可用已有选择、关系与认识变化形成转折、照应和章末落点。可以用前80回已确立的经历有机照应当前处境，但不能虚构新回忆或让人物获知未投递秘密。此前保留的短稿只是一部分，须结合当前已接受'+s.round+'轮的全部记录重新组织。若现有材料能形成有质量的一整回，应直接写出正文；同时不得为凑数反复盘问、描写光影或解释未知。':scope);
  const response=await service.runOneShot({text:JSON.stringify({...creation.packet(snap),checkpointDraftScope:effectiveScope}),identityInstructions:s.instructionSnapshot.author,outputSchema:creation.writerSchemaFor(snap),readOnly:true,isolatedIdentity:true,purpose:'roleplay_author',route,deadlineAt,maxTurns:8,identityDialogue:async response=>{
-  const value=JSON.parse(response.text);require('../src/main/codex-runtime/roleplaySession').validateShape(value,creation.writerSchemaFor(snap));
+  const value=JSON.parse(response.text);require('../src/main/codex-runtime/roleplayProtocol').validateShape(value,creation.writerSchemaFor(snap));
   if(value.kind==='read'){assert(++reads<=3,'writer read budget exceeded');return JSON.stringify({readResult:creation.readRecorder(s,snap,value.readRequest)});}
   if(requireComplete&&value.kind==='replay'){final={content:'',reviewPassed:false,chapterComplete:false,needsEnactment:value.feedback,...receipt};await save('chapter-material-gap.json',final);return null;}
   assert.equal(value.kind,'draft','accepted-prefix draft must not request a new enactment');assert(value.content.trim());

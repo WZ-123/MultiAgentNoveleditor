@@ -1,4 +1,5 @@
 'use strict';
+const { prepareAutomatic } = require('../../src/main/codex-runtime/roleplaySession');
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -105,7 +106,7 @@ test('resume promotes the durable child exactly once on either side of the paren
   for (const boundary of ['child', 'legacy-ready-marker', 'parent']) {
     const options = fixture();
     let persisted;
-    await assert.rejects(automatic.prepare({
+    await assert.rejects(prepareAutomatic({
       ...options,
       async executeTheatre(host, run, child) {
         await options.executeTheatre(host, run, child);
@@ -125,7 +126,7 @@ test('resume promotes the durable child exactly once on either side of the paren
     assert.equal(persisted.narrativeState.journal.length, accepted ? 1 : 0);
     assert.equal(persisted.passageParts.filter(part => part.kind === 'theatre').length, accepted ? 1 : 0);
 
-    await automatic.prepare({
+    await prepareAutomatic({
       ...options,
       s: persisted,
       async executeTheatre() { assert.fail('a completed child should not execute again'); },
@@ -144,7 +145,7 @@ test('resume repairs a legacy fragment whose parent projection was never merged'
     { id: 'theatre-existing', kind: 'theatre', index: 0, sceneId: 'talk', content: '' },
   ];
   options.executeTheatre = async () => assert.fail('a completed child should not execute again');
-  await automatic.prepare(options);
+  await prepareAutomatic(options);
   checkAcceptedParent(options.s);
   assert.equal(options.s.passageParts.find(part => part.kind === 'theatre').id, 'theatre-existing');
 });
@@ -188,7 +189,7 @@ test('standard passage publishes the preceding actor’s receipt using accepted 
       assert.equal(await call.identityDialogue(response), null);
       return response;
     };
-    await automatic.prepare(options);
+    await prepareAutomatic(options);
     const actual = await store.get(options.s.id);
     assert.equal(actual.automaticPrepared, true);
     assert.equal(actual.narrativeState.journal.length, 2);

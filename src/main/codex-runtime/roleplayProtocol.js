@@ -175,4 +175,16 @@ function memoryEvidenceIssues(value,input){
  const known=new Set((input.perceptions||[]).map(p=>p.id)),own=new Set((input.ownResponsesAndResults||[]).map(p=>p.proposalId)),baseline=new Set((input.subjectiveBaseline||[]).map(f=>f.id));
  return value.entries.flatMap((e,i)=>!e.summary.trim()||!(e.sourcePerceptionIds.length+e.sourceProposalIds.length)||e.sourcePerceptionIds.some(id=>!known.has(id))||e.sourceProposalIds.some(id=>!own.has(id))||e.supersedes.some(id=>!baseline.has(id))||e.sourceProposalIds.length&&(!['emotion','intention'].includes(e.basis)||e.category==='factsKnown')?[`entries.${i}：事实只引用本人实际perceptions；proposalId仅支持emotion/intention且不能用于factsKnown；认识修正只引用本人旧基线，保留有效长期变化。`]:[]);
 }
-module.exports={validateProgressEvidence,stateChangeSchema,sourceReadSchema,memoryEvidenceIssues,reviewSchemaFor,object,string,bool,array,refs,choice,setupSchema,prepareSchema,actorSchema,actorSchemaFor,authorSchema,resolutionSchema,reviewSchema,reconcilePlan,validatePlan,bindParticipant,bindResponse,validateDirections,personalSourceIds,materialize,publish,appendEvents,plotProgress};
+function validateShape(value,schema){
+ if(schema.type==='array'&&schema.minItems!=null&&value?.length<schema.minItems)throw new Error('roleplay_invalid_array_length');
+ if(schema.type==='array'&&schema.maxItems!=null&&value?.length>schema.maxItems)throw new Error('roleplay_invalid_array_length');
+ if(schema.enum&&!schema.enum.includes(value))throw new Error('roleplay_invalid_enum');
+ if(schema.type==='object'){
+  if(!value||typeof value!=='object'||Array.isArray(value)||schema.required.some(k=>!Object.hasOwn(value,k))||Object.keys(value).some(k=>!Object.hasOwn(schema.properties,k)))throw new Error('roleplay_invalid_object');
+  for(const [key,child]of Object.entries(schema.properties))validateShape(value[key],child);
+ }else if(schema.type==='array'){
+  if(!Array.isArray(value))throw new Error('roleplay_invalid_array');for(const item of value)validateShape(item,schema.items);
+ }else if(schema.type==='integer'){if(!Number.isSafeInteger(value)||(schema.minimum!=null&&value<schema.minimum))throw new Error('roleplay_invalid_integer');
+ }else if(typeof value!==schema.type)throw new Error('roleplay_invalid_type');
+}
+module.exports={validateShape,validateProgressEvidence,stateChangeSchema,sourceReadSchema,memoryEvidenceIssues,reviewSchemaFor,object,string,bool,array,refs,choice,setupSchema,prepareSchema,actorSchema,actorSchemaFor,authorSchema,resolutionSchema,reviewSchema,reconcilePlan,validatePlan,bindParticipant,bindResponse,validateDirections,personalSourceIds,materialize,publish,appendEvents,plotProgress};

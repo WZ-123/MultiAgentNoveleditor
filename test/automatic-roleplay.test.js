@@ -1,19 +1,21 @@
 'use strict';
+const { prepareAutomatic, resumeTheatre } = require('../src/main/codex-runtime/roleplaySession');
+const { summary } = require('../src/main/codex-runtime/roleplayProgress');
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path'),os=require('node:os');
 const auto=require('../src/main/codex-runtime/automaticRoleplay');
 test('new parent continuation repairs only a rejected child direction and preserves old evidence',()=>{
  const prior={id:'old-child',ownerRunId:'old-parent:theatre:s',routeIdentity:{modelId:'same'},generation:1,round:1,events:[{id:'e',round:1}],perceptions:[],participants:[{characterRef:'character:a',selfFacts:[{id:'known'}]}],personalBaselineReviewed:true,rounds:[{number:1,resolved:true,sceneAfter:'原状态',plotProgressAfter:[]},{number:2,directions:[{id:'bad'}],personalInputReview:{decision:'revise',feedback:'只删额外指导',issues:[{targetId:'bad',revisionGoal:'删额外指导'}]}}],outputs:{'direct:2':{}},calls:[],plotPlan:[],feedback:[],needsReplay:true,replayFromRound:2,status:'paused',error:'只删额外指导'};
  const before=structuredClone(prior),parent={routeIdentity:{modelId:'same'},userDirections:['只重做本场指导，保留前轮']},run={runId:'new-parent:theatre:s'};
- const next=auto.resumeTheatre(prior,run,parent);assert.notEqual(next.id,prior.id);assert.equal(next.ownerRunId,run.runId);assert.equal(next.round,1);assert.deepEqual(next.events,prior.events);assert.equal(next.rounds.length,1);assert.equal(next.participants[0].selfFacts[0].id,'known');assert.equal(next.needsReplay,false);assert(next.feedback.includes(parent.userDirections[0]));assert.deepEqual(prior,before);
- assert.equal(auto.resumeTheatre(next,run,parent),next);assert.throws(()=>auto.resumeTheatre(prior,run,{...parent,routeIdentity:{modelId:'changed'}}),{code:'automatic_checkpoint_invalid'});
+ const next=resumeTheatre(prior,run,parent);assert.notEqual(next.id,prior.id);assert.equal(next.ownerRunId,run.runId);assert.equal(next.round,1);assert.deepEqual(next.events,prior.events);assert.equal(next.rounds.length,1);assert.equal(next.participants[0].selfFacts[0].id,'known');assert.equal(next.needsReplay,false);assert(next.feedback.includes(parent.userDirections[0]));assert.deepEqual(prior,before);
+ assert.equal(resumeTheatre(next,run,parent),next);assert.throws(()=>resumeTheatre(prior,run,{...parent,routeIdentity:{modelId:'changed'}}),{code:'automatic_checkpoint_invalid'});
  const req=require('../src/main/codex-runtime/plotRequirements'),incoming=req.forScene(req.bind({requirements:[]},['原场'],['character:a']),0,2);
  const pending={...structuredClone(prior),protocolVersion:6,needsReplay:false,rounds:[{number:1,resolved:true,sceneAfter:'原状态',plotProgressAfter:[]},{number:2,prepared:true,directions:[{id:'old-contract-direction'}],proposals:{}}]};
- const rebound=auto.resumeTheatre(pending,{...run,inheritedPlotRequirements:incoming},parent);assert.equal(rebound.plotRequirements.id,incoming.id);assert.equal(rebound.forcePrepareOnNextRound,true);assert.equal(rebound.rounds.length,1);assert.deepEqual(rebound.events,prior.events);assert.equal(pending.rounds.length,2);
+ const rebound=resumeTheatre(pending,{...run,inheritedPlotRequirements:incoming},parent);assert.equal(rebound.plotRequirements.id,incoming.id);assert.equal(rebound.forcePrepareOnNextRound,true);assert.equal(rebound.rounds.length,1);assert.deepEqual(rebound.events,prior.events);assert.equal(pending.rounds.length,2);
  const revoked={id:'old-goal',origin:'user',mandatory:true,sourceQuote:'筹备密谈',goal:'筹备密谈',completionCriteria:'开始准备',dependencies:[]};
  const retained={id:'other-goal',origin:'director',mandatory:false,sourceQuote:'',goal:'到门外看看',completionCriteria:'踏出门口',dependencies:[revoked.id]};
  const oldProgress=[{nodeId:revoked.id,status:'completed',eventIds:['e']}];
  const scopedParent={...parent,automaticReplayDirectionScenes:{1:'different-scene'},feedback:parent.userDirections};
- const contracted=auto.resumeTheatre({...pending,plotPlan:[revoked,retained],plotProgress:oldProgress},{...run,automaticSceneId:'s',inheritedPlotRequirements:incoming},scopedParent);
+ const contracted=resumeTheatre({...pending,plotPlan:[revoked,retained],plotProgress:oldProgress},{...run,automaticSceneId:'s',inheritedPlotRequirements:incoming},scopedParent);
  assert.deepEqual(contracted.plotPlan,[{...retained,dependencies:[]}]);
  assert.deepEqual(contracted.events,prior.events);
  assert(!contracted.feedback.includes(parent.userDirections[0]));
@@ -78,7 +80,7 @@ test('automatic solo chapter needs no character cards; stopped passage resumes w
   controller=new AbortController();await rp.execute(service,run,s,controller);assert.equal(s.status,'ready',s.error);assert.equal(s.passageParts.length,1);assert.equal(s.theatres.length,0);assert.equal(s.postwrite.revisionCount,1);assert(!calls.some(o=>/actor|interaction_plan/u.test(o.purpose)));
   const original=service.runOneShot;service.runOneShot=async o=>{if(o.purpose==='automatic_standard_part')return {text:JSON.stringify({scope:{...JSON.parse(o.text).activeScope,previousTextHash:'stale'},appendText:'迟到片段。'})};return original(o);};
   const stale=await rp.createSession(run);await rp.execute(service,run,stale,new AbortController());assert.equal(stale.errorCode,'automatic_passage_invalid');assert.equal(stale.passageParts.length,0);assert.equal(stale.candidate,null);
-  const unknown=await rp.createSession(run);unknown.automaticProtocolVersion=999;await rp.execute(service,run,unknown,new AbortController());assert.equal(unknown.errorCode,'automatic_protocol_unavailable');assert.equal(unknown.candidate,null);assert.equal(rp.summary(unknown).canContinue,false);
+  const unknown=await rp.createSession(run);unknown.automaticProtocolVersion=999;await rp.execute(service,run,unknown,new AbortController());assert.equal(unknown.errorCode,'automatic_protocol_unavailable');assert.equal(unknown.candidate,null);assert.equal(summary(unknown).canContinue,false);
  }finally{await fs.rm(temp,{recursive:true,force:true});}
 });
 
@@ -87,7 +89,7 @@ test('automatic plan repairs in the same isolated identity, preserving invalid q
  const s={context:{actors:[{characterRef:'character:a',card:{content:'{"name":"甲"}'}},{characterRef:'character:b',card:{content:'{"name":"乙"}'}}],sharedSources:[]},taskConstraints:{narrativePerspective:{mode:'limited',focusCharacterRef:'character:a'}},participants:[],requestText:'甲乙交谈。',events:[],perceptions:[],rounds:[],outputs:{},feedback:[],id:'parent'};
  let options;
  const stopped=Error('after plan');
- await assert.rejects(()=>auto.prepare({service:{async runOneShot(o){if(o.purpose!=='automatic_interaction_plan')throw stopped;options=o;const invalid={interactions:[{...scene,requestQuote:'“交谈”（依据）'}]};const reply=await o.identityDialogue({text:JSON.stringify(invalid)});assert(reply.includes('requestQuote'));assert.equal(await o.identityDialogue({text:JSON.stringify({interactions:[scene]})}),null);return {text:JSON.stringify({interactions:[scene]})};}},run:{runId:'r'},s,controller:new AbortController(),live(){},async checkpoint(){}}),e=>e===stopped);
+ await assert.rejects(()=>prepareAutomatic({service:{async runOneShot(o){if(o.purpose!=='automatic_interaction_plan')throw stopped;options=o;const invalid={interactions:[{...scene,requestQuote:'“交谈”（依据）'}]};const reply=await o.identityDialogue({text:JSON.stringify(invalid)});assert(reply.includes('requestQuote'));assert.equal(await o.identityDialogue({text:JSON.stringify({interactions:[scene]})}),null);return {text:JSON.stringify({interactions:[scene]})};}},run:{runId:'r'},s,controller:new AbortController(),live(){},async checkpoint(){}}),e=>e===stopped);
  assert.equal(s.planningAttempts.length,1);assert.equal(options.maxTurns,3);assert.equal(options.isolatedIdentity,true);assert.equal(options.readOnly,true);assert(!options.text.includes('card'));assert.equal(s.automaticPlan.interactions[0].id,'s');
 });
 

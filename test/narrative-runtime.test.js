@@ -1,4 +1,7 @@
 'use strict';
+const { prepareAutomatic } = require('../src/main/codex-runtime/roleplaySession');
+const { currentSources, sourceDependencies } = require('../src/main/codex-runtime/roleplaySources');
+const { summary } = require('../src/main/codex-runtime/roleplayProgress');
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
 const rp=require('../src/main/codex-runtime/roleplaySession'),n=require('../src/main/codex-runtime/narrativeState');
 const interruptedRound=8;
@@ -358,7 +361,7 @@ test('precise automatic replay restores source membership and prevents retired r
    session.context.deferredChapterRefs=[...(session.context.deferredChapterRefs||[]),deferredRef];
   }
   for(const session of [s,later.session])session.consumedSources=[...(session.consumedSources||[]),deferredRef];
-  assert(await rp.currentSources(s,entry));
+  assert(await currentSources(s,entry));
   const history=require('../src/main/store/chatHistory'),runs=require('../src/main/store/chatRuns'),store=require('../src/main/store/roleplaySessions');
   const thread=await history.createThread({novelId:entry.id,title:'重演来源边界'});
   await history.appendMessage(thread.id,{id:'replay-user',role:'user',content:s.requestText});
@@ -369,16 +372,16 @@ test('precise automatic replay restores source membership and prevents retired r
   const legacy=structuredClone(s);
   delete legacy.theatres[0].sourceBoundary;
   rp.applyContinuationReplay(legacy,{fromRound:1,feedback:'旧档重演'},true);
-  assert(rp.sourceDependencies(legacy).some(item=>item.resourceRef===sourceRef));
+  assert(sourceDependencies(legacy).some(item=>item.resourceRef===sourceRef));
   assert(!legacy.sourceDeliveries.some(receipt=>receipt.id===retired.id));
 
   rp.applyContinuationReplay(s,{fromRound:1,feedback:'修正第一场'},true);
-  assert(!rp.sourceDependencies(s).some(item=>item.resourceRef===sourceRef));
+  assert(!sourceDependencies(s).some(item=>item.resourceRef===sourceRef));
   assert.deepEqual(s.sourceDeliveries.filter(receipt=>receipt.id===kept.id),[kept]);
   assert(!s.sourceDeliveries.some(receipt=>receipt.id===retired.id));
   await data.writeChapterWithMeta(entry.dir,'chapter-000.md','后场独用设定已变。',{}, {baseContent:'后场独用设定。'});
   await data.writeChapterWithMeta(entry.dir,'chapter-00.md','新延迟资料。',{}, {baseContent:'旧延迟资料。'});
-  assert(await rp.currentSources(s,entry));
+  assert(await currentSources(s,entry));
   await rp.execute(service,run,s,new AbortController());
   assert.equal(s.status,'ready',s.error);
   assert(!s.sourceDeliveries.some(receipt=>receipt.id===retired.id));
@@ -392,7 +395,7 @@ test('precise automatic replay restores source membership and prevents retired r
   const previousChild=prior.theatres[0].session;
   const resumed=await rp.inherit(service,nextRun,{replayArgs});
   assert(resumed);
-  assert(!rp.sourceDependencies(resumed).some(item=>item.resourceRef===sourceRef));
+  assert(!sourceDependencies(resumed).some(item=>item.resourceRef===sourceRef));
   assert.equal(resumed.theatres.length,1);
   service.activeRuns.set(nextRun.runId,nextRun);
   await rp.execute(service,nextRun,resumed,new AbortController());
@@ -600,7 +603,7 @@ test('historical originals remain frozen and readable without sending the whole 
   const context=await build(entry,run,{includeDefaults:true,selectedCharactersOnly:true,freezeHistoricalChapters:true}),s={context,sources:context.sharedSources.map(x=>({resourceRef:x.resourceRef,hash:x.hash||null}))};
   assert.equal(context.sharedSources.filter(x=>x.kind==='chapter'&&x.exists!==false).length,3);assert.deepEqual(runtime.compactContext(context).sharedSources.filter(x=>x.kind==='chapter'&&x.exists!==false).map(x=>x.resourceRef).sort(),['chapter:chapter-002.md','chapter:chapter-003.md']);
   assert.equal((await runtime.readForDirector(s,{entry},{resourceRefs:['chapter:chapter-001.md'],cursor:0}))[0].content,'第1回原文。');
-  assert.equal(await rp.currentSources(s,entry),true);await data.writeChapterWithMeta(entry.dir,'chapter-001.md','历史已改变。',{}, {baseContent:'第1回原文。'});assert.equal(await rp.currentSources(s,entry),false);
+  assert.equal(await currentSources(s,entry),true);await data.writeChapterWithMeta(entry.dir,'chapter-001.md','历史已改变。',{}, {baseContent:'第1回原文。'});assert.equal(await currentSources(s,entry),false);
   const earlier=await build(entry,{...run,taskConstraints:{targetResourceRefs:['chapter:chapter-002.md']}},{includeDefaults:true,selectedCharactersOnly:true,freezeHistoricalChapters:true});assert(!earlier.sharedSources.some(x=>x.resourceRef==='chapter:chapter-003.md'));assert.deepEqual(earlier.recentChapterRefs,['chapter:chapter-001.md','chapter:chapter-002.md']);
   const buildHistorical=options=>build(entry,{...run,...options},{includeDefaults:true,selectedCharactersOnly:true,freezeHistoricalChapters:true});
   const implicit=await buildHistorical({editorResourceRef:'chapter:chapter-002.md',taskConstraints:{}});
@@ -752,7 +755,7 @@ test('an unnamed cast remains discoverable across 16 and 17 cards without loadin
   assert.deepEqual(new Set(mixedCast.map(actor=>actor.characterRef)),new Set(['character:guest-1','character:guest-17']));
   assert.equal(mixedCast.find(actor=>actor.characterRef==='character:guest-17').role,'当值门房');
   const autoRun={...run,executionMode:'auto_roleplay',requestText:'来客甲01和当值的那位门房交谈。'},auto=await rp.createSession(autoRun),stop=new Error('planner reached');
-  await assert.rejects(require('../src/main/codex-runtime/automaticRoleplay').prepare({s:auto,run:autoRun,controller:new AbortController(),live(){},async checkpoint(){},service:{async runOneShot(options){
+  await assert.rejects(prepareAutomatic({s:auto,run:autoRun,controller:new AbortController(),live(){},async checkpoint(){},service:{async runOneShot(options){
    assert.equal(options.purpose,'automatic_interaction_plan');
    assert(options.text.includes('character:guest-17'));assert(options.text.includes('当值门房'));
    throw stop;
@@ -772,10 +775,10 @@ test('resume checks older chapters after actual reads and excludes new directory
   await runtime.readForDirector(s,run,{resourceRefs:[consumed],cursor:0});
   await data.writeCharacter(entry.dir,{id:'new',name:'新角色'});
   await data.writeChapterWithMeta(entry.dir,'chapter-002.md','未使用的旧章改动。',{}, {baseContent:'第2回原文。'});
-  assert.equal(await rp.currentSources(s,entry),true);
+  assert.equal(await currentSources(s,entry),true);
   await assert.rejects(runtime.readForDirector(s,run,{resourceRefs:[unread],cursor:0}),{code:'roleplay_sources_changed'});
   await data.writeChapterWithMeta(entry.dir,'chapter-001.md','已使用的旧章改动。',{}, {baseContent:'第1回原文。'});
-  assert.equal(await rp.currentSources(s,entry),false);
+  assert.equal(await currentSources(s,entry),false);
  }finally{await fs.rm(temp,{recursive:true,force:true});}
 });
 
@@ -854,7 +857,7 @@ test('rejected directory-cast candidate can bind a later author note to an accep
   await history.appendMessage(thread.id,{id:'original-user',role:'user',content:s.requestText});
   await history.appendMessage(thread.id,{id:'original-assistant',role:'assistant',content:'候选被拒',runtimeTaskRunId:run.runId});
   s.conversationId=thread.id;s.revision++;await store.save(s);
-  await runs.save({...run,entry:undefined,conversationId:thread.id,status:'completed',userRejection:true,roleplay:rp.summary(s)});
+  await runs.save({...run,entry:undefined,conversationId:thread.id,status:'completed',userRejection:true,roleplay:summary(s)});
   const next={...run,runId:'continued',conversationId:thread.id,requestText:followup,roleplay:null};
   const inherited=await rp.inherit(service,next);
   assert.equal(inherited.continuationOf.sessionId,s.id);
@@ -904,7 +907,7 @@ test('opening count cannot publish a half-correct result or bypass contradictory
    assert.equal(s.narrativeState.revision,0);
    assert(!calls.some(call=>call.purpose==='roleplay_setup_personal'||call.purpose==='roleplay_actor'));
    if(options.conflictingOpeningCount)assert(!calls.some(call=>call.purpose==='roleplay_setup'));
-   assert.equal(rp.summary(s).canContinue,!options.conflictingOpeningCount);
+   assert.equal(summary(s).canContinue,!options.conflictingOpeningCount);
   }finally{await fs.rm(result.temp,{recursive:true,force:true});}
  }
 });
@@ -947,7 +950,7 @@ test('two parent continuations gate the same unfinished opening without repeatin
    await history.appendMessage(thread.id,{id:owner.runId+'-user',role:'user',content:owner.requestText});
    await history.appendMessage(thread.id,{id:owner.runId+'-assistant',role:'assistant',content:'开场核验时中断',runtimeTaskRunId:owner.runId});
    await store.save(session);
-   await runs.save({...owner,entry:undefined,status:'interrupted',roleplay:rp.summary(session)});
+   await runs.save({...owner,entry:undefined,status:'interrupted',roleplay:summary(session)});
   }
   const original={...run,conversationId:thread.id,roleplay:null};
   const checkpoint={...openingCheckpoint,conversationId:thread.id,revision:result.s.revision+1,status:'interrupted'};
@@ -971,7 +974,7 @@ test('two parent continuations gate the same unfinished opening without repeatin
    }};
    recovered=await rp.inherit(service,owner);
    assert.equal(recovered.pendingNarrative.opening.id,pending.id);
-   assert(rp.sourceDependencies(recovered).some(source=>source.resourceRef==='chapter:chapter-000.md'));
+   assert(sourceDependencies(recovered).some(source=>source.resourceRef==='chapter:chapter-000.md'));
    await rp.execute(service,owner,recovered,controller);
    if(ordinal<3){
     assert.equal(recovered.status,'interrupted');
@@ -1004,7 +1007,7 @@ test('successive user continuations receive fresh opening retries after exhauste
   async function record(owner,session){
    await history.appendMessage(thread.id,{id:owner.runId+'-user',role:'user',content:owner.requestText});
    await history.appendMessage(thread.id,{id:owner.runId+'-assistant',role:'assistant',content:'开场待修订',runtimeTaskRunId:owner.runId});
-   await store.save(session);await runs.save({...owner,entry:undefined,roleplay:rp.summary(session),status:'interrupted'});
+   await store.save(session);await runs.save({...owner,entry:undefined,roleplay:summary(session),status:'interrupted'});
   }
   let prior={...run,conversationId:thread.id,roleplay:null};
   const lastRejected=openingCheckpoint.pendingNarrative.opening;
@@ -1034,7 +1037,7 @@ test('successive user continuations receive fresh opening retries after exhauste
    if(attempt===1){
     assert.equal(resumed.status,'paused');
     assert.equal(resumed.narrativeState.revision,0);
-    owner.roleplay=rp.summary(resumed);
+    owner.roleplay=summary(resumed);
     await runs.save({...owner,entry:undefined,status:'running'});
     const host=rp.attachHost(service);
     try{
@@ -1063,7 +1066,7 @@ test('explicit global replay preserves the requested prefix before applying an a
   await store.save(prior);
   await history.appendMessage(thread.id,{id:'prior-user',role:'user',content:s.requestText});
   await history.appendMessage(thread.id,{id:'prior-assistant',role:'assistant',content:'等待确认重演范围',runtimeTaskRunId:run.runId});
-  await runs.save({...run,entry:undefined,conversationId:thread.id,status:'interrupted',roleplay:rp.summary(prior)});
+  await runs.save({...run,entry:undefined,conversationId:thread.id,status:'interrupted',roleplay:summary(prior)});
   const text='保留第一轮，从第二轮重演。第二轮甲不得透露账本位置。';
   const owner={...run,runId:'global-replay-parent',userMessageId:'replay-user',conversationId:thread.id,continuedFromRunId:run.runId,requestText:text,roleplay:null,status:'running'};
   await runs.save({...owner,entry:undefined});
@@ -1182,7 +1185,7 @@ test('global rewind retires only source deliveries from the superseded round',as
   assert(!runView.items.some(item=>item.id===second.id));
   assert(replay.calls.find(call=>call.runId===second.executionRunId).invalidated);
   assert(!Object.keys(replay.outputBindings).some(key=>key.startsWith('direct:2')));
-  assert(rp.sourceDependencies(replay).some(source=>source.resourceRef==='chapter:chapter-000.md'));
+  assert(sourceDependencies(replay).some(source=>source.resourceRef==='chapter:chapter-000.md'));
   assert.equal(deliveryFor(s,'chapter:chapter-000.md').id,second.id);
   deliveries.record(replay,runView,[second.result.structuredContent],{runId:'fresh-replay-read'});
   assert.equal(deliveryFor(replay,'chapter:chapter-000.md').executionRunId,'fresh-replay-read');
@@ -1208,7 +1211,7 @@ test('whole-scene and whole-chapter replay retire old source receipts and output
    assert(!runView.items.some(item=>ids.has(item.id)));
    assert(runView.items.some(item=>item.id==='prior-native-read'));
    assert.deepEqual(replay.outputBindings,{});
-   assert.deepEqual(rp.sourceDependencies(replay),rp.sourceDependencies(s));
+   assert.deepEqual(sourceDependencies(replay),sourceDependencies(s));
    assert.equal(replay.round,0);assert.deepEqual(replay.events,[]);
    assert(s.sourceDeliveries.length);assert(s.round>0);
    if(options.automatic)assert(replay.automaticHistory.at(-1).theatres.some(item=>item.session.sourceDeliveries?.length));
@@ -1223,7 +1226,7 @@ test('a stopped main turn before the theatre tool preserves the latest playable 
   const thread=await history.createThread({novelId:entry.id,title:'重演中再次修改'});
   const taskId='retarget-task';
   const note='第二场乙先把门关上。',latest='第二轮甲把账册留在门边。';
-  const first={...run,conversationId:thread.id,taskId,roleplay:rp.summary(s),status:'interrupted'};
+  const first={...run,conversationId:thread.id,taskId,roleplay:summary(s),status:'interrupted'};
   s.conversationId=thread.id;s.userDirections=[latest];s.feedback.push(latest);s.revision++;await store.save(s);
   const planning={...first,continuedFromRunId:first.runId,runId:'planning',userMessageId:'planning-user',turnId:'main-turn',roleplay:null,requestText:note,savedResources:[]};
   for(const item of [first,planning]){

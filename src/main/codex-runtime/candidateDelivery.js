@@ -64,7 +64,7 @@ async function reviewNativeCandidate(service, run, evidence, {controller = new A
   const narrativeSources=roleplay?.protocolVersion===7?new Set(require('./narrativeRuntime').relevantSources(roleplay,{admissions:[],changes:roleplay.narrativeState.journal.flatMap(j=>j.changes)}).map(s=>s.resourceRef)):null;
   const timelineWhole=evidence.some(e=>e.resourceRef==='timeline:all'),timelineEvents=evidence.some(e=>e.resourceRef.startsWith('timeline:event:'));
   const omittedProjections=[];
-  const retainedSources=roleplay?[...require('./roleplaySession').retainedSourceDependencies(roleplay)]:[];
+  const retainedSources=roleplay?[...require('./roleplaySources').retainedSourceDependencies(roleplay)]:[];
   const refs = [...new Set([...evidence.map(change => change.resourceRef), 'style:memory', ...retainedSources.filter(s=>s.hash).map(s=>s.resourceRef), ...observedReadRefs(run.items), ...(run.taskConstraints.requiredReadResourceRefs || [])])].sort();
   try {
     for (const ref of refs) {

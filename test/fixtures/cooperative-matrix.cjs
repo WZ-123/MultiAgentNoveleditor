@@ -1,4 +1,5 @@
 'use strict';
+const { summary } = require('../../src/main/codex-runtime/roleplayProgress');
 module.exports=async function({service,novel,temp,out,save,setCase,receipt}){
  const fs=require('node:fs/promises'),path=require('node:path');
  const rp=require('../../src/main/codex-runtime/roleplaySession'),profiles=require('../../src/main/import/styleProfile'),data=require('../../src/main/store/novelData');
@@ -34,7 +35,7 @@ module.exports=async function({service,novel,temp,out,save,setCase,receipt}){
   await save(name+'-input.json',{facts:s.events,perceptions:s.perceptions,request,styleHash:profiles.hash(styles[style]),requirements:run.taskConstraints});
   if(process.env.MANA_MATRIX_SEED_REVIEW==='1'){
    const original=JSON.parse(await fs.readFile(path.join(process.env.MANA_MATRIX_SEED_DIR,name+'-session.json'),'utf8'));
-   s.candidate={revision:1,contents:original.candidate.contents};s.candidateRevision=1;s.status='ready';s.phase='ready';run.roleplay=rp.summary(s);run.roleplayCandidateRevision=1;row.seededNaturalDraftFrom=path.join(process.env.MANA_MATRIX_SEED_DIR,name+'-session.json');row.compositionSource='recomputed if revision requested';await require('../../src/main/store/roleplaySessions').save(s);await facade._checkpointRun();
+   s.candidate={revision:1,contents:original.candidate.contents};s.candidateRevision=1;s.status='ready';s.phase='ready';run.roleplay=summary(s);run.roleplayCandidateRevision=1;row.seededNaturalDraftFrom=path.join(process.env.MANA_MATRIX_SEED_DIR,name+'-session.json');row.compositionSource='recomputed if revision requested';await require('../../src/main/store/roleplaySessions').save(s);await facade._checkpointRun();
   }else await rp.execute(facade,run,s,new AbortController());row.status=s.status;row.error=s.error;row.passed=s.status==='ready';
   if(row.passed){row.content=s.candidate.contents[s.chapterResourceRef];row.versions.push(row.content);await fs.writeFile(path.join(out,name+'.md'),row.content);}
   await save(name+'-session.json',s);await save('matrix-manifest.json',manifest);

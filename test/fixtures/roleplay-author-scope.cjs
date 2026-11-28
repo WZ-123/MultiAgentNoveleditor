@@ -1,4 +1,5 @@
 'use strict';
+const { summary } = require('../../src/main/codex-runtime/roleplayProgress');
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -152,7 +153,7 @@ test('author execution and restoration exclude cached private pages and old auto
       const store = require('../../src/main/store/roleplaySessions');
       await store.save(s);
       await assert.rejects(rp.candidateFor(run,s.id,4),{code:'roleplay_author_scope_recovery_required'});
-      run.roleplay = rp.summary(s);
+      run.roleplay = summary(s);
       run.taskConstraints.savePolicy = 'chat_only';
       await require('../../src/main/store/chatRuns').save({ ...run, entry: undefined, status: 'running' });
       const host = rp.attachHost(service);

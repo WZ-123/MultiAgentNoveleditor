@@ -248,7 +248,7 @@ class CodexSessionService extends EventEmitter {
     if(!chatHistory.getBranch(history).some(m=>m.runtimeTaskRunId===runId)&&this.threadRuns.get(conversationId)!==runId)throw contractError('演绎记录不在当前分支','roleplay_scope_denied');
     const session=await require('../store/roleplaySessions').get(run.roleplay?.id);
     if(!session)return null;
-    const roleplay=require('./roleplaySession');
+    const roleplay=require('./roleplayProgress');
     return {...roleplay.summary(session),...roleplay.recordPage(session,offset)};
   }
 

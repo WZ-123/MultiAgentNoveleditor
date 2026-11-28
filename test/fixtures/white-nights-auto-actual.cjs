@@ -1,4 +1,5 @@
 'use strict';
+const { currentSources } = require('../../src/main/codex-runtime/roleplaySources');
 // Real production automatic orchestration. Never populate events, perceptions,
 // setup, plans, actor proposals or memory outputs from archived source records.
 const fs=require('node:fs/promises'),path=require('node:path'),assert=require('node:assert/strict');
@@ -42,7 +43,7 @@ module.exports.run=async({service,novel,temp,out,save,win,receipt,setCase})=>{
  if(resumedFrom){
   const previous=JSON.parse(await fs.readFile(path.join(resumedFrom,'result.json'),'utf8'));assert.equal(previous.experiment.injectedRecords,false);assert.equal(previous.experiment.requestHash,creation.digest(request));assert.equal(s.novelId,novel.id);assert.equal(s.ownerRunId,name);
   assert(s.theatres?.length);assert(s.theatres.every(t=>t.status==='fragment_ready'||['paused','failed'].includes(t.session.status)&&(!t.session.needsReplay&&/^已完成12轮，场景尚未结束/u.test(t.session.error||'')||process.env.MANA_ACTUAL_LOCAL_CONTINUE==='1'&&(t.session.errorCode==='roleplay_direction_invalid'&&!t.session.rounds.at(-1)?.prepared||t.session.needsReplay&&t.session.replayFromRound===t.session.round+1&&t.session.rounds.at(-1)?.resolutionReviews?.at(-1)?.issues?.every(i=>i.owner==='actor')))),'resume needs a normal checkpoint or explicit current-proposal correction authorization');
-  assert(await rp.currentSources(s,novel),'actual source snapshot changed');receipt.experiment.resumedFrom=resumedFrom;receipt.experiment.resumedSessionHash=creation.digest(s);receipt.experiment.continuation=process.env.MANA_ACTUAL_LOCAL_CONTINUE==='1'?'User-authorized local actor correction from actual paused checkpoint; not source-record replay':'QA continuation of actual round-limit checkpoint; not source-record replay or human UI receipt';
+  assert(await currentSources(s,novel),'actual source snapshot changed');receipt.experiment.resumedFrom=resumedFrom;receipt.experiment.resumedSessionHash=creation.digest(s);receipt.experiment.continuation=process.env.MANA_ACTUAL_LOCAL_CONTINUE==='1'?'User-authorized local actor correction from actual paused checkpoint; not source-record replay':'QA continuation of actual round-limit checkpoint; not source-record replay or human UI receipt';
  }else{assert.equal(s.events.length,0);assert.equal(s.perceptions.length,0);assert.equal(s.rounds.length,0);assert.equal(s.outputs.setup,undefined);assert.equal(s.automaticPlan,undefined);}
  await save('initial-session.json',s);
  const host={activeRuns:new Map([[name,run]]),runRecords:new Map(),preparationControllers:new Map(),_emitEvent(){},_syncDeclaredRequirements:async()=>{},_checkpointRun:async()=>{await runs.save({...run,entry:undefined,workspace:undefined,version:(run.version=(run.version||0)+1)});await save('checkpoint.json',s);},runOneShot:service.runOneShot.bind(service)};

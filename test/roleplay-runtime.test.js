@@ -1,4 +1,6 @@
 'use strict';
+const { currentSources } = require('../src/main/codex-runtime/roleplaySources');
+const { summary } = require('../src/main/codex-runtime/roleplayProgress');
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
 const {identityResponse}=require('./fixtures/roleplay-v5');
 async function main(){
@@ -155,7 +157,7 @@ async function main(){
   assert.ok(accepted);assert.equal(pending.postwrite.phase,'completed');
   const oldBinding=pending.creationBinding, dialogue=structuredClone(pending.writerDialogue);
   assert.ok(oldBinding&&dialogue?.pages.length);
-  await runs.save({...original,entry:undefined,status:'interrupted',roleplay:rp.summary(pending)});
+  await runs.save({...original,entry:undefined,status:'interrupted',roleplay:summary(pending)});
   transform=null;
   const plain='继续未完成任务，保留已保存内容，只处理尚未完成的部分。';
   const cont={...original,runId:'memory-continue-'+protocolVersion,userMessageId:'resume-memory',requestText:plain,roleplay:null,continuedFromRunId:original.runId};
@@ -189,7 +191,7 @@ async function main(){
   assert.ok(requests.slice(changedStart).some(call=>call.purpose==='roleplay_author'));
 
   await history.appendMessage(thread.id,{id:'memory-candidate',role:'assistant',content:'等待正文确认',runtimeTaskRunId:cont.runId});
-  await runs.save({...cont,entry:undefined,status:'interrupted',roleplay:rp.summary(candidate),userRejection:true});
+  await runs.save({...cont,entry:undefined,status:'interrupted',roleplay:summary(candidate),userRejection:true});
   const retry={...cont,runId:'memory-rejected-retry-'+protocolVersion,continuedFromRunId:cont.runId,roleplay:null};
   const retrySession=await rp.inherit(service,retry);assert.ok(retrySession);
   assert.deepEqual(retrySession.previousCandidate,candidate.candidate);
@@ -206,10 +208,10 @@ async function main(){
   const history=require('../src/main/store/chatHistory'),thread=await history.createThread({novelId:novel.id,title:'恢复边界'});
   await history.appendMessage(thread.id,{id:'old-user',role:'user',content:'演绎'});await history.appendMessage(thread.id,{id:'old-assistant',role:'assistant',content:'等待继续',runtimeTaskRunId:'source-run'});
   const prior=structuredClone(ready);prior.id=require('node:crypto').randomUUID();prior.ownerRunId='source-run';prior.conversationId=thread.id;prior.status='interrupted';prior.roleplayProfile.modules.style='冻结表达配置';await store.save(prior);
-  await runs.save({...run,entry:undefined,runId:'source-run',conversationId:thread.id,roleplay:rp.summary(prior),status:'interrupted'});
+  await runs.save({...run,entry:undefined,runId:'source-run',conversationId:thread.id,roleplay:summary(prior),status:'interrupted'});
   const next={...run,runId:'next-run',conversationId:thread.id,userMessageId:'continue-user',continuedFromRunId:'source-run',roleplay:null};
   const inherited=await rp.inherit(service,next);assert.ok(inherited);assert.notEqual(inherited.id,prior.id);assert.equal(inherited.roleplayProfile.modules.style,'冻结表达配置');
-  assert.deepEqual(rp.summary(inherited).continuationOf,{sessionId:prior.id,round:prior.round,eventCount:prior.events.length});assert.match(inherited.historyNotice,/继承真实角色检查点/);
+  assert.deepEqual(summary(inherited).continuationOf,{sessionId:prior.id,round:prior.round,eventCount:prior.events.length});assert.match(inherited.historyNotice,/继承真实角色检查点/);
   const feedback='继续原任务，先回查被拒见闻的因果，不增加剧情。';
   const continuedWithFeedback=await rp.inherit(service,{...next,requestText:feedback});
   assert(continuedWithFeedback.userDirections.includes(feedback));assert(continuedWithFeedback.feedback.includes(feedback));
@@ -259,7 +261,7 @@ async function main(){
  });
  await test('legacy history, model changes and source changes cannot reuse a new protocol session',async()=>{
   await runs.save({...run,entry:undefined,runId:'legacy',status:'interrupted',roleplay:{id:ready.id}});const s=await rp.createSession({...run,continuedFromRunId:'legacy'});assert.match(s.historyNotice,/历史部分未计入/);assert.equal(s.protocolVersion,5);const countRun={...run,taskConstraints:{...run.taskConstraints,memoryParticipantCount:64}};assert.equal((await rp.createSession(countRun)).taskConstraints.memoryParticipantCount,64);
-  await data.writeCharacter(novel.dir,{id:'a',name:'甲',personality:'谨慎且疲倦'});assert.equal(await rp.currentSources(ready,novel),false);await assert.rejects(rp.candidateFor(run,ready.id,1),{code:'roleplay_sources_changed'});
+  await data.writeCharacter(novel.dir,{id:'a',name:'甲',personality:'谨慎且疲倦'});assert.equal(await currentSources(ready,novel),false);await assert.rejects(rp.candidateFor(run,ready.id,1),{code:'roleplay_sources_changed'});
  });
  await test('new continuation contract advances normal waiting without pausing or discarding multichannel perceptions',async()=>{
   let round=0;transform=(v,i,p)=>{if(p.sceneEnded){round++;v.continuation='next_round';v.blocker='等待下一轮另一人物回应';if(round===1){v.sceneEnded=false;v.plotProgress=v.plotProgress.map(n=>({...n,status:'active',eventIndexes:[]}));}const speech=v.outcomes.find(o=>o.perceptions.some(p=>p.channel==='hearing'));if(speech)speech.perceptions.push({recipient:speech.perceptions[0].recipient,channel:'sight',description:'看见对方开口',speechExcerpt:''});}return v;};

@@ -21,7 +21,7 @@ test('prompt output contract validates all supported constraints before callback
  assert.deepEqual(JSON.parse(output.text),valid);assert.equal(turns,3);assert.equal(threads,1);assert.equal(validated,1);assert(JSON.stringify(inputs[0]).includes('outputContract'));assert(JSON.stringify(inputs[1]).includes('invalid JSON'));assert(JSON.stringify(inputs[2]).includes('allowedValues'));
 });
 test('stable wire schema preserves semantic enums and original reference validation',async()=>{
- const {forRoute}=require('../src/main/codex-runtime/structuredOutputSchema'),{validateShape}=require('../src/main/codex-runtime/roleplaySession');
+ const {forRoute}=require('../src/main/codex-runtime/structuredOutputSchema'),{validateShape}=require('../src/main/codex-runtime/roleplayProtocol');
  const schema=id=>({type:'object',properties:{ref:{type:'string',enum:[id]},decision:{type:'string',enum:['accept','reject']}},required:['ref','decision'],additionalProperties:false});
  const a='event:12345678-1234-1234-1234-123456789abc',b='event:87654321-4321-4321-4321-cba987654321',original=schema(a),before=structuredClone(original),route={outputSchemaPolicy:1};
  assert.deepEqual(forRoute(original,route),forRoute(schema(b),route));assert.deepEqual(original,before);assert.equal(forRoute(original,{}),original);

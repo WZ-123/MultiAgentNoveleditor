@@ -1,4 +1,5 @@
 'use strict';
+const { sourceDependencies, consumeSources, refreshReplaySources } = require('./roleplaySources');
 // Standard passages hand off accepted state. Protocol 7 defers theatre prose
 // to one chapter writer; legacy sessions retain their per-theatre writers.
 const {contractError}=require('./contracts');
@@ -69,60 +70,6 @@ function emptyBoundary(s,index,next){
  // A planner's empty boundary cannot discard an explicit uncovered obligation.
  return !require('./plotRequirements').applicable(s.plotRequirements).some(r=>r.authority==='author'&&r.strength!=='open'&&r.temporal!=='established'&&!['prohibition','open'].includes(r.kind)&&r.source.sourceIndex===0&&(before&&r.source.end<=first||after&&r.source.start>=last));
 }
-function resumeTheatre(prior,childRun,parent){
- if(prior.ownerRunId===childRun.runId)return prior;
- const routeChanged=JSON.stringify(prior.routeIdentity)!==JSON.stringify(parent.routeIdentity),handoff=require('./narrativeHandoff');
- if(!prior.ownerRunId||routeChanged&&!handoff.allowed(prior,parent.routeIdentity,{authorized:!!parent.modelHandoff}))throw contractError('小剧场检查点身份或模型路线不一致','automatic_checkpoint_invalid');
- const rp=require('./roleplaySession'),next=routeChanged?handoff.fork(prior,{ownerRunId:childRun.runId,userMessageId:childRun.userMessageId,target:parent.routeIdentity,authorized:true}):clone(prior);
- next.id=require('node:crypto').randomUUID();next.ownerRunId=childRun.runId;next.userMessageId=childRun.userMessageId;next.generation=(prior.generation||0)+1;next.revision=0;
- if(narrative.enabled(next))next.narrativeState.branchId=next.id;
- next.continuationOf={sessionId:prior.id,round:prior.round,eventCount:prior.events.length};next.historyNotice='本次继承同一小剧场真实检查点；新标识隔离旧发布权限，实际保留与回退范围以当前事件和失效记录为准。';
- next.pendingReadHistory=prior.writerDialogue?.pages||[];next.writerDialogue=null;next.creationBinding=null;next.automaticRevisionCount=0;
- const direction=parent.userDirections?.at(-1);
- const target=parent.automaticReplayDirectionScenes?.[parent.userDirections?.length];
- if(direction&&(!target||target===childRun.automaticSceneId&&parent.feedback?.includes(direction))&&!next.feedback.includes(direction))next.feedback.push(direction);
- const incoming=childRun.inheritedPlotRequirements;
- if(incoming?.scope&&(incoming.id!==next.plotRequirements?.id||digest(incoming.scope)!==digest(next.plotRequirements?.scope||null))){
-  const plan=require('./roleplayProtocol').reconcilePlan(next,incoming);
-  const retainedNodes=new Set(plan.map(node=>node.id));
-  if(next.plotRequirements)next.plotRequirementsHistory=[...(next.plotRequirementsHistory||[]),clone(next.plotRequirements)];
-  next.plotRequirements=clone(incoming);next.plotPlan=plan;next.forcePrepareOnNextRound=true;
-  // A packet prepared against an old author contract cannot be published as
-  // if it had used the new one. Only the unpublished next round is invalidated.
-  if(!next.needsReplay&&next.rounds.some(r=>r.number>next.round))rp.rewindFromRound(next,next.round+1);
-  next.plotProgress=next.plotProgress.filter(progress=>retainedNodes.has(progress.nodeId));
- }
- if(next.needsReplay){
-  const r=prior.rounds.at(-1),review=r?.personalInputReview;
-  const fromRound=review?.decision==='revise'?rp.personalInputReplayRound(prior,r,review):next.replayFromRound;
-  if(review)next.feedback.push(JSON.stringify({review:review.feedback,corrections:review.issues.map(issue=>issue.revisionGoal)}));
-  rp.applyContinuationReplay(next,{...(fromRound?{fromRound}:{replay:true}),feedback:prior.error||'按实际核验问题修正小剧场，保留无关既有事实。'},true);
- }
- next.status='running';next.error=null;next.errorCode=null;next.pauseReason=null;
- return next;
-}
-function projectNarrativeRecords(s){
- // The parent uses chapter round numbers. Accepted child journals keep their local rounds and hashes.
- const offsets=new Map();
- let offset=0;
- for(const item of s.theatres||[]){
-  const child=item.session;
-  if(child.status!=='fragment_ready'||!child.narrativeState)continue;
-  const ownStart=child.narrativeSeed?.journal.length||0;
-  for(const entry of child.narrativeState.journal.slice(ownStart)){
-   if(!offsets.has(entry.id))offsets.set(entry.id,offset);
-  }
-  offset+=child.round;
- }
- const events=[],perceptions=[];
- for(const entry of s.narrativeState.journal){
-  const roundOffset=offsets.get(entry.id)||0;
-  const project=value=>roundOffset&&value.round>0?{...value,round:value.round+roundOffset}:value;
-  events.push(...entry.batch.events.map(project));
-  perceptions.push(...entry.batch.perceptions.map(project));
- }
- return {events,perceptions};
-}
 function mergeChildRecord(parent,child){
  const parentJournal=parent.narrativeState.journal,childJournal=child.narrativeState.journal;
  // Later passages may already extend this child during a resumed parent run.
@@ -136,7 +83,7 @@ function mergeChildRecord(parent,child){
   parent.narrativeState=clone(child.narrativeState);
   parent.narrativeState.branchId=parent.id;
  }
- Object.assign(parent,projectNarrativeRecords(parent));
+ Object.assign(parent,narrative.projectNarrativeRecords(parent));
  const people=new Map(parent.participants.map(person=>[person.characterRef,person]));
  for(const person of child.participants)if(!people.has(person.characterRef))people.set(person.characterRef,clone(person));
  parent.participants=[...people.values()];
@@ -174,70 +121,7 @@ function recoverPreparedRecord(s){
  s.phase='author';
  return true;
 }
-function sourceBoundary(s){
- return {
-  sources:s.sources.map(({resourceRef,hash})=>({resourceRef,hash})),
-  consumedSources:[...(s.consumedSources||[])],
-  deliveryIds:(s.sourceDeliveries||[]).map(receipt=>receipt.id),
-  actorRefs:s.context.actors.map(actor=>actor.characterRef),
-  sharedSourceRefs:s.context.sharedSources.map(source=>source.resourceRef),
- };
-}
-function restoreReplaySourceBoundary(s,item,child){
- if(!narrative.enabled(s))return;
- const boundary=item.sourceBoundary;
- let retainedIds;
- if(boundary){
-  const retainedDependencies=new Set([...boundary.consumedSources,...(child.consumedSources||[])]);
-  const refreshRefs=new Set((s.consumedSources||[]).filter(ref=>!retainedDependencies.has(ref)));
-  for(const session of [s,child]){
-   const shared=new Set(session===s?boundary.sharedSourceRefs:session.context.sharedSources.map(source=>source.resourceRef));
-   session.replayRefreshSourceRefs=(session.context.deferredChapterRefs||[]).filter(ref=>refreshRefs.has(ref)&&shared.has(ref)&&ref!==session.chapterResourceRef);
-  }
-  s.sources=clone(boundary.sources);
-  s.consumedSources=[...boundary.consumedSources];
-  retainedIds=new Set(boundary.deliveryIds);
-  const actors=new Set(boundary.actorRefs),shared=new Set(boundary.sharedSourceRefs);
-  s.context={...s.context,actors:s.context.actors.filter(actor=>actors.has(actor.characterRef)),sharedSources:s.context.sharedSources.filter(source=>shared.has(source.resourceRef))};
- }else{
-  // Older checkpoints cannot attribute parent writer reads to a specific side
-  // of this boundary. Keep frozen dependencies but only retain provable receipts.
-  retainedIds=new Set(s.theatres.slice(0,s.theatres.indexOf(item)).flatMap(previous=>(previous.session.sourceDeliveries||[]).map(receipt=>receipt.id)));
- }
- const acceptedReviews=new Set(child.narrativeState.journal.map(entry=>'state-review:'+entry.hash));
- const droppedExecutions=new Set(child.calls.filter(call=>call.invalidated||call.key?.startsWith('state-review:')&&!acceptedReviews.has(call.key)).map(call=>call.runId).filter(Boolean));
- const childReceipts=child.sourceDeliveries||[];
- const parentReceipts=s.sourceDeliveries||[];
- child.sourceDeliveries=childReceipts.filter(receipt=>!droppedExecutions.has(receipt.executionRunId));
- s.sourceDeliveries=parentReceipts.filter(receipt=>retainedIds.has(receipt.id));
- const childRetainedIds=new Set(child.sourceDeliveries.map(receipt=>receipt.id));
- s.retiredSourceDeliveryIds=[...new Set([...(s.retiredSourceDeliveryIds||[]),
-  ...parentReceipts.filter(receipt=>!retainedIds.has(receipt.id)&&!childRetainedIds.has(receipt.id)).map(receipt=>receipt.id),
-  ...childReceipts.filter(receipt=>!childRetainedIds.has(receipt.id)).map(receipt=>receipt.id),
- ])];
-}
-async function refreshReplaySources(s,entry){
- if(!s.replayRefreshSourceRefs?.length)return;
- const {readResource}=require('../mcp/novelResources');
- const updated=new Map();
- for(const resourceRef of s.replayRefreshSourceRefs){
-  const actual=await readResource(entry,resourceRef).catch(error=>{
-   if(error.code==='ENOENT'||error.details?.reason==='resource_not_found')return null;
-   throw error;
-  });
-  updated.set(resourceRef,actual?{...actual,hash:actual.sourceHash,mode:'content',offset:0}:{resourceRef,kind:'chapter',mode:'content',exists:false,hash:null,content:null});
- }
- s.sources=s.sources.map(source=>updated.has(source.resourceRef)?{resourceRef:source.resourceRef,hash:updated.get(source.resourceRef).hash}:source);
- s.context.sharedSources=s.context.sharedSources.map(source=>updated.get(source.resourceRef)||source);
- if(s.theatres){
-  for(const item of s.theatres)if(item.status==='running'&&item.sourceBoundary){
-   const retained=new Set(s.sources.map(source=>source.resourceRef));
-   item.sourceBoundary.sources=item.sourceBoundary.sources.map(source=>retained.has(source.resourceRef)&&updated.has(source.resourceRef)?{resourceRef:source.resourceRef,hash:updated.get(source.resourceRef).hash}:source);
-  }
- }
- s.replayRefreshSourceRefs=[];
-}
-async function prepare({service,run,s,controller,live,checkpoint,executeTheatre}){
+async function prepare({service,run,s,controller,live,checkpoint},runTheatre){
  if(s.automaticProtocolVersion==null&&!s.automaticPlan)s.automaticProtocolVersion=version;
  if(![4,5].includes(s.automaticProtocolVersion))throw contractError('自动写作片段协议已变化，请开始新章节尝试，历史结果保留','automatic_protocol_unavailable');
  if(s.retiredSourceDeliveryIds?.length&&run.items){
@@ -248,7 +132,6 @@ async function prepare({service,run,s,controller,live,checkpoint,executeTheatre}
  }
  if(s.automaticPrepared)return;
  await refreshReplaySources(s,run.entry);
- const rp=require('./roleplaySession');
  const cast=narrative.enabled(s)?require('./writingContext').castCandidates(s.context):s.context.actors.filter(a=>a.card&&a.card.exists!==false).map(a=>({characterRef:a.characterRef,name:actorName(a)}));
  const refs=cast.map(a=>a.characterRef);
  if(!s.automaticPlan&&refs.length<2){s.automaticPlan={interactions:[]};s.theatres=[];s.passageParts=[];await checkpoint();}
@@ -302,7 +185,7 @@ async function prepare({service,run,s,controller,live,checkpoint,executeTheatre}
   if(previousRepair&&(previousRepair.baseRevision!==s.narrativeState.revision||digest(previousRepair.scope)!==digest(scope)))throw contractError('片段返修的状态或边界已经变化，保留旧稿等待重新准备','automatic_passage_invalid');
   const currentAttempts=repairHistory.filter(repair=>repair.attemptOwnerRunId===run.runId||!repair.attemptOwnerRunId&&!s.continuationOf).length;
   if(currentAttempts>=2)throw contractError('本次执行的标准片段两次核验未通过，保留返修记录，可继续后再核对','narrative_delta_rejected');
-  const response=await service.runOneShot({identityInstructions:(narrative.enabled(s)?require('./roleplayNarrativePrompts').director_resolve+'\n标准片段的events与每项stateChanges必须各带quote，逐字引用appendText。本段新增变化用eventIndexes指向本段events；sourceIds只能引用输入中已有来源或已接受事件，不能把writerJobId、片段ID或scope哈希当来源。正文里人物本人实际经历的行走或变化应合理投递给本人，不能只投递他看见的别人。事件仅写本段确实发生的内容与分别感知；正文没有人物得到信息，就不为他投递；不预演下一小剧场。sourceDirectory不是原文；需要旧资料时用readRequest，不能同时交正文；无需补读时resourceRefs=[]、cursor=0。': '')+'你是当前片段的续写writer，操作是append_only。chapterReference中的整章要求仅作背景；本次只能追加当前边界之间尚未写出的内容，绝不能返回合并前文后的完整章。前文已结束本章时appendText为空。返回绑定本次边界的scope及appendText。',text:JSON.stringify({activeScope:scope,...(narrative.enabled(s)?{writerJobId:previousRepair?.writerJobId||s.id+':standard:'+index,narrativeState:view.narrativeState,...(previousRepair&&!unboundLimited?{revisionRequest:{previousValue:previousRepair.value,review:previousRepair.review,rejectedTargets:previousRepair.targets,instruction:'你仍负责原片段writer任务。只依据同一合法输入修正当前未接受候选的正文与状态交接，保留已有效正文，不改写前面已核验片段。补齐正文中人物实际获知的经历，不能为了过审删除有作用的过渡或给人物补未知事实。返回同一边界的完整结构，并重新接受独立核验。'}}:{})}:{}),chapterReference:s.requestText,plotRequirements:s.plotRequirements||null,writingContract:s.craftContract,referenceContext:narrative.enabled(s)?narrativeRuntime.compactContext(view.referenceContext):view.referenceContext,...(narrative.enabled(s)?{sourceDirectory:narrativeRuntime.sourceDirectory(view.referenceContext)}:{}),personalBaselines:view.personalBaselines,perspectiveNotice:view.perspectiveNotice,previousText:unboundLimited?'':priorText(),previousTheatre:previousView&&!unboundLimited?{scene:previousView.scene,recorder:previousView.recorder,personalBaselines:previousView.personalBaselines}:null,nextTheatre:unboundLimited&&next?{id:next.id,requestQuote:next.requestQuote}:next||null,instruction:next?'使用标准小说写法，只写从前段结尾到下一个小剧场开场前的完整低交互片段。可以写单人独白、心理、环境和必要概述；不预写该小剧场的交替对白，不重写已完成前文。若中间无需过渡，可以为空。':'使用标准小说写法，只写已完成前文之后直到本章结束的部分。没有前文时写本章完整的单人/低交互叙述。保持注意、情绪和人物状态承接，不重写已有小剧场，不补金句或强行总结；若场景结束就是本章结束可以为空。'}),outputSchema:standardSchema,...(narrative.enabled(s)?{maxTurns:4,identityDialogue:async response=>{live();const value=JSON.parse(response.text);rp.validateShape(value,standardSchema);if(!value.readRequest.resourceRefs.length){try{
+  const response=await service.runOneShot({identityInstructions:(narrative.enabled(s)?require('./roleplayNarrativePrompts').director_resolve+'\n标准片段的events与每项stateChanges必须各带quote，逐字引用appendText。本段新增变化用eventIndexes指向本段events；sourceIds只能引用输入中已有来源或已接受事件，不能把writerJobId、片段ID或scope哈希当来源。正文里人物本人实际经历的行走或变化应合理投递给本人，不能只投递他看见的别人。事件仅写本段确实发生的内容与分别感知；正文没有人物得到信息，就不为他投递；不预演下一小剧场。sourceDirectory不是原文；需要旧资料时用readRequest，不能同时交正文；无需补读时resourceRefs=[]、cursor=0。': '')+'你是当前片段的续写writer，操作是append_only。chapterReference中的整章要求仅作背景；本次只能追加当前边界之间尚未写出的内容，绝不能返回合并前文后的完整章。前文已结束本章时appendText为空。返回绑定本次边界的scope及appendText。',text:JSON.stringify({activeScope:scope,...(narrative.enabled(s)?{writerJobId:previousRepair?.writerJobId||s.id+':standard:'+index,narrativeState:view.narrativeState,...(previousRepair&&!unboundLimited?{revisionRequest:{previousValue:previousRepair.value,review:previousRepair.review,rejectedTargets:previousRepair.targets,instruction:'你仍负责原片段writer任务。只依据同一合法输入修正当前未接受候选的正文与状态交接，保留已有效正文，不改写前面已核验片段。补齐正文中人物实际获知的经历，不能为了过审删除有作用的过渡或给人物补未知事实。返回同一边界的完整结构，并重新接受独立核验。'}}:{})}:{}),chapterReference:s.requestText,plotRequirements:s.plotRequirements||null,writingContract:s.craftContract,referenceContext:narrative.enabled(s)?narrativeRuntime.compactContext(view.referenceContext):view.referenceContext,...(narrative.enabled(s)?{sourceDirectory:narrativeRuntime.sourceDirectory(view.referenceContext)}:{}),personalBaselines:view.personalBaselines,perspectiveNotice:view.perspectiveNotice,previousText:unboundLimited?'':priorText(),previousTheatre:previousView&&!unboundLimited?{scene:previousView.scene,recorder:previousView.recorder,personalBaselines:previousView.personalBaselines}:null,nextTheatre:unboundLimited&&next?{id:next.id,requestQuote:next.requestQuote}:next||null,instruction:next?'使用标准小说写法，只写从前段结尾到下一个小剧场开场前的完整低交互片段。可以写单人独白、心理、环境和必要概述；不预写该小剧场的交替对白，不重写已完成前文。若中间无需过渡，可以为空。':'使用标准小说写法，只写已完成前文之后直到本章结束的部分。没有前文时写本章完整的单人/低交互叙述。保持注意、情绪和人物状态承接，不重写已有小剧场，不补金句或强行总结；若场景结束就是本章结束可以为空。'}),outputSchema:standardSchema,...(narrative.enabled(s)?{maxTurns:4,identityDialogue:async response=>{live();const value=JSON.parse(response.text);require('./roleplayProtocol').validateShape(value,standardSchema);if(!value.readRequest.resourceRefs.length){try{
     if(Object.keys(value.scope).length!==Object.keys(scope).length||Object.entries(scope).some(([key,val])=>value.scope[key]!==val))throw contractError('标准片段边界不一致','automatic_passage_invalid');
     if(!value.appendText.trim()&&!value.events.length&&!value.stateChanges.length)return null;
     if(value.events.some(event=>!event.quote.trim()||!value.appendText.includes(event.quote)))throw contractError('标准片段事件缺少正文依据','automatic_passage_invalid');
@@ -311,9 +194,9 @@ async function prepare({service,run,s,controller,live,checkpoint,executeTheatre}
     if(!['automatic_passage_invalid','narrative_delta_invalid','narrative_state_stale','roleplay_invalid_delivery','roleplay_action_ownership'].includes(error.code))throw error;
     s.standardValidationAttempts=[...(s.standardValidationAttempts||[]),{key:repairKey,value:clone(value),error:error.message}];await checkpoint();
     return JSON.stringify({validationError:s.taskConstraints?.narrativePerspective?.mode==='omniscient'?error.message:'当前候选未通过结构或依据核验。',instruction:'你仍是原片段writer。只依据同一合法输入修正本候选并返回完整JSON；scope逐字保持原边界，保留有效正文。sourceIds只用已有来源/事件，不用writerJobId、片段ID或scope哈希；本段新变化用eventIndexes引用本段events，若无旧来源可用sourceIds=[]。previousValue和key对照合法当前状态，不编造引用。每项变化与事件都须有正文逐字quote。'});
-   }}const key=digest(value.readRequest);if(readCount++>=3||readKeys.has(key))throw contractError('标准片段补读重复或超过三页','roleplay_read_budget');if(value.appendText.trim()||value.events.length||value.stateChanges.length)throw contractError('补读不能同时发布正文和状态','automatic_passage_invalid');readKeys.add(key);const pages=narrativeRuntime.readSources({...s,context:view.referenceContext},value.readRequest);await rp.consumeSources(s,run.entry,pages);await checkpoint();deliveredDocuments.push(...pages);return JSON.stringify({readResult:pages});}}:{}),readOnly:true,isolatedIdentity:true,purpose:'automatic_standard_part',parentRunId:run.runId,route:run.route,abortSignal:controller.signal});live();
+   }}const key=digest(value.readRequest);if(readCount++>=3||readKeys.has(key))throw contractError('标准片段补读重复或超过三页','roleplay_read_budget');if(value.appendText.trim()||value.events.length||value.stateChanges.length)throw contractError('补读不能同时发布正文和状态','automatic_passage_invalid');readKeys.add(key);const pages=narrativeRuntime.readSources({...s,context:view.referenceContext},value.readRequest);await consumeSources(s,run.entry,pages);await checkpoint();deliveredDocuments.push(...pages);return JSON.stringify({readResult:pages});}}:{}),readOnly:true,isolatedIdentity:true,purpose:'automatic_standard_part',parentRunId:run.runId,route:run.route,abortSignal:controller.signal});live();
   if(narrative.enabled(s))require('./narrativeDeliveries').record(s,run,deliveredDocuments,response);
-  const value=JSON.parse(response.text);if(narrative.enabled(s))rp.validateShape(value,standardSchema);if(typeof value.appendText!=='string'||(!value.scope||Object.keys(value.scope).length!==Object.keys(scope).length||Object.entries(scope).some(([key,val])=>value.scope[key]!==val)))throw contractError('标准片段缺少同版边界或追加正文','automatic_passage_invalid');
+  const value=JSON.parse(response.text);if(narrative.enabled(s))require('./roleplayProtocol').validateShape(value,standardSchema);if(typeof value.appendText!=='string'||(!value.scope||Object.keys(value.scope).length!==Object.keys(scope).length||Object.entries(scope).some(([key,val])=>value.scope[key]!==val)))throw contractError('标准片段缺少同版边界或追加正文','automatic_passage_invalid');
   const part={id:s.id+':standard:'+index,kind:'standard',index,scope,content:value.appendText};
   if(narrative.enabled(s)){
    if(!value.appendText.trim()&&!value.events?.length&&!value.stateChanges?.length){s.passageParts.push(part);await checkpoint();return;}
@@ -355,7 +238,7 @@ async function prepare({service,run,s,controller,live,checkpoint,executeTheatre}
   const {start:sourceStart,end:sourceEnd}=locateScene(scene,s.requestText);
   const sceneScope={version:s.automaticProtocolVersion,chapterRequestHash:digest(s.requestText),start:sourceStart,end:sourceEnd,sourceText:s.requestText.slice(sourceStart,sourceEnd),constraintQuotes:scene.constraintQuotes};
   if(narrative.enabled(s))require('./writingScope').assertWriteScope({...s.taskConstraints,savePolicy:null,memoryUpdateRequired:false},[s.chapterResourceRef]);
-  const childRun={...run,agencyVersion:s.agencyVersion||0,narrativeStateVersion:narrative.enabled(s)?1:0,...(narrative.enabled(s)?{narrativeStateVersion:1,narrativeSeed:clone(s.narrativeState),narrativeSeedSources:rp.sourceDependencies(s),narrativeSeedChapters:s.context.sharedSources.filter(source=>s.context.deferredChapterRefs?.includes(source.resourceRef)),deferTheatreProse:true}:{}),runId:s.id+':theatre:'+scene.id,roleplay:null,fragmentOnly:true,parentChapterId:s.id,executionMode:'roleplay',creationArchitecture:'writer',items:[],preparationStage:null,requestText:`只演绎本章这个实际交互，然后由角色writer整合本场完整片段，不重写场外部分、不单独润色、不整理记忆。\n开场：${scene.entryState}\n结束条件：${scene.exitCondition}\n本场原始材料（仅此范围建立剧情节点，不演绎前后标准独白）：${sceneScope.sourceText}\n全章适用限制（不作为额外剧情节点）：${scene.constraintQuotes.join('\n')}`,taskConstraints:{...run.taskConstraints,...(narrative.enabled(s)?{targetResourceRefs:[s.chapterResourceRef]}:{}),participantCharacterRefs:scene.participantRefs,memoryParticipantCount:null,memoryScopeBound:false,requiredWriteResourceRefs:[],memoryUpdateRequired:false,atomicMemoryWithChapter:false}};
+  const childRun={...run,agencyVersion:s.agencyVersion||0,narrativeStateVersion:narrative.enabled(s)?1:0,...(narrative.enabled(s)?{narrativeStateVersion:1,narrativeSeed:clone(s.narrativeState),narrativeSeedSources:sourceDependencies(s),narrativeSeedChapters:s.context.sharedSources.filter(source=>s.context.deferredChapterRefs?.includes(source.resourceRef)),deferTheatreProse:true}:{}),runId:s.id+':theatre:'+scene.id,roleplay:null,fragmentOnly:true,parentChapterId:s.id,executionMode:'roleplay',creationArchitecture:'writer',items:[],preparationStage:null,requestText:`只演绎本章这个实际交互，然后由角色writer整合本场完整片段，不重写场外部分、不单独润色、不整理记忆。\n开场：${scene.entryState}\n结束条件：${scene.exitCondition}\n本场原始材料（仅此范围建立剧情节点，不演绎前后标准独白）：${sceneScope.sourceText}\n全章适用限制（不作为额外剧情节点）：${scene.constraintQuotes.join('\n')}`,taskConstraints:{...run.taskConstraints,...(narrative.enabled(s)?{targetResourceRefs:[s.chapterResourceRef]}:{}),participantCharacterRefs:scene.participantRefs,memoryParticipantCount:null,memoryScopeBound:false,requiredWriteResourceRefs:[],memoryUpdateRequired:false,atomicMemoryWithChapter:false}};
   if(s.plotRequirements){
    const contract=plotRequirements.forScene(s.plotRequirements,sourceStart,sourceEnd,scene.constraintQuotes);
    // An unspecified or relative scope inherits the scene explicitly targeted by this user turn.
@@ -375,16 +258,7 @@ async function prepare({service,run,s,controller,live,checkpoint,executeTheatre}
    childRun.inheritedScene={chapterResourceRef:s.chapterResourceRef,scene:scene.entryState,plotPlan:clone(s.plotPlan.filter(n=>n.requirementIds?.length&&n.requirementIds.every(id=>applicable.has(id))&&childRun.requestText.includes(n.sourceQuote)))};
   }
   childRun.automaticSceneId=scene.id;childRun.taskRequestText=childRun.requestText;childRun.explicitTaskConstraints={memoryUpdateRequired:false,atomicMemoryWithChapter:false};
-  const childHost={...service,activeRuns:new Map([[childRun.runId,childRun]]),runOneShot:service.runOneShot.bind(service),_emitEvent:()=>{},_checkpointRun:async()=>{live();await checkpoint();}};
-  const child=item?.session?resumeTheatre(item.session,childRun,s):await rp.createSession(childRun);
-  await refreshReplaySources(child,run.entry);child.fragmentOnly=true;child.parentChapterId=s.id;child.sceneScope=sceneScope;child.previousNarrativeText=priorText();
-  if(!item){item={id:scene.id,status:'running',session:child,...(narrative.enabled(s)?{sourceBoundary:sourceBoundary(s)}:{})};s.theatres.push(item);await checkpoint();}
-  else if(item.session!==child){item.session=child;item.status='running';await checkpoint();}
-  await (executeTheatre||rp.execute)(childHost,childRun,child,controller);live();
-  if(child.status!=='fragment_ready'){
-   item.status=child.status;await checkpoint();
-   throw contractError(child.error||'小剧场未完成，保留检查点',child.errorKind==='quota'?child.errorCode:'automatic_theatre_incomplete');
-  }
+  item=await runTheatre({childRun,item,sceneId:scene.id,sceneScope,priorText});
   await finishTheatre(item,index);
  }
  await standardPart(s.automaticPlan.interactions.length,null);
@@ -405,7 +279,7 @@ async function prepare({service,run,s,controller,live,checkpoint,executeTheatre}
  s.participants=[...participants.values()];
  if(narrative.enabled(s)){
   s.boundParticipantRefs=s.taskConstraints.participantCharacterRefs?.filter(ref=>ref.startsWith('character:'))||[];
-  Object.assign(s,projectNarrativeRecords(s));
+  Object.assign(s,narrative.projectNarrativeRecords(s));
  }else Object.assign(s,{events,perceptions});
  s.rounds=rounds;s.round=offset;s.ended=true;s.plotPlan=[];s.plotProgress=[];
  s.chapterResourceRef=s.taskConstraints.targetResourceRefs?.find(ref=>ref.startsWith('chapter:'))||s.chapterResourceRef||s.context.editorResourceRef;
@@ -442,4 +316,4 @@ function writerSequence(s,recorder){
   return {kind:part.kind,index:part.index,content,sceneId:part.sceneId,eventIds:(child?.events||[]).filter(e=>!seed.has(e.id)&&visible.has(e.id)).map(e=>e.id)};
  });
 }
-module.exports={version,planSchema,validatePlan,locateScene,planning,prepare,candidateParticipants,resumeTheatre,writerSequence,emptyBoundary,preparedRecordMissing,recoverPreparedRecord,projectNarrativeRecords,restoreReplaySourceBoundary};
+module.exports={version,planSchema,validatePlan,locateScene,planning,prepare,candidateParticipants,writerSequence,emptyBoundary,preparedRecordMissing,recoverPreparedRecord};

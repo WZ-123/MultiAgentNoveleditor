@@ -11,7 +11,7 @@ const readSchema=object({binding:string,eventIds:array(string),round:{type:'inte
 const writerSchema=object({kind:{type:'string',enum:['draft','read','replay']},content:string,feedback:string,fromRound:{type:'integer',minimum:0},readRequest:readSchema});
 function visibleInput(s,cast){
  if(s.protocolVersion===7&&s.chapterMode==='auto_roleplay'&&s.automaticPrepared&&s.narrativeState)
-  s={...s,...require('./automaticRoleplay').projectNarrativeRecords(s)};
+  s={...s,...require('./narrativeState').projectNarrativeRecords(s)};
  const input=require('./roleplayAuthorInput').authorInput({...s,authorInputVersion:2},cast);
  const perspective=s.taskConstraints.narrativePerspective||{};
  const omniscient=perspective.mode==='omniscient',focus=perspective.focusCharacterRef;

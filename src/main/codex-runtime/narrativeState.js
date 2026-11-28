@@ -138,4 +138,26 @@ function invalidateUnpublished(s,reason){
  // Already accepted external changes remain facts. Only unaccepted proposals
  // and their cached judgments lose publication authority in the new contract.
 }
-module.exports={WORLD_DOMAINS,MIND_DOMAINS,enabled,identity,create,register,prepare,project,actorView,readActor,directorView,mentalChanges,rebuild,rewind,invalidateUnpublished,digest,compatible,assertCompatible,implementationHash};
+function projectNarrativeRecords(s){
+ // The parent uses chapter round numbers. Accepted child journals keep their local rounds and hashes.
+ const offsets=new Map();
+ let offset=0;
+ for(const item of s.theatres||[]){
+  const child=item.session;
+  if(child.status!=='fragment_ready'||!child.narrativeState)continue;
+  const ownStart=child.narrativeSeed?.journal.length||0;
+  for(const entry of child.narrativeState.journal.slice(ownStart)){
+   if(!offsets.has(entry.id))offsets.set(entry.id,offset);
+  }
+  offset+=child.round;
+ }
+ const events=[],perceptions=[];
+ for(const entry of s.narrativeState.journal){
+  const roundOffset=offsets.get(entry.id)||0;
+  const project=value=>roundOffset&&value.round>0?{...value,round:value.round+roundOffset}:value;
+  events.push(...entry.batch.events.map(project));
+  perceptions.push(...entry.batch.perceptions.map(project));
+ }
+ return {events,perceptions};
+}
+module.exports={projectNarrativeRecords,WORLD_DOMAINS,MIND_DOMAINS,enabled,identity,create,register,prepare,project,actorView,readActor,directorView,mentalChanges,rebuild,rewind,invalidateUnpublished,digest,compatible,assertCompatible,implementationHash};

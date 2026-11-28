@@ -30,7 +30,7 @@ module.exports.run=async({service,novel,temp,out,save,win,receipt,setCase})=>{
      // Run the production selector/passage orchestration. Only the theatre
      // executor is replaced by a disclosed frozen-source recorder replay.
      run.roleplay=s;
-     await require('../../src/main/codex-runtime/automaticRoleplay').prepare({service:host,run,s,controller:new AbortController(),live:()=>{},checkpoint:async()=>{await save(mode+'-checkpoint.json',s);},executeTheatre:async(childHost,childRun,child,controller)=>{
+     await rp.prepareAutomatic({service:host,run,s,controller:new AbortController(),live:()=>{},checkpoint:async()=>{await save(mode+'-checkpoint.json',s);},executeTheatre:async(childHost,childRun,child,controller)=>{
       assert.equal(s.automaticPlan.interactions.length,1,'first-night frozen archive covers one continuous encounter only');
       const scene=s.automaticPlan.interactions.find(x=>childRun.runId.endsWith(':theatre:'+x.id));
       const scope='本场只覆盖与下列开场/结束条件对应的原作交互；前后独白交给标准writer，不重写前文。开场：'+scene.entryState+'；结束：'+scene.exitCondition;

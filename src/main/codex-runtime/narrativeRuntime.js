@@ -1,4 +1,6 @@
 'use strict';
+const { currentSources, consumeSources } = require('./roleplaySources');
+const { summary } = require('./roleplayProgress');
 const state=require('./narrativeState');
 const protocol=require('./roleplayProtocol');
 const store=require('../store/roleplaySessions');
@@ -35,25 +37,24 @@ async function review({service,run,s,controller,live,checkpoint,candidate}){
  if(s.narrativeReviews?.[key])return s.narrativeReviews[key];
  const participants=[...s.participants,...candidate.admissions],people=reviewPeople(s,candidate,projected);
  const started=Date.now(),packet={...(require('./roleplayActionBeats').enabled(s)?{actionPolicy:require('./roleplayActionBeats').context(s,{planning:false})}:{}),stage:candidate.key,admissionEventEvidence:s.narrativeState.journal.flatMap(j=>j.batch.events).filter(e=>e.occurred&&[...candidate.admissions.flatMap(p=>[p.admission?.sourceRef,...(p.selfFacts||[]).map(f=>f.sourceRef),...(p.subjectiveBaseline||[]).map(f=>f.sourceRef)])].includes('event:'+e.id)),referencedAcceptedEvents:s.narrativeState.journal.flatMap(j=>j.batch.events).filter(e=>candidate.batch.perceptions.some(p=>p.eventId===e.id)),settlementSources:require('./roleplayActionBeats').settlementSources(s,candidate.batch.events),authorRequirements:s.plotRequirements||null,request:s.requestText,sourceDocuments:relevantSources(s,candidate),currentState:state.directorView(s),candidate,unchangedObservers:people.unchangedObservers,currentActorViews:s.participants.filter(p=>people.changed.has(p.characterRef)).map(p=>({characterRef:p.characterRef,...state.actorView(s,p.characterRef)})),proposedActorViews:participants.filter(p=>people.changed.has(p.characterRef)).map(p=>({characterRef:p.characterRef,...state.actorView({...s,participants,narrativeState:projected},p.characterRef)}))};
- await require('./roleplaySession').consumeSources(s,run.entry,packet.sourceDocuments);
+ await consumeSources(s,run.entry,packet.sourceDocuments);
  const response=await service.runOneShot({text:JSON.stringify(packet),identityInstructions:instructions+require('./roleplayAgency').instructionSuffix(s,'resolution_review')+(require('./roleplayActionBeats').enabled(s)?require('./roleplayActionBeats').reviewInstructions:'')+(candidate.key.startsWith('prepare:')?' 本次是行动前准备核验，不是回合结果核验。只核验新机会的依据、时序、可感知投递、人物权限与独立性。合法新期限、可行动条件或必要人物的入场必须先通过准备，角色才能独立回应；不能以尚无角色选择、答复、后果或剧情推进为由拒绝这类准备，不能要求导演提前代写结果。重复无作用环境仍须指出具体为何没有新增条件；后续回合的推进与停滞另行核验。':''),outputSchema:schema(s,candidate),readOnly:true,isolatedIdentity:true,purpose:'roleplay_resolution_review',...(run.route?.model?.id==='gpt-6.1-sol'?{attemptTimeoutMs:180000,retryTransient:true}:{}),parentRunId:run.runId,route:run.route,abortSignal:controller.signal,onStarted:async execution=>{live();s.calls.push({key,...execution});await checkpoint();}});
- live();require('./narrativeDeliveries').record(s,run,packet.sourceDocuments,response);const value=JSON.parse(response.text);require('./roleplaySession').validateShape(value,schema(s,candidate));
+ live();require('./narrativeDeliveries').record(s,run,packet.sourceDocuments,response);const value=JSON.parse(response.text);require('./roleplayProtocol').validateShape(value,schema(s,candidate));
  if(value.decision==='ready'&&value.issues.length||value.decision==='revise'&&!value.issues.length)throw contractError('状态核验意见缺少具体定位','roleplay_review_invalid');
  s.narrativeReviews={...s.narrativeReviews,[key]:value};s.callMetrics=[...(s.callMetrics||[]),{key,purpose:'state_review',modelId:response.modelId||run.route?.model?.id||null,reasoningEffort:response.reasoningEffort||null,inputChars:JSON.stringify(packet).length,durationMs:Date.now()-started,usage:response.usage||null}];await checkpoint();return value;
 }
 async function commit({service,run,s,live,candidate,updates={}}){
  live();
- const roleplay=require('./roleplaySession');
  const refs=[...candidate.changes.flatMap(change=>change.sourceIds),...candidate.admissions.flatMap(person=>[person.admission?.sourceRef,...person.selfFacts.map(fact=>fact.sourceRef),...person.subjectiveBaseline.map(fact=>fact.sourceRef)])];
- await roleplay.consumeSources(s,run.entry,refs.map(resourceRef=>({resourceRef})));
- if(run.entry&&!await roleplay.currentSources(s,run.entry))throw contractError('发布前来源版本已变化','roleplay_sources_changed');live();const next=copy(s);next.narrativeState=state.project(s,candidate);
+ await consumeSources(s,run.entry,refs.map(resourceRef=>({resourceRef})));
+ if(run.entry&&!await currentSources(s,run.entry))throw contractError('发布前来源版本已变化','roleplay_sources_changed');live();const next=copy(s);next.narrativeState=state.project(s,candidate);
  if(s.narrativeState.journal.some(j=>j.id===candidate.id))return;
  next.participants.push(...copy(candidate.admissions));protocol.publish(next,candidate.batch);Object.assign(next,copy(updates));
  next.pendingNarrative={...next.pendingNarrative};delete next.pendingNarrative[candidate.key];next.revision=s.revision+1;
  // Session persistence is authoritative; no consumer sees in-memory events
  // until the complete event/perception/projection checkpoint is durable.
  await store.save(next,{expectedRevision:s.revision,expectedGeneration:s.generation,assertCurrent:live});
- Object.assign(s,next);run.roleplay=require('./roleplaySession').summary(s);service._emitEvent({type:'roleplay_progress',runId:run.runId,conversationId:run.conversationId});await service._checkpointRun(run.runId);
+ Object.assign(s,next);run.roleplay=summary(s);service._emitEvent({type:'roleplay_progress',runId:run.runId,conversationId:run.conversationId});await service._checkpointRun(run.runId);
 }
 async function gate(options){const checked=await review(options);if(checked.decision!=='ready'){
  addStateFeedback(options.s,JSON.stringify({stage:options.candidate.key,feedback:checked.feedback,issues:checked.issues}));delete options.s.pendingNarrative[options.candidate.key];
@@ -108,7 +109,7 @@ async function readForDirector(s,run,request){
   for(const source of [actor.card,actor.subjectiveMemory].filter(Boolean))if(!s.sources.some(p=>p.resourceRef===source.resourceRef))s.sources.push({resourceRef:source.resourceRef,hash:source.hash});
  }
  const pages=readSources(s,request);
- await require('./roleplaySession').consumeSources(s,run.entry,pages);
+ await consumeSources(s,run.entry,pages);
  return pages;
 }
 function requiresPreparation(s,refs){

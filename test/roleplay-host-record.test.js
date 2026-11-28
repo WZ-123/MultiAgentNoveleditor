@@ -1,4 +1,5 @@
 'use strict';
+const { summary, recordPage } = require('../src/main/codex-runtime/roleplayProgress');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -90,14 +91,14 @@ async function probe() {
     await runs.save({...run,roleplay:{id:session.id,status:'ready'}});
     assert.deepEqual(statePage.structuredContent.events,last.events);
     const acting={...child,phase:'acting',rounds:[...child.rounds,{number:3,resolved:false,proposals:{'character:a':{steps:[]}}}]};
-    const current=rp.summary(acting);
+    const current=summary(acting);
     assert.equal(current.round,2);
     assert.equal(current.currentRound,3);
     assert.equal(current.pendingResponses,1);
-    assert.deepEqual(rp.recordPage(acting,0).rounds,[child.rounds[0]]);
-    assert.deepEqual(rp.recordPage(acting,20).rounds,acting.rounds);
+    assert.deepEqual(recordPage(acting,0).rounds,[child.rounds[0]]);
+    assert.deepEqual(recordPage(acting,20).rounds,acting.rounds);
     const waiting={...acting,events:[],perceptions:[]};
-    assert.deepEqual(rp.recordPage(waiting).rounds,acting.rounds);
+    assert.deepEqual(recordPage(waiting).rounds,acting.rounds);
     await sessions.save({...session,revision:4});
     assert.equal((await getPage(0)).recordSessionId,'parent');
     const narrative=require('../src/main/codex-runtime/narrativeState');
