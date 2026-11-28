@@ -74,7 +74,6 @@ async function createWindow() {
   win.webContents.on('will-navigate', (event, targetUrl) => {
     if (!isTrustedRendererTarget(targetUrl, win.webContents.getURL())) event.preventDefault();
   });
-  backend.attachWindow(win);
   if (isDevMode && !isAutomatedTest) {
     const origin = getRendererDevOrigin();
     if (origin) await win.loadURL(origin);

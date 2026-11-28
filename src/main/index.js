@@ -80,6 +80,4 @@ async function initBackend() {
   catch (error) { console.error('[main] LAN remote startup failed', error.message || String(error)); }
 }
 
-function attachWindow() {}
-
-module.exports = { initBackend, startDeferredStartup, attachWindow, getFeedbackSyncWorker };
+module.exports = { initBackend, startDeferredStartup, getFeedbackSyncWorker };
