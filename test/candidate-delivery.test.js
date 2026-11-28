@@ -52,6 +52,7 @@ async function main(){
   // Real MCP tool wrapper -> existing job host -> independent opinion -> tool
   // result. No native approval RPC can discard the author's revision feedback.
   const staged=fresh('staged');
+  staged.preparationStage={phase:'prepared'};
   staged.taskConstraints=require('../src/main/codex-runtime/taskLedger').normalizeTaskConstraints({});
   staged.workspace=await require('../src/main/codex-runtime/nativeNovelWorkspace').syncNativeNovelWorkspace(novel,path.join(temp,'workspaces'));
   service._syncDeclaredRequirements=async()=>{};
@@ -59,6 +60,7 @@ async function main(){
   await require('../src/main/mcp/readVersionReceipts').rememberReadVersion({novel},{resourceRef:ref,hash:source.sourceHash});
   let reviewCount=0;
   service.runOneShot=async args=>{
+    assert.equal(args.purpose,'writing_candidate_review');
     reviewCount++;const citationId=args.outputSchema.properties.issues.items.properties.evidence.items.properties.citationId.enum[0];
     return {text:JSON.stringify({readingAssessment:require('./fixtures/reading-assessment.cjs')(args),decision:reviewCount===1?'revise':'ready',summary:'具体候选表达建议',issues:reviewCount===1?[{affectedResourceRefs:[ref],category:'style',severity:'preference',contradiction:'请减少解释性的动作，保留人物发问。',evidence:[{citationId}]}]:[],resolutions:[],reviews:[{resourceRef:ref,aspects:['style'],conclusion:'已检查当前候选',limitations:[]}]}),modelId:'fixture'};
   };
