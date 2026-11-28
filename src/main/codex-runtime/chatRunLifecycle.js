@@ -1,9 +1,10 @@
 'use strict';
+
+const { cloneJson: clone } = require('../../domain/json.mjs');
 const chatRuns = require('../store/chatRuns');
 const chatHistory = require('../store/chatHistory');
 const novels = require('../store/novels');
 const { saveProgress } = require('./writingProgress');
-const { clone } = require('./contracts');
 const TERMINAL = new Set(['completed', 'failed', 'interrupted']);
 function presentRecord(service, record) {
   const snapshot = clone(record || null);

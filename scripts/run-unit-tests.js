@@ -5,6 +5,7 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
 const tests = [
+  'test/architecture.test.js',
   'test/codex-runtime-manifest.test.js',
   'test/runtime-provider-config.test.js',
   'test/action-beats.test.js',
@@ -76,6 +77,7 @@ const tests = [
   'test/assets-revisions-regression.test.js',
   'test/editor-save-race-regression.test.js',
   'test/active-novel-init-regression.test.js',
+  'test/startup-optimization-regression.test.js',
   'test/postwrite-supplement-entry.test.js',
   'test/editor-load-race-regression.test.js',
   'test/editor-navigation-race-regression.test.js',
