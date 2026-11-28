@@ -1,9 +1,11 @@
 'use strict';
 
+const { createSerialQueue } = require('../store/serialQueue');
+
 const { paths } = require('../store/paths');
 const { readJson, writeJson } = require('../store/jsonStore');
 
-let queue = Promise.resolve();
+const queue = createSerialQueue();
 
 function keyFor(novelId, conversationId) {
   return `${String(novelId || '')}:${String(conversationId || '')}`;
@@ -17,7 +19,7 @@ async function load() {
 }
 
 function saveProgress(progress, { expectedRunId } = {}) {
-  const operation = queue.then(async () => {
+  return queue.run(async () => {
     const store = await load();
     const key=keyFor(progress.novelId, progress.conversationId);
     if(expectedRunId && store.entries[key]?.runId!==expectedRunId)return false;
@@ -25,8 +27,6 @@ function saveProgress(progress, { expectedRunId } = {}) {
     await writeJson(paths().codexWritingProgress, store, { mode: 0o600 });
     return progress;
   });
-  queue = operation.catch(() => {});
-  return operation;
 }
 
 async function getProgress({ novelId, conversationId } = {}) {

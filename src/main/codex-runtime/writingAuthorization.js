@@ -1,5 +1,7 @@
 'use strict';
 
+const { createSerialQueue } = require('../store/serialQueue');
+
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { paths } = require('../store/paths');
@@ -7,7 +9,7 @@ const { readJson, writeJson } = require('../store/jsonStore');
 
 const MODE_CONFIRM = 'confirm-each-change';
 const MODE_APPEND = 'append-prose';
-let queue = Promise.resolve();
+const queue = createSerialQueue();
 
 async function canonicalDirectory(directory) {
   const resolved = path.resolve(String(directory || ''));
@@ -23,7 +25,7 @@ async function load() {
 }
 
 async function getAuthorization(entry) {
-  await queue;
+  await queue.settled();
   return getAuthorizationNow(entry);
 }
 
@@ -47,7 +49,7 @@ async function getAuthorizationNow(entry) {
 
 async function setAuthorization(entry, mode) {
   if (!entry?.id || !entry?.dir) throw new Error('小说项目不存在');
-  const operation = queue.then(async () => {
+  return queue.run(async () => {
     const normalizedMode = mode === MODE_APPEND ? MODE_APPEND : MODE_CONFIRM;
     const store = await load();
     const previous = store.projects[String(entry.id)] || null;
@@ -62,8 +64,6 @@ async function setAuthorization(entry, mode) {
     await writeJson(paths().codexWritingAuthorizations, store, { mode: 0o600 });
     return { ...record, granted: normalizedMode === MODE_APPEND };
   });
-  queue = operation.catch(() => {});
-  return operation;
 }
 
 async function revokeAuthorization(entry) {
@@ -81,7 +81,7 @@ function sameAuthorization(left, right) {
 }
 
 async function withAuthorization(entry, expected, action) {
-  const operation = queue.then(async () => {
+  return queue.run(async () => {
     const current = await getAuthorizationNow(entry);
     if (!sameAuthorization(expected, current)) {
       const error = new Error('项目新增正文授权已撤销或变更，本次补丁未写入正式小说');
@@ -90,8 +90,6 @@ async function withAuthorization(entry, expected, action) {
     }
     return action();
   });
-  queue = operation.catch(() => {});
-  return operation;
 }
 
 module.exports = {

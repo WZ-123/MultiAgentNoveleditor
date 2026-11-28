@@ -1,5 +1,7 @@
 'use strict';
 
+const { createSerialQueue } = require('../store/serialQueue');
+
 const crypto = require('node:crypto');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
@@ -12,7 +14,7 @@ const { templateById, assertRuntimeCompatible, runtimeCompatibility } = require(
 const SCHEMA_VERSION = 9;
 const { normalizeRoleplaySettings, resolveRoleplayProfile } = require('../../domain/roleplayProfiles.mjs');
 const VERIFICATION_VALUES = new Set(['unknown', 'ok', 'failed']);
-let queue = Promise.resolve();
+const writeQueue = createSerialQueue();
 
 function filePath() { return paths().modelConfig; }
 function clone(value) { return value == null ? value : JSON.parse(JSON.stringify(value)); }
@@ -263,17 +265,12 @@ async function loadForWrite() {
   }
   return migrate(raw);
 }
-function serializeWrite(edit) {
-  const operation = queue.then(edit);
-  queue = operation.catch(() => {});
-  return operation;
-}
 async function load() {
   const raw = await readJson(filePath(), null);
   if (raw?.schemaVersion === SCHEMA_VERSION && !await legacyProvidersForRecovery(raw)) return validateState(raw);
   // Migration and legacy recovery can write. Re-read inside the same queue as
   // edits so that a late reader cannot publish a superseded snapshot.
-  return serializeWrite(loadForWrite);
+  return writeQueue.run(loadForWrite);
 }
 // Connection editors historically bind an omitted revision to their opening
 // snapshot. An explicit null permits an edit against the latest configuration.
@@ -516,7 +513,7 @@ function verificationFor(model, effort) {
 }
 // All operation mutations share the configuration write queue; no stale whole-file writes.
 async function mutateState(fn, expectedRevision, staleMessage = '配置已更新，输入已保留，请重新提交') {
-  return serializeWrite(async () => {
+  return writeQueue.run(async () => {
     const state = await loadForWrite();
     if (expectedRevision != null && state.revision !== expectedRevision) throw Object.assign(new Error(staleMessage), { code: 'model_config_stale' });
     await fn(state);
