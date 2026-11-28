@@ -14,6 +14,7 @@
 | 开发认证 | `npm run dev:auth` |
 | 前端构建 | `npx vite build` |
 | 主测试集合 | `npm test -- test:unit` |
+| 源码质量审计 | `node test/code-quality-audit.js` |
 | 反馈构造、存储安全与同步 | `npm test -- test:feedback` |
 | 反馈表单与同步状态 UI | `npm test -- test:feedback:ui` |
 | 删除恢复与搜索导航反例及关联函数检查 | `npm test -- test:structure-search` |
@@ -37,6 +38,8 @@
 | 构建发布包 | `npm run build` 或平台 build 脚本 |
 
 2026-10-19写作主干集成复核：主集合新增`writing-lifecycle-boundaries.test.js`，覆盖候选检查点失败、交付/交接中停止、目录加载中停止、预先取消审查、迟到成功/失败及评估后资料版本变化。写作UI新增独立审查停止后的终态及正式正文不变检查；可设置`MANA_WRITING_UI_EVIDENCE_DIR`将本轮截图单独存档。当前结果为50文件单元、21组写作UI及原生聊天两阶段通过，实际范围和限制见[集成审计](../artifacts/chat-chain-audit/report.md#写作重构主干集成复核2026-10-19)。
+
+2026-11-28 源码质量审计改用 ESLint 的语法与作用域信息查找未使用的导入、识别 JSX 组件，以及检查 React Hook 初始化时可直接确定的提前读取。模块循环沿用架构依赖图。把实际编辑器的 `dataTabLabel` 移到 `editorTabs` 后，旧版报告 Hook 所在行，新版定位读取标识符所在行。新增 3 个主集合回归，覆盖原故障、作用域与延迟回调、JSX 自动运行时。Node 24.19.0 下新增回归、架构检查、资料写入 5 项、编辑保存时序 21 项及 Vite 构建通过。生产源码扫描报告 0 条，清理了 26 个未使用的 React 默认导入和 1 个未使用图标导入。任意动态调用的运行时顺序不在静态审计范围内。
 
 `npm test` 需要测试名称。`npm run build` 是发布构建，不是单纯 Vite 编译。真实供应商测试可能使用账号和费用，不能与本机 Fake Provider 测试混为一谈。实际服务端口取脚本输出；测试启动客户端前关闭音频。
 

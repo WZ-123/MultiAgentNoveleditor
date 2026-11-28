@@ -1,7 +1,7 @@
 import { styleBody } from '../domain/styleEnvelope.mjs';
 import { FactReviewDialog } from './FactReviewDialog.jsx';
 import { committedSections } from './chatRunState.mjs';
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { User, Globe, Book, Pen, Calendar, Loader2, Edit3, Save, X, Sparkles, Package, Plus, ShieldAlert, Trash2 } from 'lucide-react';
 import { CharacterEnrichPanel } from './CharacterEnrichPanel.jsx';
 import { CharacterCardDetails } from './CharacterCardDetails.jsx';

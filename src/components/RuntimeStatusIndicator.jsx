@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 export function RuntimeStatusIndicator({ onOpenSettings }) {
   const mana = typeof window !== 'undefined' ? window.mana : null;

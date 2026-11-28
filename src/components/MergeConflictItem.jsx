@@ -1,5 +1,5 @@
 import { styleBody, styleEdit } from '../domain/styleEnvelope.mjs';
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Check, Edit3, Sparkles, RotateCcw, AlertCircle, AlertTriangle, Info } from 'lucide-react';
 
 const severityConfig = {

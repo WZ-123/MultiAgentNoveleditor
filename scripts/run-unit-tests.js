@@ -6,6 +6,7 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 const tests = [
   'test/architecture.test.js',
+  'test/code-quality-audit.test.js',
   'test/codex-runtime-manifest.test.js',
   'test/runtime-provider-config.test.js',
   'test/action-beats.test.js',

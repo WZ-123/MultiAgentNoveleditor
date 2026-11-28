@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import { useMemo } from 'react';
 import { diff_match_patch } from 'diff-match-patch';
 
 const dmp = new diff_match_patch();

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Copy, Power, RefreshCw, RotateCw, ShieldCheck, Wifi } from 'lucide-react';
 
 const DEFAULT_PORT = 8788;

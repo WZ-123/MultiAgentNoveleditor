@@ -1,5 +1,5 @@
 import { FactReviewDialog } from './FactReviewDialog.jsx';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { FileText, Upload, AlertTriangle, Check, X, FolderOpen, Loader2, Sparkles, User, Globe, Book, Pen, Shield, Clock } from 'lucide-react';
 import analysisTaskDefinitions from '../domain/importAnalysisTasks.json';
 import { ConflictReportPanel } from './ConflictReportPanel.jsx';

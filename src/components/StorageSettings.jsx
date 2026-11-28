@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useI18n } from '@/i18n/LanguageContext.jsx';
 import { HardDrive, Trash2 } from 'lucide-react';
 

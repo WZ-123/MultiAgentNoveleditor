@@ -1,4 +1,4 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import {useEffect, useMemo, useState} from 'react';
 import {ROLEPLAY_PROFILES,ROLEPLAY_MODULES,resolveRoleplayProfile,normalizeRoleplaySettings} from '../domain/roleplayProfiles.mjs';
 const labels={persona:'人设表达',style:'语言风格',examples:'响应示例',direction:'导演指导呈现'};
 const field='mt-1 w-full min-w-0 rounded border border-white/15 bg-[#181b22] p-2 text-xs text-gray-100';

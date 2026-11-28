@@ -1,5 +1,5 @@
 import RoleplaySettingsEditor from './RoleplaySettingsEditor.jsx';
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Plus, RefreshCw, X } from 'lucide-react';
 import { createModelSetupId } from './modelSetupId.mjs';
 import {highestReasoningEffort} from '../domain/modelReasoning.mjs';
