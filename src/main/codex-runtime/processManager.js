@@ -139,7 +139,7 @@ class CodexProcessManager extends EventEmitter {
     await this._prepareIsolation();
     const manifest = readManifest();
     const target = targetFor();
-    const binary = this.binary || executablePath({ root: this.runtimeRoot || undefined, packaged: !this.runtimeRoot });
+    const binary = this.binary || executablePath({ root: this.runtimeRoot || undefined });
     if (!fs.existsSync(binary)) throw contractError('Codex App Server sidecar is not installed; run npm run prepare:codex-runtime', 'runtime_unavailable', { binary });
     for (const companion of target.companions || []) {
       const companionPath = path.join(path.dirname(binary), companion);
