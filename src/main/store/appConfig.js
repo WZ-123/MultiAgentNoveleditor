@@ -1,5 +1,7 @@
 'use strict';
 
+const { createSerialQueue } = require('./serialQueue');
+
 const { paths } = require('./paths');
 const { readJson, writeJson } = require('./jsonStore');
 
@@ -77,16 +79,11 @@ async function readLegacyLicenseMaterial() {
     verifiedUntil: String(raw?.license?.verifiedUntil || ''),
   };
 }
-let writeQueue = Promise.resolve();
+const writeQueue = createSerialQueue();
 // Reading app-config.json can also write when an older shape is normalized.
 // Keep those writes and license cleanup ordered with partial settings edits.
-function serializeWrite(fn) {
-  const operation = writeQueue.then(fn);
-  writeQueue = operation.catch(() => {});
-  return operation;
-}
 function clearLegacyLicenseMaterial() {
-  return serializeWrite(async () => {
+  return writeQueue.run(async () => {
     const raw = await readJson(paths().appConfig, null);
     if (!raw || typeof raw !== 'object') return false;
     await writeJson(paths().appConfig, normalize(raw));
@@ -100,10 +97,10 @@ async function loadForWrite() {
   return next;
 }
 function load() {
-  return serializeWrite(loadForWrite);
+  return writeQueue.run(loadForWrite);
 }
 async function save(patch) {
-  return serializeWrite(async () => {
+  return writeQueue.run(async () => {
     const current = await loadForWrite();
     const source = patch && typeof patch === 'object' ? patch : {};
     const next = normalize({

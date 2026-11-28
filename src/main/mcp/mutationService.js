@@ -1,4 +1,6 @@
 'use strict';
+
+const { createSerialQueue } = require('../store/serialQueue');
 const {MAX_PATCH_RESOURCES}=require('../codex-runtime/limits');
 
 const path = require('node:path');
@@ -12,8 +14,8 @@ const { parseResourceRef, readResource, writeResource, deleteResource, stableJso
 const { ResourceLockService } = require('./resourceLockService');
 
 const locks = new ResourceLockService();
-let walQueue = Promise.resolve();
-let mutationQueue = Promise.resolve();
+const walQueue = createSerialQueue();
+const mutationQueue = createSerialQueue();
 
 function clone(value) { return value == null ? value : JSON.parse(JSON.stringify(value)); }
 async function current(entry, resourceRef) {
@@ -96,7 +98,7 @@ async function prepareChanges(entry, request) {
 }
 async function appendWal(record) {
   const file = path.join(paths().root, 'mutation-service', 'wal.json');
-  const operation = walQueue.then(async () => {
+  return walQueue.run(async () => {
     const wal = await readJson(file, { schemaVersion: 1, blocked: false, transactions: [] });
     if (wal.blocked) { const error = new Error('存在未恢复事务，后续写入已阻止'); error.code = 'recovery_required'; throw error; }
     const index = wal.transactions.findIndex((item) => item.transactionId === record.transactionId);
@@ -104,11 +106,9 @@ async function appendWal(record) {
     if (record.status === 'recovery_required') wal.blocked = true;
     await writeJson(file, wal, { mode: 0o600 });
   });
-  walQueue = operation.catch(() => {});
-  return operation;
 }
 async function recoverIncompleteTransactions() {
-  const operation = walQueue.then(async () => {
+  return walQueue.run(async () => {
     const file = path.join(paths().root, 'mutation-service', 'wal.json');
     const wal = await readJson(file, { schemaVersion: 1, blocked: false, transactions: [] });
     if (wal.blocked) { const error = new Error('存在未恢复事务，后续写入已阻止'); error.code = 'recovery_required'; throw error; }
@@ -136,8 +136,6 @@ async function recoverIncompleteTransactions() {
     await writeJson(file, wal, { mode: 0o600 });
     if (wal.blocked) { const error = new Error('崩溃事务无法安全恢复，后续写入已阻止'); error.code = 'recovery_required'; throw error; }
   });
-  walQueue = operation.catch(() => {});
-  return operation;
 }
 async function applyPreparedTransaction(entry, prepared, { assertCurrent } = {}) {
   const refs = [...new Set([...prepared.resources.map((item) => item.change.resourceRef),...(prepared.dependencies||[]).map(item=>item.resourceRef)])];
@@ -190,12 +188,10 @@ async function applyPreparedTransaction(entry, prepared, { assertCurrent } = {})
 }
 
 async function applyPrepared(entry, prepared, options = {}) {
-  const operation = mutationQueue.then(async () => {
+  return mutationQueue.run(async () => {
     await recoverIncompleteTransactions();
     return storage.transaction(entry.dir,()=>applyPreparedTransaction(entry, prepared, options));
   });
-  mutationQueue = operation.catch(() => {});
-  return operation;
 }
 
 module.exports = { applyPrepared, candidateFor, canonicalCandidate, prepareChanges, recoverIncompleteTransactions };

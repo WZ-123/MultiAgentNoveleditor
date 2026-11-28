@@ -1,18 +1,14 @@
 'use strict';
 
+const { createSerialQueue } = require('./serialQueue');
+
 const { constants, promises: fs } = require('node:fs');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { paths, generateId } = require('./paths');
 const { writeJson } = require('./jsonStore');
 
-let mutationQueue = Promise.resolve();
-function mutate(operation) {
-  const next = mutationQueue.then(operation);
-  mutationQueue = next.catch(() => {});
-  return next;
-}
-
+const mutationQueue = createSerialQueue();
 function securityError(message, code = 'feedback_path_invalid') {
   return Object.assign(new Error(message), { code });
 }
@@ -211,7 +207,7 @@ async function submitFeedbackRecorded(payload, options = {}) {
 }
 
 function submitFeedback(payload, options = {}) {
-  return mutate(() => submitFeedbackRecorded(payload, options));
+  return mutationQueue.run(() => submitFeedbackRecorded(payload, options));
 }
 
 async function readRecord(feedbackId) {
@@ -222,7 +218,7 @@ async function readRecord(feedbackId) {
 
 async function getRecord(feedbackId) {
   validateFeedbackId(feedbackId);
-  await mutationQueue;
+  await mutationQueue.settled();
   return readRecord(feedbackId);
 }
 
@@ -266,7 +262,7 @@ async function updateSyncMetaRecorded(feedbackId, patch) {
 }
 
 function updateSyncMeta(feedbackId, patch) {
-  return mutate(() => updateSyncMetaRecorded(feedbackId, patch));
+  return mutationQueue.run(() => updateSyncMetaRecorded(feedbackId, patch));
 }
 
 async function listRecords() {
@@ -287,7 +283,7 @@ async function listRecords() {
 }
 
 async function listPendingForSync() {
-  await mutationQueue;
+  await mutationQueue.settled();
   const now = new Date().toISOString();
   const pending = (await listRecords()).filter(record => {
     const status = record.syncStatus;
@@ -298,7 +294,7 @@ async function listPendingForSync() {
 }
 
 async function listAllRecords() {
-  await mutationQueue;
+  await mutationQueue.settled();
   const records = await listRecords();
   records.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
   return records;

@@ -1,5 +1,7 @@
 'use strict';
 
+const { createSerialQueue } = require('./serialQueue');
+
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { paths } = require('./paths');
@@ -7,13 +9,8 @@ const { readJson, writeJson } = require('./jsonStore');
 
 const MCP_SECRET_BRIDGE_TIMEOUT_MS = 10_000;
 let secretBridgeSequence = 0;
-let writeQueue = Promise.resolve();
+const writeQueue = createSerialQueue();
 // Every whole-file read/modify/write uses this queue, including migration.
-function serializeWrite(fn) {
-  const operation = writeQueue.then(fn);
-  writeQueue = operation.catch(() => {});
-  return operation;
-}
 let secretBridgeListening = false;
 const pendingSecretBridgeReads = new Map();
 
@@ -114,7 +111,7 @@ function readRecord(rec) {
 }
 
 async function setSecret(id, value, { previousRevision = 0 } = {}) {
-  return serializeWrite(async () => {
+  return writeQueue.run(async () => {
     const store = await loadStore();
     store.records = store.records || {};
     const currentRevision = Number.isInteger(store.records[id]?.revision) && store.records[id].revision > 0
@@ -127,7 +124,7 @@ async function setSecret(id, value, { previousRevision = 0 } = {}) {
 }
 
 async function migratePlainRecords() {
-  return serializeWrite(async () => {
+  return writeQueue.run(async () => {
     const store = await loadStore();
     const records = store.records || {};
     const legacyProviders = await readJson(path.join(paths().root, 'providers.json'), { providers: [] });
@@ -188,7 +185,7 @@ async function getSecretStatus(id) {
 }
 
 async function deleteSecret(id) {
-  return serializeWrite(async () => {
+  return writeQueue.run(async () => {
     const store = await loadStore();
     store.records = store.records || {};
     const current = store.records[id];

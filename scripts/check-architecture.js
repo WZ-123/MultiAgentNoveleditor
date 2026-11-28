@@ -125,18 +125,12 @@ function cyclicEdges(graph) {
 
 function checkArchitecture() {
   const { graph, violations } = buildGraph();
-  const expected = new Set(require('../test/architecture-cycles.json'));
   const cycles = cyclicEdges(graph);
-  const actual = new Set(cycles);
   return {
     files: graph.size,
     edges: [...graph.values()].reduce((n, deps) => n + deps.size, 0),
     cycles,
-    errors: [
-      ...violations,
-      ...cycles.filter(edge => !expected.has(edge)).map(edge => 'New cyclic dependency: ' + edge),
-      ...[...expected].filter(edge => !actual.has(edge)).map(edge => 'Remove resolved debt: ' + edge),
-    ],
+    errors: [...violations, ...cycles.map(edge => 'Cyclic dependency: ' + edge)],
   };
 }
 
