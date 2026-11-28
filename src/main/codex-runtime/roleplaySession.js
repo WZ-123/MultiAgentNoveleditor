@@ -58,18 +58,6 @@ function actorInput(s,ref,roundNumber=s.round+1){
   performanceDirection:direction?{objective:direction.objective,motivation:direction.motivation,stopCondition:direction.stopCondition,sourceIds:direction.sourceIds}:null,
   perceptions,ownResponsesAndResults:s.rounds.filter(r=>r.number<roundNumber).flatMap(r=>r.proposals?.[ref]?[{round:r.number,...r.proposals[ref],results:(s.perceptions||[]).filter(e=>e.recipient===ref&&e.sourceProposalId===r.proposals[ref].proposalId).map(({id,description,sourceStepId})=>({id,description,sourceStepId}))}]:[])};
 }
-function validateShape(value,schema){
- if(schema.type==='array'&&schema.minItems!=null&&value?.length<schema.minItems)throw new Error('roleplay_invalid_array_length');
- if(schema.type==='array'&&schema.maxItems!=null&&value?.length>schema.maxItems)throw new Error('roleplay_invalid_array_length');
- if(schema.enum&&!schema.enum.includes(value))throw new Error('roleplay_invalid_enum');
- if(schema.type==='object'){
-  if(!value||typeof value!=='object'||Array.isArray(value)||schema.required.some(k=>!Object.hasOwn(value,k))||Object.keys(value).some(k=>!Object.hasOwn(schema.properties,k)))throw new Error('roleplay_invalid_object');
-  for(const [key,child]of Object.entries(schema.properties))validateShape(value[key],child);
- }else if(schema.type==='array'){
-  if(!Array.isArray(value))throw new Error('roleplay_invalid_array');for(const item of value)validateShape(item,schema.items);
- }else if(schema.type==='integer'){if(!Number.isSafeInteger(value)||(schema.minimum!=null&&value<schema.minimum))throw new Error('roleplay_invalid_integer');
- }else if(typeof value!==schema.type)throw new Error('roleplay_invalid_type');
-}
 const appendEvents=protocol.appendEvents;
 function materializeOutcomes(s,round,outcomes){return protocol.materialize(s,round,outcomes);}
 function resetForReplay(s){
@@ -122,9 +110,9 @@ async function checkpoint(service,run,s,live=()=>{}){
 async function invoke(service,run,s,key,profile,input,schema,controller,live){
  live();s.lastCallKey=key;if(s.outputs[key])return clone(s.outputs[key]);
  const response=await service.runOneShot({text:JSON.stringify(input),identityInstructions:profile==='local_repair_review'?require('./roleplayLocalRepair').routingInstructions:s.instructionSnapshot[profile==='director'?'director_'+input.stage:profile],outputSchema:schema,readOnly:true,isolatedIdentity:true,abortSignal:controller.signal,purpose:'roleplay_'+profile,parentRunId:run.runId,route:run.route,
-  ...(s.creationProtocolVersion===1&&profile==='setup'||s.memoryInputVersion===2&&profile==='memory'||s.resolutionInputVersion===2&&profile==='director'&&['resolve','prepare'].includes(input.stage)?{maxTurns:3,identityDialogue:async response=>{live();const value=JSON.parse(response.text);validateShape(value,schema);if(profile==='director'){try{if(input.stage==='prepare'){protocol.validateDirections(s,value.activeCharacterRefs,value.directions);protocol.materialize(s,{number:s.round+1,proposals:{}},[],value.events);return null;}const round=s.rounds.at(-1);const batch=protocol.materialize(s,round,value.outcomes,value.events);protocol.plotProgress(s,value,batch);return null;}catch(error){if(!['roleplay_invalid_delivery','roleplay_action_ownership','roleplay_plot_invalid','roleplay_plot_incomplete','roleplay_direction_invalid'].includes(error.code))throw error;s.validationAttempts=[...(s.validationAttempts||[]),{key,profile,error:error.message,value}];await checkpoint(service,run,s,live);return JSON.stringify({validationError:error.message,...(error.details||{}),instruction:input.stage==='prepare'?'只修正本轮导演指导和引用。对照actorViews各人的self、subjectiveBaseline及perceptions选择该人实际可见ID，不能把全局事件ID或另一人的见闻当作个人依据。不得删除必要指导来逃避核验，不向人物补未知信息；返回完整同一prepare对象。':'只修正裁定和投递格式，对照actualProposals保留人物真实步骤及逐字speechExcerpt，description不可凭空补未知信息；未听见不投递。节点必须有实际事件依据，不得靠改写人物提案完成。返回完整同一裁定对象。'});}}if(profile==='memory'){const issues=protocol.memoryEvidenceIssues(value,input);if(!issues.length)return null;s.validationAttempts=[...(s.validationAttempts||[]),{key,profile,issues,value}];await checkpoint(service,run,s,live);return JSON.stringify({validationErrors:issues,instruction:'仅修正本人记忆的依据或认识分类；不能用删光有长期影响的经历来逃避核对。合法无增量时entries为空。返回完整同一对象。'});}try{protocol.validatePlan(value.plotPlan,[s.requestText,...(s.userDirections||[])]);const participants=value.participants.map(p=>protocol.bindParticipant(s,p));protocol.materialize({...s,participants},{number:0,proposals:{}},[],value.opening);return null;}catch(error){if(!['roleplay_self_view_invalid','roleplay_plot_invalid','roleplay_invalid_delivery','roleplay_action_ownership'].includes(error.code))throw error;s.validationAttempts=[...(s.validationAttempts||[]),{key,profile,error:error.message,value}];await checkpoint(service,run,s,live);return JSON.stringify({validationError:error.message,...(error.details||{}),instruction:'针对invalidNode修正sourceQuote：从当前request连续逐字复制对应原文，不能用同义词替换任何字词；保留已合法节点及人物事实。个人quote仍逐字复制context实际来源字段，不概括，不替人物补未知知识。返回完整同一建场对象。'});}}}:{}),
+  ...(s.creationProtocolVersion===1&&profile==='setup'||s.memoryInputVersion===2&&profile==='memory'||s.resolutionInputVersion===2&&profile==='director'&&['resolve','prepare'].includes(input.stage)?{maxTurns:3,identityDialogue:async response=>{live();const value=JSON.parse(response.text);protocol.validateShape(value,schema);if(profile==='director'){try{if(input.stage==='prepare'){protocol.validateDirections(s,value.activeCharacterRefs,value.directions);protocol.materialize(s,{number:s.round+1,proposals:{}},[],value.events);return null;}const round=s.rounds.at(-1);const batch=protocol.materialize(s,round,value.outcomes,value.events);protocol.plotProgress(s,value,batch);return null;}catch(error){if(!['roleplay_invalid_delivery','roleplay_action_ownership','roleplay_plot_invalid','roleplay_plot_incomplete','roleplay_direction_invalid'].includes(error.code))throw error;s.validationAttempts=[...(s.validationAttempts||[]),{key,profile,error:error.message,value}];await checkpoint(service,run,s,live);return JSON.stringify({validationError:error.message,...(error.details||{}),instruction:input.stage==='prepare'?'只修正本轮导演指导和引用。对照actorViews各人的self、subjectiveBaseline及perceptions选择该人实际可见ID，不能把全局事件ID或另一人的见闻当作个人依据。不得删除必要指导来逃避核验，不向人物补未知信息；返回完整同一prepare对象。':'只修正裁定和投递格式，对照actualProposals保留人物真实步骤及逐字speechExcerpt，description不可凭空补未知信息；未听见不投递。节点必须有实际事件依据，不得靠改写人物提案完成。返回完整同一裁定对象。'});}}if(profile==='memory'){const issues=protocol.memoryEvidenceIssues(value,input);if(!issues.length)return null;s.validationAttempts=[...(s.validationAttempts||[]),{key,profile,issues,value}];await checkpoint(service,run,s,live);return JSON.stringify({validationErrors:issues,instruction:'仅修正本人记忆的依据或认识分类；不能用删光有长期影响的经历来逃避核对。合法无增量时entries为空。返回完整同一对象。'});}try{protocol.validatePlan(value.plotPlan,[s.requestText,...(s.userDirections||[])]);const participants=value.participants.map(p=>protocol.bindParticipant(s,p));protocol.materialize({...s,participants},{number:0,proposals:{}},[],value.opening);return null;}catch(error){if(!['roleplay_self_view_invalid','roleplay_plot_invalid','roleplay_invalid_delivery','roleplay_action_ownership'].includes(error.code))throw error;s.validationAttempts=[...(s.validationAttempts||[]),{key,profile,error:error.message,value}];await checkpoint(service,run,s,live);return JSON.stringify({validationError:error.message,...(error.details||{}),instruction:'针对invalidNode修正sourceQuote：从当前request连续逐字复制对应原文，不能用同义词替换任何字词；保留已合法节点及人物事实。个人quote仍逐字复制context实际来源字段，不概括，不替人物补未知知识。返回完整同一建场对象。'});}}}:{}),
   onStarted:async execution=>{live();s.calls.push({key,...execution});await checkpoint(service,run,s,live);}});
- live();const value=JSON.parse(response.text);validateShape(value,schema);s.outputs[key]=value;
+ live();const value=JSON.parse(response.text);protocol.validateShape(value,schema);s.outputs[key]=value;
  await checkpoint(service,run,s,live);return clone(value);
 }
 async function concurrent(items,limit,fn){let index=0,failed=false;const settled=await Promise.allSettled(Array.from({length:Math.min(limit,items.length)},async()=>{while(!failed&&index<items.length){const item=items[index++];try{await fn(item);}catch(error){failed=true;throw error;}}}));const rejection=settled.find(r=>r.status==='rejected');if(rejection)throw rejection.reason;}
@@ -181,6 +169,38 @@ async function inherit(service,run,{useCurrentProfile=false}={}){
  if(source.userRejection){s.userDirections=[...(s.userDirections||[]),run.requestText];s.feedback.push(run.requestText);s.previousCandidate=s.candidate;if(s.chapterMode==='auto_roleplay')s.automaticDraft=s.previousCandidate?.contents?.[s.chapterResourceRef]||s.automaticDraft;s.candidate=null;s.phase='author';for(const key of Object.keys(s.outputs))if(key.startsWith('author:'))delete s.outputs[key];}
  return s;
 }
+function prepareAutomatic(options) {
+  const { service, s, controller, live, checkpoint, executeTheatre = execute } = options;
+  async function runTheatre({ childRun, item, sceneId, sceneScope, priorText }) {
+    const childHost = {
+      ...service,
+      activeRuns: new Map([[childRun.runId, childRun]]),
+      runOneShot: service.runOneShot.bind(service),
+      _emitEvent() {},
+      async _checkpointRun() {
+        live();
+        await checkpoint();
+      },
+    };
+    const child = item?.session || await createSession(childRun);
+    child.fragmentOnly = true;
+    child.parentChapterId = s.id;
+    child.sceneScope = sceneScope;
+    child.previousNarrativeText = priorText();
+    if (!item) {
+      item = { id: sceneId, status: 'running', session: child };
+      s.theatres.push(item);
+      await checkpoint();
+    }
+    await executeTheatre(childHost, childRun, child, controller);
+    live();
+    item.status = child.status;
+    await checkpoint();
+    if (child.status !== 'fragment_ready') throw contractError(child.error || '小剧场未完成，保留检查点', 'automatic_theatre_incomplete');
+    return item;
+  }
+  return require('./automaticRoleplay').prepare(options, runTheatre);
+}
 async function execute(service,run,s,controller){
  activateSceneRequirements(run);
  const live=()=>{if(controller.signal.aborted||run.interruptionRequested||run.userRejection||run.finalizing||service.activeRuns.get(run.runId)!==run)fail('turn_interrupted','演绎已停止');};
@@ -201,7 +221,7 @@ async function execute(service,run,s,controller){
      onStarted:async execution=>{live();s.calls.push({key,...execution});await checkpoint(service,run,s,live);},
      identityDialogue:async response=>{
       live();if(!await currentSources(s,run.entry))fail('roleplay_sources_changed','补读时来源已变化');
-      const value=JSON.parse(response.text);validateShape(value,creation.writerSchema);
+      const value=JSON.parse(response.text);protocol.validateShape(value,creation.writerSchema);
       if(value.kind!=='read'){if(value.kind==='draft'&&(!value.content.trim()||value.fromRound!==0)||value.kind==='replay'&&(value.content.trim()||!value.feedback.trim()))fail('roleplay_invalid_author','作者输出类型与内容冲突');final=value;return null;}
       if(value.content.trim())fail('roleplay_invalid_author','补读请求不能同时发布正文');
       if(dialogue.requests.length>=3)fail('roleplay_read_budget','作者已用完三轮补读，保留资料检查点等待继续');
@@ -209,7 +229,7 @@ async function execute(service,run,s,controller){
       if(dialogue.requests.includes(requestKey))fail('roleplay_read_no_progress','作者重复读取同一页，已暂停');
       dialogue.requests.push(requestKey);dialogue.pages.push(page);await checkpoint(service,run,s,live);return JSON.stringify({readResult:page});
      }});
-    live();if(!final){const value=JSON.parse(response.text);validateShape(value,creation.writerSchema);if(value.kind==='read')fail('roleplay_read_budget','作者未完成正文');final=value;}
+    live();if(!final){const value=JSON.parse(response.text);protocol.validateShape(value,creation.writerSchema);if(value.kind==='read')fail('roleplay_read_budget','作者未完成正文');final=value;}
     const value={content:final.content,needsReplay:final.kind==='replay',feedback:final.feedback,fromRound:final.fromRound};s.outputs[key]=value;await checkpoint(service,run,s,live);
     return value;
  };
@@ -220,7 +240,7 @@ async function execute(service,run,s,controller){
   freezeSessionInstructions(s);
   if(s.participants.length){const policy=run.taskConstraints.savePolicy;run.taskConstraints=await require('./writingScope').bindCandidateScope(run.entry,{...run.taskConstraints,savePolicy:null},{participantCharacterRefs:s.participants.map(p=>p.characterRef),resourceRefs:[s.chapterResourceRef]});run.taskConstraints.savePolicy=policy;}
   s.status='running';s.error=null;s.errorCode=null;await checkpoint(service,run,s,live);
-  if(s.chapterMode==='auto_roleplay'&&!s.automaticPrepared)await require('./automaticRoleplay').prepare({service,run,s,controller,live,checkpoint:()=>checkpoint(service,run,s,live)});
+  if(s.chapterMode==='auto_roleplay'&&!s.automaticPrepared)await prepareAutomatic({service,run,s,controller,live,checkpoint:()=>checkpoint(service,run,s,live)});
   if(!s.participants.length&&!s.automaticPrepared){
    const refs=s.context.actors.filter(a=>a.card&&a.card.exists!==false).map(a=>a.characterRef);
    const sources=[...s.context.sharedSources,...s.context.actors.flatMap(a=>[a.card,a.subjectiveMemory].filter(Boolean))].filter(x=>x.resourceRef!=='style:memory').map(x=>x.resourceRef);
@@ -457,4 +477,4 @@ async function assertEvidence(run,evidence){
  if(!requiresRoleplayCandidate(run,evidence.map(e=>e.resourceRef)))return;
  await completeCandidateEvidence(run,evidence);
 }
-module.exports={completeCandidateEvidence,isRoleplay,summary,actorInput,memoryView,validateShape,appendEvents,materializeOutcomes,rewindFromRound,currentSources,createSession,execute,inherit,attachHost,request,candidateFor,assertEvidence,categories};
+module.exports={prepareAutomatic,completeCandidateEvidence,isRoleplay,summary,actorInput,memoryView,appendEvents,materializeOutcomes,rewindFromRound,currentSources,createSession,execute,inherit,attachHost,request,candidateFor,assertEvidence,categories};

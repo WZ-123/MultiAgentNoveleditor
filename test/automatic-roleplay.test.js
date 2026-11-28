@@ -1,4 +1,5 @@
 'use strict';
+const { prepareAutomatic } = require('../src/main/codex-runtime/roleplaySession');
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path'),os=require('node:os');
 const auto=require('../src/main/codex-runtime/automaticRoleplay');
 test('automatic mode survives task derivation; theatre needs real multi-person scope and quoted request',async()=>{
@@ -63,6 +64,6 @@ test('automatic plan repairs in the same isolated identity, preserving invalid q
  const s={context:{actors:[{characterRef:'character:a',card:{content:'{"name":"甲"}'}},{characterRef:'character:b',card:{content:'{"name":"乙"}'}}],sharedSources:[]},taskConstraints:{narrativePerspective:{mode:'limited',focusCharacterRef:'character:a'}},participants:[],requestText:'甲乙交谈。',events:[],perceptions:[],rounds:[],outputs:{},feedback:[],id:'parent'};
  let options;
  const stopped=Error('after plan');
- await assert.rejects(()=>auto.prepare({service:{async runOneShot(o){if(o.purpose!=='automatic_interaction_plan')throw stopped;options=o;const invalid={interactions:[{...scene,requestQuote:'“交谈”（依据）'}]};const reply=await o.identityDialogue({text:JSON.stringify(invalid)});assert(reply.includes('requestQuote'));assert.equal(await o.identityDialogue({text:JSON.stringify({interactions:[scene]})}),null);return {text:JSON.stringify({interactions:[scene]})};}},run:{runId:'r'},s,controller:new AbortController(),live(){},async checkpoint(){}}),e=>e===stopped);
+ await assert.rejects(()=>prepareAutomatic({service:{async runOneShot(o){if(o.purpose!=='automatic_interaction_plan')throw stopped;options=o;const invalid={interactions:[{...scene,requestQuote:'“交谈”（依据）'}]};const reply=await o.identityDialogue({text:JSON.stringify(invalid)});assert(reply.includes('requestQuote'));assert.equal(await o.identityDialogue({text:JSON.stringify({interactions:[scene]})}),null);return {text:JSON.stringify({interactions:[scene]})};}},run:{runId:'r'},s,controller:new AbortController(),live(){},async checkpoint(){}}),e=>e===stopped);
  assert.equal(s.planningAttempts.length,1);assert.equal(options.maxTurns,3);assert.equal(options.isolatedIdentity,true);assert.equal(options.readOnly,true);assert(!options.text.includes('card'));assert.equal(s.automaticPlan.interactions[0].id,'s');
 });

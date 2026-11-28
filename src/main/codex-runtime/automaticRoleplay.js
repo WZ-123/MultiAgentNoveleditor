@@ -18,11 +18,10 @@ function validatePlan(plan,request,refs){
   previousEnd=end;ids.add(scene.id);
  }
 }
-async function prepare({service,run,s,controller,live,checkpoint,executeTheatre}){
+async function prepare({service,run,s,controller,live,checkpoint},runTheatre){
  if(s.automaticProtocolVersion==null&&!s.automaticPlan)s.automaticProtocolVersion=version;
  if(s.automaticProtocolVersion!==version)throw contractError('自动写作片段协议已变化，请开始新章节尝试，历史结果保留','automatic_protocol_unavailable');
  if(s.automaticPrepared)return;
- const rp=require('./roleplaySession');
  const refs=s.context.actors.filter(a=>a.card&&a.card.exists!==false).map(a=>a.characterRef);
  if(!s.automaticPlan&&refs.length<2){s.automaticPlan={interactions:[]};s.theatres=[];s.passageParts=[];await checkpoint();}
  if(!s.automaticPlan){
@@ -56,11 +55,8 @@ async function prepare({service,run,s,controller,live,checkpoint,executeTheatre}
   const sceneScope={version,chapterRequestHash:digest(s.requestText),start:sourceStart,end:sourceEnd,sourceText:s.requestText.slice(sourceStart,sourceEnd),constraintQuotes:scene.constraintQuotes};
   const childRun={...run,runId:s.id+':theatre:'+scene.id,roleplay:null,fragmentOnly:true,parentChapterId:s.id,executionMode:'roleplay',creationArchitecture:'writer',items:[],preparationStage:null,requestText:`只演绎本章这个实际交互，然后由角色writer整合本场完整片段，不重写场外部分、不单独润色、不整理记忆。\n开场：${scene.entryState}\n结束条件：${scene.exitCondition}\n本场原始材料（仅此范围建立剧情节点，不演绎前后标准独白）：${sceneScope.sourceText}\n全章适用限制（不作为额外剧情节点）：${scene.constraintQuotes.join('\n')}`,taskConstraints:{...run.taskConstraints,participantCharacterRefs:scene.participantRefs,memoryUpdateRequired:false,atomicMemoryWithChapter:false}};
   childRun.taskRequestText=childRun.requestText;childRun.explicitTaskConstraints={memoryUpdateRequired:false,atomicMemoryWithChapter:false};
-  const childHost={...service,activeRuns:new Map([[childRun.runId,childRun]]),runOneShot:service.runOneShot.bind(service),_emitEvent:()=>{},_checkpointRun:async()=>{live();await checkpoint();}};
-  const child=item?.session||await rp.createSession(childRun);child.fragmentOnly=true;child.parentChapterId=s.id;child.sceneScope=sceneScope;child.previousNarrativeText=priorText();
-  if(!item){item={id:scene.id,status:'running',session:child};s.theatres.push(item);await checkpoint();}
-  await (executeTheatre||rp.execute)(childHost,childRun,child,controller);live();item.status=child.status;await checkpoint();
-  if(child.status!=='fragment_ready')throw contractError(child.error||'小剧场未完成，保留检查点','automatic_theatre_incomplete');
+  item=await runTheatre({childRun,item,sceneId:scene.id,sceneScope,priorText});
+  const child=item.session;
   s.passageParts.push({id:s.id+':theatre:'+scene.id,kind:'theatre',index,sceneId:scene.id,content:child.fragment.content});await checkpoint();
  }
  await standardPart(s.automaticPlan.interactions.length,null);
