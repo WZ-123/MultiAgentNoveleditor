@@ -1,0 +1,37 @@
+{
+  "commit": "d84c4fa179d47bda6d08af4aead208ea6123911a",
+  "verifiedAt": "2026-11-28T12:43:11.382Z",
+  "target": "darwin-arm64",
+  "artifactType": "unpacked unsigned .app",
+  "buildNode": "v24.19.0",
+  "electron": "43.4.0",
+  "electronExecutableSha256": "1af684f056a8eb13e49fbd677072e437316086b076e3b9b92de3ddb343edc5b1",
+  "asarSha256": "b516ecaadac028b5540e7dd95db77698841002ca60aa0ad81d4207de4c0d3887",
+  "asarFileCount": 37129,
+  "skillsSha256": "cf6254cf7a2ea736d3c4481bb52279363f4ce15507e1e0c588e4a67c9c504757",
+  "codexRuntimeVersion": "0.153.0",
+  "codexSidecarSha256": "a29d9e86eef88cbbd69f97ce8c590b1d0a287c8f77424f5eef226b883d7eaa22",
+  "tests": {
+    "electronArchitecture": "arm64",
+    "sidecarInitialize": true,
+    "asarStructure": true,
+    "skillResources": true,
+    "resourceSecretScan": true,
+    "packagedMcpMinimality": true,
+    "fakeProviderMcpTurn": true,
+    "cancellation": true
+  },
+  "unverified": [
+    "Windows and Linux packages",
+    "signed or installed copies",
+    "DMG",
+    "production Relay/authentication",
+    "real provider",
+    "visual UI"
+  ],
+  "buildNotes": [
+    "Local staging Relay configuration with no production credentials",
+    "Electron Builder reported duplicate dependency references and used its default icon",
+    "Initial sandboxed Fake Provider attempt could not bind 127.0.0.1; the single approved loopback rerun passed"
+  ]
+}
