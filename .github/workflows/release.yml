@@ -107,6 +107,8 @@ jobs:
           node-version-file: .node-version
           cache: npm
       - run: npm ci
+      - name: Verify catalog argument forwarding
+        run: node test/script-catalog.test.js
       - name: Build unsigned release artifact
         run: npm run build:${{ matrix.platform }} -- --${{ matrix.arch }} --publish=never
         env:
