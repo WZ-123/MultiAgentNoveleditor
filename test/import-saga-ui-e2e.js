@@ -8,11 +8,23 @@ function delay(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 
 // Exercise the production extraction/verification callbacks while replacing only
 // model transport. This is deterministic UI evidence, not semantic model QA.
-async function nativeAnalysisReply(request, data) {
-  const quote = request.sourceDocuments.find((doc) => doc.name === 'source.txt').text.trim().slice(0, 8);
+async function nativeAnalysisReply(request, data, extra = {}) {
+  const source = request.sourceDocuments.find((doc) => doc.name === 'source.txt').text;
+  const quote = source.trim().slice(0, 8);
   const cited = (item) => ({ ...item, evidence: Object.fromEntries(Object.keys(item).filter((key) => key !== 'evidence').map((key) => [key, { quote }])) });
   const value = typeof data === 'string' ? data : Array.isArray(data) ? data.map(cited) : cited(data);
-  const text = JSON.stringify({ data: value, authorConstraints: [], evidence: { quote }, verification: { status: 'supported', sourceChecked: true } });
+  const reply = { data: value, authorConstraints: [], evidence: { quote }, verification: { status: 'supported', sourceChecked: true }, ...extra };
+  const styleProtocol = require('../src/main/import/styleAnalysis').STYLE_PROTOCOL;
+  if (request.text.includes(styleProtocol.observationFormat)) {
+    const line = source.split('\n').findIndex(text => text.trim() && !text.startsWith('【')) + 1;
+    reply.observations = [{ text: '核对动作反复出现。', evidence: { ranges: [[line, line]] } }];
+    delete reply.data;
+  } else if (request.sourceDocuments.some(doc => doc.name === 'observations.txt')) {
+    const observations = JSON.parse(request.sourceDocuments.find(doc => doc.name === 'observations.txt').text);
+    reply.evidence = observations[0].observations[0].evidence;
+    reply.claims = require('./fixtures/style-profile.cjs').claims(source);
+  }
+  const text = JSON.stringify(reply);
   const followup = await request.inspectResult({ text, threadId: 'ui-native-fixture', turnId: 'fixture', items: [{ type: 'commandExecution', status: 'completed' }] });
   if (followup) throw new Error('native fixture rejected: ' + followup);
   return { text };
@@ -374,7 +386,15 @@ async function runImportSagaUiRegressionTest(mainWindow) {
       const { text } = request;
       requestSizes.push(text.length);
       let output;
-      if (text.includes('任务：提取角色。')) output = [{ id: 'fact-char', name: '事实角色', age: '20' }];
+      if (text.includes('任务：提取角色。')) {
+        const lines = request.sourceDocuments.find(doc => doc.name === 'source.txt').text.split('\n');
+        const line = lines.findIndex(text => text.includes('事实角色二十岁。')) + 1;
+        assert.ok(line, 'expected the final age in the imported chapter');
+        const observation = { ranges: [[line, line]] };
+        return nativeAnalysisReply(request, [{ id: 'fact-char', name: '事实角色', age: '20' }], {
+          chapterCoverage: [{ regionId: 'chapter-001.md', entityIds: ['fact-char'], evidence: observation, notes: '本章结尾给出事实角色二十岁的记录。' }],
+        });
+      }
       else if (text.includes('任务：提取实际发生')) output = [{ id: 'review-event', title: '界面核对事件', event: '她逐字核对档案。' }];
       else if (text.includes('任务：提取组织')) output = [];
       else if (text.includes('任务：提取世界观。')) output = { isFanwork: false, places: [] };
