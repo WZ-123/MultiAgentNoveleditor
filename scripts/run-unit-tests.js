@@ -75,6 +75,7 @@ const tests = [
   'test/datatab-save-flow.test.js',
   'test/assets-revisions-regression.test.js',
   'test/editor-save-race-regression.test.js',
+  'test/active-novel-init-regression.test.js',
   'test/postwrite-supplement-entry.test.js',
   'test/editor-load-race-regression.test.js',
   'test/editor-navigation-race-regression.test.js',

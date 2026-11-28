@@ -1,18 +1,13 @@
 'use strict';
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { pathToFileURL } = require('node:url');
 
-const app = fs.readFileSync(path.join(__dirname, '../src/App.jsx'), 'utf8');
-function between(start, end) { return app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start))); }
-const reconcileCode = between('  const applySavedChapterSnapshot =', '  const refreshAllChapterDisplayNames');
-const saveCode = between('  const saveChapterContentToDisk =', '  const flushActiveChapterToDisk');
-const updateCode = between('  const updateActiveChapterContent =', '  // Save chapter before screen lock');
-const flushCode = between('  const flushActiveChapterToDisk =', '  const updateActiveChapterContent =');
-const restoreCode = between('  const restoreSelectedRevision =', '  const useDiskConflictVersion =');
-const refreshCode = between('  const refreshActiveNovelState =', '  // Detect active novel once');
+const appStatements = require('./fixtures/app-statements.cjs');
+const callbacks = appStatements(['applySavedChapterSnapshot', 'saveChapterContentToDisk',
+  'flushProjectSavesRef.current', 'updateActiveChapterContent', 'refreshActiveNovelState',
+  'flushActiveChapterToDisk', 'restoreSelectedRevision']);
 
 async function run() {
   const { createChapterSaveQueue } = await import(pathToFileURL(path.join(__dirname, '../src/components/chapterSaveQueue.mjs')));
@@ -36,7 +31,7 @@ async function run() {
       setNovel: fn => { ref.current = fn(ref.current); },
       setSaveConflict: value => { context.conflict = value; }, setSaveStatus: value => { context.status = value; },
       setSaveToast: value => { context.toast = value; },
-      setActiveNovelId: value => { context.nextActiveNovelId = value; },
+      setActiveNovel: value => { context.activeEntry = value; },
       resetNovelUiState: () => { context.reset = true; }, syncNovelTreeFromDisk: async () => {},
       setTimeout: fn => { const id = ++nextTimer; timers.set(id, fn); return id; }, clearTimeout: id => timers.delete(id),
       syncStructureToMeta: async () => { context.structureSaveQueuesRef.current.delete('A'); },
@@ -56,7 +51,7 @@ async function run() {
       } } },
     };
     vm.createContext(context);
-    vm.runInContext(`${reconcileCode}\n${saveCode}\n${updateCode}\n${refreshCode}\n${flushCode}\n${restoreCode}\nthis.save = saveChapterContentToDisk; this.apply = applySavedChapterSnapshot; this.type = updateActiveChapterContent; this.refresh = refreshActiveNovelState; this.flush = flushActiveChapterToDisk; this.restore = restoreSelectedRevision;`, context);
+    vm.runInContext(`${callbacks}\nthis.save = saveChapterContentToDisk; this.apply = applySavedChapterSnapshot; this.type = updateActiveChapterContent; this.refresh = refreshActiveNovelState; this.flush = flushActiveChapterToDisk; this.restore = restoreSelectedRevision;`, context);
     return { context, pending, requests, timers, disk, chapter: () => ref.current.volumes[0].sections[0].chapters[0] };
   }
   const tick = async () => { for (let n = 0; n < 12; n++) await Promise.resolve(); };

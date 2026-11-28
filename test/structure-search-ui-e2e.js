@@ -45,6 +45,7 @@ async function runStructureSearchUi(win) {
     await data.writeChapterWithMeta(b.dir, 'chapter-001.md', '乙项目新章命中', { title: '乙项目章' });
     for (let i = 0; i < 20; i++) await data.writeCharacter(a.dir, { id: `c${i.toString().padStart(2, '0')}`, name: i === 19 ? '精确定位角色' : `普通角色${i}`, background: '卡片正文'.repeat(20) });
     await data.writeWorld(a.dir, { lore: '世界命中专用内容', places: [] });
+    await data.writeWorld(b.dir, { lore: '乙项目侧栏世界观', places: [] });
     await data.appendTimelineEvent(a.dir, { id: 'event', description: '事件命中专用内容' });
     await new Promise(resolve => { win.webContents.once('did-finish-load', resolve); win.webContents.reload(); });
     await wait(() => js(() => !!document.querySelector('[data-testid="workspace-switcher-trigger"]')), 'workspace missing');
@@ -56,6 +57,35 @@ async function runStructureSearchUi(win) {
     }
     async function searchUi(query) { if (!await js(() => !!document.querySelector('#search-input'))) await click('[title="搜索"]'); await wait(() => js(() => !!document.querySelector('#search-input')), 'search input missing'); await type(query); }
     async function resultClick(title) { await wait(() => js(t => [...document.querySelectorAll('button')].some(el => el.innerText.includes(t)), title), 'result missing: ' + title); await js(t => [...document.querySelectorAll('button')].find(el => el.innerText.includes(t)).click(), title); }
+    await switchTo(a.id);
+    const readWorld = data.readWorld;
+    let releaseWorld, waitingForWorld = false;
+    const holdWorld = new Promise(resolve => { releaseWorld = resolve; });
+    const worldToggle = 'button:has(+ button[title="在编辑器中打开世界观"])';
+    try {
+      data.readWorld = async dir => {
+        const world = await readWorld(dir);
+        if (dir === a.dir) { waitingForWorld = true; await holdWorld; }
+        return world;
+      };
+      await click('[title="搜索"]');
+      await wait(() => js(() => !!document.querySelector('#search-input')), 'search input missing');
+      await click('[title="资源管理器"]');
+      await click(worldToggle);
+      await wait(() => waitingForWorld, 'project A sidebar did not request its world');
+      await switchTo(b.id);
+      releaseWorld();
+      // Deliver the old IPC reply before checking the visible project.
+      await js(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal((await text()).includes('世界命中专用内容'), false, 'project A sidebar appeared under project B');
+      await click(worldToggle);
+      await wait(async () => (await text()).includes('乙项目侧栏世界观'), 'project B sidebar did not load its own world');
+      await shot('project-scoped-sidebar');
+      pass('project_change_ignores_late_sidebar_data');
+    } finally {
+      releaseWorld();
+      data.readWorld = readWorld;
+    }
     await switchTo(a.id);
     await searchUi('甲项目旧章命中'); await resultClick('chapter-001.md');
     await wait(() => js(() => window.__manaChapterEditorView?.state.doc.toString() === '甲项目旧章命中'), 'chapter navigation missing'); pass('real_search_opens_bound_chapter');

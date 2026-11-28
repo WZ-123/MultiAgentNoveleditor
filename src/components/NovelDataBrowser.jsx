@@ -8,31 +8,11 @@ import { User, Globe, Book, Pen, Calendar, ChevronRight, ChevronDown, Package } 
  * Browses the active novel's characters, world, timeline, outline, and style.
  * Displayed in the sidebar below the chapter tree.
  */
-export function NovelDataBrowser({ onOpenTab }) {
+export function NovelDataBrowser({ activeNovel, onOpenTab }) {
   const mana = typeof window !== 'undefined' ? window.mana : null;
-  const [activeNovel, setActiveNovel] = useState(null);
-
   const [openSection, setOpenSection] = useState(null);
   const [sectionData, setSectionData] = useState({});
   const [loading, setLoading] = useState({});
-
-  // Watch for active novel changes
-  useEffect(() => {
-    if (!mana?.novel?.active) return;
-    let cancelled = false;
-    const check = async () => {
-      try {
-        const a = await mana.novel.active();
-        if (!cancelled) {
-          if (!a?.id && activeNovel?.id) setActiveNovel(null);
-          else if (a?.id && a.id !== activeNovel?.id) setActiveNovel(a);
-        }
-      } catch { /* ignore */ }
-    };
-    check();
-    const iv = setInterval(check, 3000);
-    return () => { cancelled = true; clearInterval(iv); };
-  }, [mana, activeNovel?.id]);
 
   const loadSectionData = useCallback(async (key) => {
     if (!mana?.novel || !activeNovel?.id) return;
