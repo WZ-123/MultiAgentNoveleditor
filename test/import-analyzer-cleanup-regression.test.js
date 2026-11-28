@@ -61,7 +61,7 @@ async function main() {
   assert.throws(()=>assignEntityIds([{name:'甲',id:'../bad'}]));
   const controller=new AbortController();controller.abort();
   await assert.rejects(analyze({provider,task:{id:'characters'},instruction:'提取',source,abortSignal:controller.signal}));
-  assert.equal(require('../src/main/import/analyzer')._internal._sanitizeCharacterCards,undefined);
+  assert.equal(require('../src/main/import/analysisJobs')._internal._sanitizeCharacterCards,undefined);
   console.log('PASS native import: complete source, independent verification, automatic evidence repair, complementary facts, citations, safe IDs, cancellation, legacy removal');
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

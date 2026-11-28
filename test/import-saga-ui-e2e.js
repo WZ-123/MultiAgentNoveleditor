@@ -62,9 +62,9 @@ async function runImportSagaUiRegressionTest(mainWindow) {
       : { canceled: false, filePaths: [sourceFile] };
   };
 
-  const analyzer = require(path.join(root, 'src/main/import/analyzer'));
-  const originalStart = analyzer.executeStartAnalyses;
-  const originalFinalize = analyzer.executeFinalizeAnalyses;
+  const analyzer = require(path.join(root, 'src/main/import/analysisJobs'));
+  const originalStart = analyzer.startAnalyses;
+  const originalFinalize = analyzer.finalizeAnalyses;
   const nativeService = require(path.join(root, 'src/main/codex-runtime')).getCodexSessionService();
   const originalOneShot = nativeService.runOneShot;
   nativeService.runOneShot = async () => ({ text: JSON.stringify({
@@ -79,12 +79,12 @@ async function runImportSagaUiRegressionTest(mainWindow) {
   const enrichmentService = require(path.join(root, 'src/main/import/characterEnricher'));
   const originalEnrich = enrichmentService.enrichCharacters;
   let analysisMode = 'complete', analysisDir = '';
-  analyzer.executeStartAnalyses = async (_stagingDir, { abortSignal } = {}) => {
+  analyzer.startAnalyses = async (_stagingDir, { abortSignal } = {}) => {
     analysisDir = _stagingDir;
     if (abortSignal?.aborted) throw abortSignal.reason;
     return { runIds: ['import-ui-world'], taskIds: ['world'], chunkMode: false, chunkCount: 1 };
   };
-  analyzer.executeFinalizeAnalyses = async () => {
+  analyzer.finalizeAnalyses = async () => {
     await delay(900);
     if (analysisMode === 'partial') return { status: 'partial', characters: 0, domains: [{ taskId: 'world', status: 'failed', errors: [{ error: 'fixture world failed' }] }], chunkCount: 1 };
     if (analysisMode === 'merge') {
@@ -291,7 +291,7 @@ async function runImportSagaUiRegressionTest(mainWindow) {
     const projects = await require(path.join(root, 'src/main/import/stagingProject')).listStagingProjects();
     const imported = projects.find((project) => project.sourceFiles.includes(sourceFile));
     const run = await new (require(path.join(root, 'src/main/import/importRunStore')).ImportRunStore)().findByImportId(imported.id);
-    const engine = require(path.join(root, 'src/main/import/mergeEngine'));
+    const engine = require(path.join(root, 'src/main/import/mergeSessions'));
     const session = await engine.getMergeSession(run.mergeSessionId);
     // Production AI-merge IPC and session store, deterministic transport failures.
     const worldItem = session.items.find(item => item.label === 'world/lore.md');
@@ -377,8 +377,8 @@ async function runImportSagaUiRegressionTest(mainWindow) {
 
 
     // Real analyzer + real IPC/review/storage; only the native model transport is deterministic.
-    analyzer.executeStartAnalyses = originalStart;
-    analyzer.executeFinalizeAnalyses = originalFinalize;
+    analyzer.startAnalyses = originalStart;
+    analyzer.finalizeAnalyses = originalFinalize;
     sourceFile = path.join(fixtureRoot, 'fact-review-book.txt');
     await fs.writeFile(sourceFile, '第1章 事实来源\n\n事实角色十八岁。\n' + '她逐字核对档案。\n'.repeat(8000) + '事实角色二十岁。');
     const requestSizes = [];
@@ -542,11 +542,11 @@ async function runImportSagaUiRegressionTest(mainWindow) {
     const pendingReceipt = await offlineApi.syncEntry(factNovel.id, pendingOffline.id);
     if (pendingReceipt.status !== 'committed') throw new Error('pending offline receipt missing');
     pass('IMPORT_UI12_pending_offline_preview_commits_full_payload_with_durable_receipt');
-    const stagingApi = require(path.join(root, 'src/main/import/stagingProject'));
+    const stagingApi = require(path.join(root, 'src/main/import/stagingStorage'));
     const runsApi = new (require(path.join(root, 'src/main/import/importRunStore')).ImportRunStore)();
     const promotionApi = require(path.join(root, 'src/main/import/promotionTransactions'));
-    analyzer.executeStartAnalyses = async (dir) => { analysisDir = dir; return { chunkCount: 1 }; };
-    analyzer.executeFinalizeAnalyses = async () => ({ status: 'partial', domains: [{ taskId: 'world', status: 'partial' }], chunkCount: 1 });
+    analyzer.startAnalyses = async (dir) => { analysisDir = dir; return { chunkCount: 1 }; };
+    analyzer.finalizeAnalyses = async () => ({ status: 'partial', domains: [{ taskId: 'world', status: 'partial' }], chunkCount: 1 });
     async function beginP1Import(name, facts = false, complete = false) {
       sourceFile = path.join(fixtureRoot, name + '.txt');
       await fs.writeFile(sourceFile, '第1章 事务边界\n\n完整流程必须保留原有事件和地点，以及提交回执。\n');
@@ -560,9 +560,9 @@ async function runImportSagaUiRegressionTest(mainWindow) {
       if (!project) throw new Error('P1 staging project missing');
       return { run: await runsApi.findByImportId(project.id), stagingDir: path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging', project.id), target: path.join(targetParent, name) };
     }
-    const partialFinalize = analyzer.executeFinalizeAnalyses;
+    const partialFinalize = analyzer.finalizeAnalyses;
     let existingEventBaseline;
-    analyzer.executeFinalizeAnalyses = async () => {
+    analyzer.finalizeAnalyses = async () => {
       await data.replaceTimeline(analysisDir, [{ id: 'ui-existing-event', title: '界面原有事件', description: '用户已确认的旧事件' }]);
       existingEventBaseline = await data.listTimeline(analysisDir);
       const world = { schemaVersion: 1, lore: '界面旧世界', places: [{ id: 'ui-existing-place', name: '界面原有地点', description: '用户原有地点说明' }] };
@@ -596,7 +596,7 @@ async function runImportSagaUiRegressionTest(mainWindow) {
     await flow(`document.querySelector('button[title="在编辑器中打开时间线"]').click(); await wait(() => document.body.innerText.includes('用户已确认的旧事件'), 'preserved event not visible in formal project');`);
     await screenshot('p1-existing-event-visible');
     pass('IMPORT_UI13_existing_event_and_place_rejection_preserves_formal_data');
-    analyzer.executeFinalizeAnalyses = partialFinalize;
+    analyzer.finalizeAnalyses = partialFinalize;
 
     const recovery = await beginP1Import('p1-recovery');
     const originalRename = fs.rename; let injected = false;
@@ -643,14 +643,14 @@ async function runImportSagaUiRegressionTest(mainWindow) {
     pass('IMPORT_UI15_cancel_after_commit_reports_actual_project_and_receipt');
     await cancelAtBoundary('p1-cancel-before-commit', 'copyFile', (fixture, a) => String(a).startsWith(fixture.stagingDir) && String(a).endsWith('chapter-001.md'), false);
     pass('IMPORT_UI16_cancel_before_commit_creates_no_formal_project');
-    analyzer.executeFinalizeAnalyses = async () => ({ status: 'complete', chunkCount: 1 });
+    analyzer.finalizeAnalyses = async () => ({ status: 'complete', chunkCount: 1 });
     await cancelAtBoundary('p1-cancel-complete-analysis', 'copyFile', (_fixture, a) => String(a).endsWith('chapter-001.md'), false, true);
     pass('IMPORT_UI17_complete_analysis_explicit_promotion_cancel_keeps_the_cancelled_view');
-    analyzer.executeFinalizeAnalyses = partialFinalize;
+    analyzer.finalizeAnalyses = partialFinalize;
     await cancelAtBoundary('p1-cancel-at-decision', 'rename', (_fixture, _a, b) => String(b).endsWith('/reservation.json'), false);
     pass('IMPORT_UI18_durable_cancel_before_decision_wins_after_target_reservation');
 
-    analyzer.executeFinalizeAnalyses = async () => {
+    analyzer.finalizeAnalyses = async () => {
       const old = { lore: '名称审阅旧世界', places: [{ name: '古城', description: '用户旧说明', custom: '保留字段' }] };
       await fs.writeFile(path.join(analysisDir, 'world/meta.json'), JSON.stringify(old));
       await fs.writeFile(path.join(analysisDir, 'world/places.json'), JSON.stringify({ places: old.places }));
@@ -677,7 +677,7 @@ async function runImportSagaUiRegressionTest(mainWindow) {
     await screenshot('authority-name-saved');
     pass('IMPORT_UI19_alternative_name_keeps_original_rejected_fields_through_formal_readback');
 
-    analyzer.executeFinalizeAnalyses = partialFinalize;
+    analyzer.finalizeAnalyses = partialFinalize;
     const failedImport = await beginP1Import('authority-failed-cancel'); const copyFile = fs.copyFile;
     fs.copyFile = async (...args) => { if (String(args[0]).endsWith('chapter-001.md')) throw Object.assign(new Error('测试：准备复制失败'), { code: 'EIO' }); return copyFile(...args); };
     try { await flow(`await click('审阅后创建项目'); await wait(() => document.querySelector('[data-import-state="failed"]') && document.body.innerText.includes('测试：准备复制失败'), 'retryable preparation failure missing');`); }
@@ -690,7 +690,7 @@ async function runImportSagaUiRegressionTest(mainWindow) {
 
     async function mergeBoundary(name, committed) {
       sourceFile = path.join(fixtureRoot, name + '.txt'); await fs.writeFile(sourceFile, '第1章 合并边界\n\n' + name + ' 的完整待提交正文。\n');
-      analyzer.executeFinalizeAnalyses = async () => ({ status: 'complete', chunkCount: 1 });
+      analyzer.finalizeAnalyses = async () => ({ status: 'complete', chunkCount: 1 });
       const before = await fs.readFile(path.join(targetDir, 'chapters/chapter-001.md'), 'utf8');
       await flow(`await closeImport(); await click('小说'); await click('导入外部小说文件'); await click('点击选择文件'); await click('解析文件'); await wait(() => document.body.innerText.includes('解析完成：共'), 'merge boundary parse missing');
         document.querySelector('input[name="targetMode"][value="existing"]').click(); await sleep(150); const select = [...document.querySelectorAll('select')].find((item) => visible(item) && [...item.options].some((option) => option.value === ${JSON.stringify(registered.id)}));
@@ -725,7 +725,7 @@ async function runImportSagaUiRegressionTest(mainWindow) {
     await mergeBoundary('authority-merge-cancel-after', true);
     pass('IMPORT_UI22_decided_merge_cancellation_reports_saved_data_and_original_receipt');
 
-    analyzer.executeFinalizeAnalyses = partialFinalize;
+    analyzer.finalizeAnalyses = partialFinalize;
     sourceFile = path.join(fixtureRoot, 'authority-source-recovery.txt'); await fs.writeFile(sourceFile, '第1章 来源恢复\n\n来源快照重载之后仍完整。\n');
     const createStaging = stagingApi.createStagingProject; let sourceFault = true;
     stagingApi.createStagingProject = async (...args) => { if (sourceFault) { sourceFault = false; throw Object.assign(new Error('测试：暂存创建前中断'), { code: 'EIO' }); } return createStaging(...args); };
@@ -776,8 +776,8 @@ async function runImportSagaUiRegressionTest(mainWindow) {
     console.log(error?.stack || error);
   } finally {
     dialog.showOpenDialog = originalDialog;
-    analyzer.executeStartAnalyses = originalStart;
-    analyzer.executeFinalizeAnalyses = originalFinalize;
+    analyzer.startAnalyses = originalStart;
+    analyzer.finalizeAnalyses = originalFinalize;
     nativeService.runOneShot = originalOneShot;
     enrichmentService.enrichCharacters = originalEnrich;
   }

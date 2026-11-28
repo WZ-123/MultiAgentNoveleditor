@@ -71,7 +71,7 @@ function analysisValue(request,world={}) {
    await fs.writeFile(path.join(dir,'chapters','chapter-001.md'),'正文');
    const hints=path.join(dir,'sources','analysis-hints.md');await fs.writeFile(hints,'早期约束和最终决定');
    const read=fs.readFile;fs.readFile=async(file,...rest)=>{if(String(file)===hints)throw Object.assign(new Error('opinion read denied'),{code:'EACCES'});return read(file,...rest);};
-   try {await assert.rejects(require('../src/main/import/analyzer').executeStartAnalyses(dir),error=>error.code==='EACCES');}finally{fs.readFile=read;}
+   try {await assert.rejects(require('../src/main/import/analysisJobs').startAnalyses(dir),error=>error.code==='EACCES');}finally{fs.readFile=read;}
    await assert.rejects(fs.stat(path.join(dir,'.mana','analysis-source.txt')),e=>e.code==='ENOENT');
    await assert.rejects(fs.stat(path.join(dir,'.mana','analysis-progress.json')),e=>e.code==='ENOENT');
   });
@@ -85,7 +85,7 @@ function analysisValue(request,world={}) {
    const runtime=require('../src/main/codex-runtime'),service=runtime.getCodexSessionService(),original=service.runOneShot;let calls=0;
    service.runOneShot=async request=>{calls++;return nativeAnalysisReply(request,analysisValue(request));};
    try {
-    const analyzer=require('../src/main/import/analyzer');await analyzer.executeStartAnalyses(dir);await analyzer.executeFinalizeAnalyses(dir);
+    const analyzer=require('../src/main/import/analysisJobs');await analyzer.startAnalyses(dir);await analyzer.finalizeAnalyses(dir);
     assert.equal(calls,12,'six domains must each extract and independently verify instead of reusing outdated checkpoints');
     const checkpoint=JSON.parse(await fs.readFile(path.join(dir,'.mana','analysis-progress.json'),'utf8'));
     assert.notEqual(checkpoint.fingerprint,fingerprint);
@@ -93,13 +93,13 @@ function analysisValue(request,world={}) {
   });
   await test('world replacement candidates project reviewed choices with frozen derived baselines',async()=>{
    const runtime=require('../src/main/codex-runtime'),service=runtime.getCodexSessionService(),original=service.runOneShot;
-   const analyzer=require('../src/main/import/analyzer'),reviews=require('../src/main/import/reviewStore');
+   const analyzer=require('../src/main/import/analysisJobs'),reviews=require('../src/main/import/reviewStore');
    try {for(const mode of ['accept','concurrent','old-plan','reject']){
     const dir=path.join(root,'world-'+mode);await require('../src/main/store/paths').ensureNovelLayout(dir);
     await fs.writeFile(path.join(dir,'chapters','chapter-001.md'),'片段。'.repeat(15000));
     const originalMeta=JSON.stringify({schemaVersion:2,rules:'规则甲'});await fs.writeFile(path.join(dir,'world/meta.json'),originalMeta);await fs.writeFile(path.join(dir,'world/lore.md'),'原有手写正文\n');
     let calls=0;service.runOneShot=async request=>{calls++;return nativeAnalysisReply(request,analysisValue(request,{rules:'规则乙',isFanwork:null}));};
-    await analyzer.executeStartAnalyses(dir,{concurrency:1});const result=await analyzer.executeFinalizeAnalyses(dir);assert.equal(calls,14,'five paired domains plus three style observations and one independent verifier');
+    await analyzer.startAnalyses(dir,{concurrency:1});const result=await analyzer.finalizeAnalyses(dir);assert.equal(calls,14,'five paired domains plus three style observations and one independent verifier');
     let review=await reviews.get(dir,result.reviewId);assert.ok(review.plan.changes.some(c=>c.relative==='world/lore.md'&&c.before==='原有手写正文\n'));
     const rules=review.fields.find(f=>f.keys?.at(-1)==='rules');assert.ok(rules,'new rules require explicit review against the frozen original');assert.equal(rules.originalValue,'规则甲');assert.equal(rules.candidates[0].value,'规则乙');
     const choices=Object.fromEntries(review.fields.map(f=>[f.id,mode==='reject'?'reject':0]));await reviews.decide(dir,review.id,choices);

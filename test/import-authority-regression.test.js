@@ -12,6 +12,7 @@ const reviews = load('src/main/import/reviewStore');
 const plans = load('src/main/import/resourcePlan');
 const merger = load('src/main/import/resultMerger');
 const staging = load('src/main/import/stagingProject');
+const stagingStorage = load('src/main/import/stagingStorage');
 const novels = load('src/main/store/novels');
 const merge = load('src/main/import/mergeEngine');
 const { ensureNovelLayout } = load('src/main/store/paths');
@@ -277,7 +278,7 @@ async function ready(saga, target = {}) {
 
     await check('AUTH-16', 'A failed parsed source with no local worker claims a fresh token and stages its saved request', async () => {
       let fail = true;
-      const service = new ImportSagaService({ analyzer, staging: { ...staging, createStagingProject: async (...args) => { if (fail) { fail = false; throw Object.assign(new Error('source EIO'), { code: 'EIO' }); } return staging.createStagingProject(...args); } } });
+      const service = new ImportSagaService({ analyzer, staging: { ...stagingStorage, createStagingProject: async (...args) => { if (fail) { fail = false; throw Object.assign(new Error('source EIO'), { code: 'EIO' }); } return staging.createStagingProject(...args); } } });
       const run = await service.start({ parsed: { chapters: [{ title: '恢复解析来源', content: '旧快照保持完整' }] }, metadata: { fanwork: { hasFanwork: false } } });
       assert.equal(run.state, 'failed'); assert.equal(run.error.phase, 'parsed'); assert.equal(run.importId, null);
       const recovered = await service.resume(run.runId);

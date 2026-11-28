@@ -2,6 +2,8 @@
 
 来源：[导入 UI](../src/components/ImportNovelPanel.jsx)、[导入 IPC](../src/main/ipc/import.js)、[ImportSaga](../src/main/import/importSaga.js)、[暂存项目](../src/main/import/stagingProject.js)、[分析器](../src/main/import/analyzer.js)、[合并引擎](../src/main/import/mergeEngine.js)。
 
+现有宿主入口继续接收旧的暂存目录、项目号和会话号。凡会改变导入进度或决定正式提交的操作，都进入 ImportSagaService，由它核对目标、版本和取消状态。它调用四个内部模块处理具体工作：analysisJobs 持有进行中的分析任务，reviewRecords 持久化逐项审阅，stagingStorage 管理暂存目录和提升检查点，mergeSessions 保存合并材料并执行已决定的变更。新调用方需要修改导入状态时使用宿主命令；仅需执行工作或读回材料时按职责选择内部模块。
+
 ## 当前流程
 
 角色提取/重新生成与实际 AI 合并遵守[角色资料内容要求](character-enrichment-system.md#资料内容要求2026-10-21)。分析恢复指纹包含共同资料提示词，规则变化后不复用旧分析结果。AI 合并是无工具只读候选生成，用户选择原样保留时仍返回原版字节；不得生成第三种虚构解释来调和冲突。

@@ -44,7 +44,7 @@ echo ""
 echo "=== 3. Analyzer has required task definitions ==="
 TASKS=$(node -e "
 const fs = require('fs');
-const src = fs.readFileSync('$ROOT/src/main/import/analyzer.js', 'utf8');
+const src = fs.readFileSync('$ROOT/src/main/import/analysisJobs.js', 'utf8');
 // Extract TASK_DEFS
 const m = src.match(/TASK_DEFS\s*=\s*\[([\s\S]*?)\];/);
 if (!m) { console.error('TASK_DEFS not found'); process.exit(1); }
@@ -60,7 +60,7 @@ echo ""
 echo "=== 4. finalizeAnalyses handles all output directories ==="
 DIRS=$(node -e "
 const fs = require('fs');
-const src = fs.readFileSync('$ROOT/src/main/import/analyzer.js', 'utf8');
+const src = fs.readFileSync('$ROOT/src/main/import/analysisJobs.js', 'utf8');
 // Extract outputDir references
 const dirs = src.match(/outputDir:\s*'([^']+)'/g).map(s => s.match(/outputDir:\s*'([^']+)'/)[1]);
 console.log([...new Set(dirs)].join('\n'));
@@ -74,7 +74,7 @@ echo ""
 echo "=== 5. Style prompt has protection notice ==="
 STYLE_PROTECTED=$(node -e "
 const fs = require('fs');
-const src = fs.readFileSync('$ROOT/src/main/import/analyzer.js', 'utf8');
+const src = fs.readFileSync('$ROOT/src/main/import/analysisJobs.js', 'utf8');
 // Check for the STYLE protection comment before the style prompt
 const hasNote = src.includes('STYLE') && src.includes('二次确认');
 console.log(hasNote ? 'yes' : 'no');

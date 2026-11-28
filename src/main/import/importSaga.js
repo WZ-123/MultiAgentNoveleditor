@@ -12,9 +12,9 @@ class ImportSagaService {
   constructor(options = {}) {
     this.store = options.store || new ImportRunStore(options.storeOptions);
     this.fileParser = options.fileParser || require('./fileParser');
-    this.staging = options.staging || require('./stagingProject');
-    this.analyzer = options.analyzer || require('./analyzer');
-    this.merge = options.merge || require('./mergeEngine');
+    this.staging = options.staging || require('./stagingStorage');
+    this.analyzer = options.analyzer || require('./analysisJobs');
+    this.merge = options.merge || require('./mergeSessions');
     this.novels = options.novels || require('../store/novels');
     this.stagingRoot = options.stagingRoot || path.join(paths().root, 'import-staging');
     this.deadlines = { parse: 60000, analyze: 3600000, promote: 120000, ...(options.deadlines || {}) };
@@ -153,10 +153,10 @@ class ImportSagaService {
       };
       job.timer = setTimeout(expire, this.deadlines.analyze);
       this.analysisTimers.set(run.runId, job.timer);
-      job.started = Promise.resolve().then(() => (this.analyzer.executeStartAnalyses || this.analyzer.startAnalyses)(stagingDir, { abortSignal: controller.signal, restart }));
+      job.started = Promise.resolve().then(() => this.analyzer.startAnalyses(stagingDir, { abortSignal: controller.signal, restart }));
       const collecting = job.started.then(() => {
         if (controller.signal.aborted) throw controller.signal.reason;
-        return (this.analyzer.executeFinalizeAnalyses || this.analyzer.finalizeAnalyses)(stagingDir);
+        return this.analyzer.finalizeAnalyses(stagingDir);
       }).then((result) => {
         // A synchronous parser/merge can delay timer delivery. Settlement must
         // also check elapsed work before clearing the timer or publishing it.
@@ -227,7 +227,7 @@ class ImportSagaService {
     let run = await this._writable(id);
     if (options.legacy && run.state === 'staged') run = await this._command(run.runId, 'legacyReview', {}, { expectedRevision: run.revision });
     state.guard(run, 'mergePrepared');
-    if ((await require('./reviewStore').list(path.join(this.stagingRoot, run.importId))).length) throw errorWithCode('请完成候选事实审阅', 'unresolved_facts', true);
+    if ((await require('./reviewRecords').list(path.join(this.stagingRoot, run.importId))).length) throw errorWithCode('请完成候选事实审阅', 'unresolved_facts', true);
     const target = await this.novels.pathsFor(novelId);
     if (options.novelDir && path.resolve(options.novelDir) !== path.resolve(target.root)) throw errorWithCode('import merge target mismatch', 'import_target_mismatch');
     const prepare = this.merge.prepareSession || this.merge.createMergeSession;
@@ -275,13 +275,13 @@ class ImportSagaService {
   }
   async reviewImport(id, reviewId, action, input) {
     let run = await this._writable(id);
-    const root = path.join(this.stagingRoot, run.importId), reviews = require('./reviewStore');
+    const root = path.join(this.stagingRoot, run.importId), reviews = require('./reviewRecords');
     const review = await reviews.get(root, reviewId);
     if (review.state === 'committed' && action === 'finish') return review;
     if (run.state === 'staged') run = await this._command(run.runId, 'legacyReview', {}, { expectedRevision: run.revision });
     let result;
     await this._command(run.runId, 'reviewChanged', {}, { effectRoot: root, effect: async () => {
-      result = action === 'decide' ? await reviews.executeDecide(root, reviewId, input) : await reviews.executeFinish(root, reviewId, input);
+      result = action === 'decide' ? await reviews.decide(root, reviewId, input) : await reviews.finish(root, reviewId, input);
       return {};
     } });
     return result;
@@ -290,7 +290,7 @@ class ImportSagaService {
     let run = await this._writable(id);
     if (run.state === 'completed') return publishCompletedImport(run);
     if (!['review', 'merging', 'promoting'].includes(run.state)) throw errorWithCode('import must be reviewed before finalize', 'invalid_import_state');
-    if ((await require('./reviewStore').list(path.join(this.stagingRoot, run.importId))).length) throw errorWithCode('请完成候选事实审阅后再提交', 'unresolved_facts', true);
+    if ((await require('./reviewRecords').list(path.join(this.stagingRoot, run.importId))).length) throw errorWithCode('请完成候选事实审阅后再提交', 'unresolved_facts', true);
     try {
       if (run.targetNovelId) {
         if (!run.mergeSessionId) { await this.createMerge(run.runId, run.targetNovelId); run = await this.get(run.runId); }

@@ -65,7 +65,7 @@
 
 `.mana/transactions/` 在每次尝试写入前记录 intent，写后读回再记 applied；事务完成才记 committed。失败或下次进程访问时，只逆序恢复该事务已经登记的写入意图，不能遍历整份未执行计划。目标是原字节时无需恢复，是本意图的后字节时恢复原值，出现第三种字节则停止并返回 recovery_required。二进制以 base64 保存恢复字节；终结的普通保存临时日志清理，具名批量提交保留幂等回执。任意外部编辑器不参与项目锁；遇到其修改不能假定拥有写入权。
 
-[reviewStore](../src/main/import/reviewStore.js) 在 `.mana/reviews/` 保存分析、重建、网页补全的候选、来源、原始基线和逐项决定。状态为 review、committed 或 cancelled；写入中的状态属于存储日志，不在 UI 再维护另一套 committing 状态。未决定的事实不得提交；确认后，领域字节、审阅终态、回执及角色索引处于同一存储事务。候选断言不留在正式字段中充当默认事实，完整候选保存在审阅记录，正式数据通过 _factReviewId 关联来源。项目提升复制封闭审阅记录并重绑定目标项目，同时保留 sourceRoot；不复制旧项目的锁与活动恢复日志。
+[reviewRecords](../src/main/import/reviewRecords.js) 在 `.mana/reviews/` 保存分析、重建、网页补全的候选、来源、原始基线和逐项决定。状态为 review、committed 或 cancelled；写入中的状态属于存储日志，不在 UI 再维护另一套 committing 状态。未决定的事实不得提交；确认后，领域字节、审阅终态、回执及角色索引处于同一存储事务。候选断言不留在正式字段中充当默认事实，完整候选保存在审阅记录，正式数据通过 _factReviewId 关联来源。项目提升复制封闭审阅记录并重绑定目标项目，同时保留 sourceRoot；不复制旧项目的锁与活动恢复日志。
 
 [reviewOperations](../src/main/import/reviewOperations.js) 在创建审阅时，用稳定 ID 或旧项唯一名称首次匹配捕获基线，再持久绑定内部 operationId、完整原实体和字段原值。应用字段前为 operationId 建立固定槽位，名称修改不会改变后续字段的定位；不在变化中的对象上重新计算身份。拒绝已有身份恢复完整原实体，拒绝已有字段保留原值，拒绝新增身份不创建；未提及旧项不代表授权删除。旧 schema 1 审阅也仅从其保存基线升级。地点基线以 places.json 为准；未确认正文相关字段变化时保留 lore.md 原字节。领域文件不注入临时审阅 ID。
 
