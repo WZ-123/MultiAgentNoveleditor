@@ -203,7 +203,8 @@ function App() {
   const preparingChapterScanRef = useRef(false);
   const [existingNovels, setExistingNovels] = useState([]);
   const [mergePanel, setMergePanel] = useState(null);
-  const [activeNovelId, setActiveNovelId] = useState('');
+  const [activeNovel, setActiveNovel] = useState(null);
+  const activeNovelId = activeNovel?.id || '';
   const currentProjectRef = useRef(activeNovelId);
   const currentNovelRef = useRef(novel);
   const chapterSaveQueueRef = useRef(createChapterSaveQueue());
@@ -446,7 +447,7 @@ function App() {
       }
       const projectChanged = nextId !== currentProjectRef.current;
       currentProjectRef.current = nextId;
-      setActiveNovelId(nextId);
+      setActiveNovel(activeEntry || null);
       if (!nextId) {
         resetNovelUiState();
         return null;
@@ -467,8 +468,7 @@ function App() {
     }
   }, [resetNovelUiState]);
 
-  // Detect active novel once on startup/login. Subsequent changes are pushed
-  // explicitly by create/open/close/import flows instead of polling every 3s.
+  // Load the initial project before subsequent change notifications.
   useEffect(() => {
     if (hasInitializedActiveNovelRef.current) return undefined;
     hasInitializedActiveNovelRef.current = true;
@@ -480,16 +480,37 @@ function App() {
     return () => { cancelled = true; };
   }, [refreshActiveNovelState]);
 
-  useEffect(() => {
-    if (!window.mana?.novel?.onActiveChanged) return undefined;
-    const off = window.mana.novel.onActiveChanged((payload) => {
-      refreshActiveNovelState(payload?.entry ?? null, { forceReload: true }).catch((err) => {
-        console.error('[App] active novel push refresh failed', err);
+  useEffect(function watchActiveNovel() {
+    const mana = window.mana;
+    if (!mana?.novel?.active) return undefined;
+    let off;
+    try {
+      off = mana.novel.onActiveChanged?.((payload) => {
+        refreshActiveNovelState(payload?.entry ?? null, { forceReload: true });
+        loadExistingNovels();
       });
-      loadExistingNovels();
-    });
+    } catch (err) { console.error('[App] active novel subscription failed', err); }
+
+    // LAN has no event replay after a disconnect. Recover the project identity
+    // from the host without interrupting a newer push or an in-progress switch.
+    let cancelled = false, pending = false;
+    const poll = async () => {
+      if (pending) return;
+      pending = true;
+      const version = activeRefreshVersionRef.current;
+      try {
+        const entry = await mana.novel.active();
+        if (!cancelled && version === activeRefreshVersionRef.current && (entry?.id || '') !== currentProjectRef.current) {
+          await refreshActiveNovelState(entry);
+        }
+      } catch { /* retain the current project until the host responds */ }
+      finally { pending = false; }
+    };
+    const timer = mana.isLanRemote || typeof off !== 'function' ? setInterval(poll, 3000) : undefined;
     return () => {
-      try { off(); } catch {}
+      cancelled = true;
+      clearInterval(timer);
+      try { off?.(); } catch {}
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshActiveNovelState]);
@@ -2377,7 +2398,7 @@ function App() {
                 )}
               </div>
                 {activeNovelId ? (
-                  <NovelDataBrowser onOpenTab={openDataInEditor} />
+                  <NovelDataBrowser key={activeNovelId} activeNovel={activeNovel} onOpenTab={openDataInEditor} />
                 ) : null}
             </div>
 
