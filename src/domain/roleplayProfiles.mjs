@@ -1,23 +1,23 @@
 // Prompt presentation only. Profiles cannot change host permissions or output schemas.
-export const ROLEPLAY_PROFILE_VERSION = 1;
+export const ROLEPLAY_PROFILE_VERSION = 2;
 export const ROLEPLAY_MODULES = ['persona', 'style', 'examples', 'direction'];
 const common = {
   persona: '结合本人可知的身份、关系、经历、欲望与顾虑，保持人物连续性。',
-  style: '使用角色自己的口气；对白、动作和情绪具体而简洁，长度服从本轮任务。',
+  style: '使用角色自己的口气；对白、动作和情绪具体而简洁，长度服从当前处境。',
   examples: '示例只演示表达方式，不作为本场发生事实。听到他人的陈述后可以追问或保留疑问；听闻本身不证明陈述属实。',
-  direction: '把本轮表演任务与人物知识分开阅读。用可信的动机和行动完成任务，需要新反馈时结束本次响应。',
+  direction: '从自己现在的意图与已知处境出发选择。需要对方或外界反馈时停下来等待，再决定下一步。',
 };
 const definitions = [
   ['generic','通用','https://developers.openai.com/api/docs/guides/prompt-engineering',{}],
   ['openai','OpenAI','https://developers.openai.com/api/docs/guides/prompt-engineering',{persona:'按身份、目标、输入、响应示例分层理解本人。人物资料是当前作品依据。'}],
-  ['anthropic','Anthropic','https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices',{direction:'依次阅读人物资料、个人见闻和当前任务，各区用途保持独立；按明确目标完成下一步表演。'}],
+  ['anthropic','Anthropic','https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices',{direction:'依自己的身份、经历、见闻及当前意图选择下一步；尚未知道的事保持未知。'}],
   ['kimi','Kimi','https://platform.kimi.com/docs/guide/use-partial-mode-feature-of-kimi-api',{persona:'从本人背景、关系、动机和具体处境出发，持续保持人物口气和行为特点。'}],
-  ['xai','Grok / xAI','https://docs.x.ai/developers/model-capabilities/audio/speech-to-speech/prompting-guide',{direction:'明确本轮目标、当前交互阶段和停止条件，以角色口吻推进这一阶段。该组织方式借鉴语音指南，不启用语音参数。'}],
+  ['xai','Grok / xAI','https://docs.x.ai/developers/model-capabilities/audio/speech-to-speech/prompting-guide',{direction:'从当前意图和实际机会出发交流，等待回应时停下来，保持自己的口气。'}],
   ['deepseek','DeepSeek','https://api-docs.deepseek.com/zh-cn/prompt-library/',{persona:'依据明确的人物背景、态度和语言习惯扮演本人，结合当前情境作出具体回应。'}],
   ['qwen','Qwen / 阿里云','https://help.aliyun.com/zh/model-studio/role-play',{persona:'结合人设、人物关系、经历、关注点和场景要求塑造本人。',style:'保持人物语言风格，以具体动作、表情和对白推进当前交互。'}],
   ['glm','GLM / 智谱','https://github.com/MetaGLM/glm-cookbook/blob/main/basic/character_glm_pysdk.ipynb',{persona:'清楚区分本人设定与对话对象；只使用宿主交付的本人视图和已知关系。'}],
   ['minimax','MiniMax','https://platform.minimax.io/docs/guides/text-chat',{examples:'使用合法的人物示例校准口气和响应方式；示例不是实际历史，也不扩展角色可知范围。'}],
-  ['google','Google / Gemini','https://ai.google.dev/gemini-api/docs/live-api/best-practices',{direction:'先明确本人身份，再依当前交互规则与阶段目标完成表演。各身份使用各自指令；不启用 Live API 参数。'}],
+  ['google','Google / Gemini','https://ai.google.dev/gemini-api/docs/live-api/best-practices',{direction:'记住自己是谁，依据本人关系、意图与当前见闻行动，需要外界回应时等待。'}],
 ];
 export const ROLEPLAY_PROFILES = definitions.map(([id,name,source,modules]) => ({id,name,version:ROLEPLAY_PROFILE_VERSION,source,modules:{...common,...modules},scope:'Responses 文本提示词；不启用 Partial、CharacterGLM、M2-her 或 Live 专用字段。'}));
 export function normalizeRoleplaySettings(value = {}) {

@@ -11,6 +11,14 @@ async function main(){
  const {readResource}=require('../src/main/mcp/novelResources');
  const {hash}=require('../src/main/codex-runtime/contracts');
  const delivery=require('../src/main/codex-runtime/candidateDelivery');
+ const baseline={events:[{id:'a',description:'Original value\nwith a line break',nested:{kept:true}}]};
+ const view=delivery.beforeView([{resourceRef:'timeline:all',mode:'replace',beforeContent:JSON.stringify(baseline,null,2),afterContent:'NEW_CANDIDATE_ONLY_IN_SOURCES'},{resourceRef:'chapter:x',mode:'replace',beforeContent:'Original prose\n\nsecond paragraph',afterContent:'NEW_PROSE_ONLY_IN_SOURCES'}]);
+ assert.deepEqual(view[0].beforeData,baseline);assert.equal(view[1].beforeContent,'Original prose\n\nsecond paragraph');assert(!JSON.stringify(view).includes('ONLY_IN_SOURCES'));
+ const before=[{id:'a',kept:'UNCHANGED',value:null,removed:2},{id:'b',nested:{x:1}}],after=[{id:'a',kept:'UNCHANGED',value:3,added:null},{id:'b',nested:{x:2}}];
+ const fields=delivery.beforeView([{resourceRef:'timeline:all',beforeContent:JSON.stringify(before),afterContent:JSON.stringify(after)}])[0].changedFields;
+ assert.equal(fields.length,4);assert(!JSON.stringify(fields).includes('UNCHANGED'));const restored=structuredClone(after);
+ for(const f of fields){let target=restored;for(const key of f.path.slice(0,-1))target=target[key];const key=f.path.at(-1);if(f.before.exists)target[key]=f.before.value;else delete target[key];}
+ assert.deepEqual(restored,before,'field view retains every original value and distinguishes absent from null');
  const original='她停在门外。\n';const candidate='她敲了两下门，侧过脸笑了。\n';
  const ref='chapter:chapter-001.md';
  await data.writeChapterWithMeta(novel.dir,'chapter-001.md',original,{}, {baseContent:''});
@@ -42,6 +50,34 @@ async function main(){
   await assert.rejects(delivery.assertDependencies(novel,second.dependencies),e=>e.code==='candidate_review_stale');
   await assert.rejects(delivery.reviewNativeCandidate(service,fresh('stale'),evidence),e=>e.code==='candidate_review_stale');pass('changed formal source invalidates review and cannot reach approval');
   await data.writeChapterWithMeta(novel.dir,'chapter-001.md',original,{}, {baseContent:'外部修改。\n'});
+  const theatreRun=fresh('replayed-theatre');
+  const deferred='chapter:chapter-000.md', retained='chapter:chapter-000a.md';
+  await data.writeChapterWithMeta(novel.dir,'chapter-000a.md','子场查阅的前文。',{}, {baseContent:''});
+  const retainedDocument=await readResource(novel,retained);
+  const session={id:'replayed-session',ownerRunId:theatreRun.runId,novelId:novel.id,protocolVersion:7,
+   revision:1,generation:1,status:'ready',round:2,rounds:[],events:[],participants:[],taskConstraints:{},
+   chapterResourceRef:ref,candidate:{revision:1,contents:{[ref]:candidate}},context:{sharedSources:[],actors:[],deferredChapterRefs:[deferred,retained]},
+   sources:[{resourceRef:deferred,hash:'former-version'},{resourceRef:retained,hash:retainedDocument.sourceHash}],
+   theatres:[{id:'accepted-first-scene',session:{sources:[{resourceRef:retained,hash:retainedDocument.sourceHash}],consumedSources:[retained],context:{deferredChapterRefs:[retained]}}}]};
+  session.narrativeState=require('../src/main/codex-runtime/narrativeState').create(session);
+  await require('../src/main/store/roleplaySessions').save(session);
+  theatreRun.roleplay={id:session.id};theatreRun.roleplayCandidateRevision=1;
+  const readyResponse=service.runOneShot;
+  service.runOneShot=async args=>{
+   const response=await readyResponse(args),raw=JSON.parse(response.text);
+   raw.narrativeAssessment={focus:'敲门',expanded:[],compressed:[],decision:'ready',rationale:'动作与当前对话一致。',revisionGoal:''};
+   return {...response,text:JSON.stringify(raw)};
+  };
+  const theatreReview=await delivery.reviewNativeCandidate(service,theatreRun,evidence);
+  assert.equal(theatreReview.decision,'ready');
+  assert(!theatreReview.dependencies.some(d=>d.resourceRef===deferred));
+  assert(theatreReview.dependencies.some(d=>d.resourceRef===retained&&d.hash===retainedDocument.sourceHash));
+  theatreRun.taskConstraints.requiredReadResourceRefs=[deferred];
+  await assert.rejects(delivery.reviewNativeCandidate(service,theatreRun,evidence),e=>e.code==='ENOENT');
+  theatreRun.taskConstraints.requiredReadResourceRefs=[];
+  await data.writeChapterWithMeta(novel.dir,'chapter-000a.md','子场前文已变。',{}, {baseContent:'子场查阅的前文。'});
+  await assert.rejects(delivery.assertDependencies(novel,theatreReview.dependencies),e=>e.code==='candidate_review_stale');
+  pass('replayed candidate skips an unused missing chapter and binds the chapter actually read by a retained scene');
   service.runOneShot=async args=>({text:JSON.stringify({readingAssessment:require('./fixtures/reading-assessment.cjs')(args),decision:'ready',summary:'缺文风检查',issues:[],resolutions:[],reviews:[{resourceRef:ref,aspects:['character']}]}),modelId:'fixture'});
   await assert.rejects(delivery.reviewNativeCandidate(service,fresh('invalid'),evidence),e=>e.code==='candidate_review_invalid');pass('incomplete review is surfaced and never treated as ready');
   let release,entered;const waiting=new Promise(r=>entered=r);delay=new Promise(r=>release=r);
@@ -52,6 +88,7 @@ async function main(){
   // Real MCP tool wrapper -> existing job host -> independent opinion -> tool
   // result. No native approval RPC can discard the author's revision feedback.
   const staged=fresh('staged');
+  staged.preparationStage={phase:'prepared'};
   staged.taskConstraints=require('../src/main/codex-runtime/taskLedger').normalizeTaskConstraints({});
   staged.workspace=await require('../src/main/codex-runtime/nativeNovelWorkspace').syncNativeNovelWorkspace(novel,path.join(temp,'workspaces'));
   service._syncDeclaredRequirements=async()=>{};

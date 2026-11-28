@@ -56,7 +56,7 @@ const provider = { sendMessage: async ({ messages, abortSignal, inspectResult, m
       const value = typeof output==='string' ? output : Array.isArray(output) ? output.map(cited) : cited(output);
       let count=1;
       for(let round=0;round<maxTurns;round++) {
-        const body = mode==='truncated' && task==='characters' ? '[{"name":"可恢复"},{' : JSON.stringify({data:value,authorConstraints:[],evidence:{quote},verification:{status:'supported',sourceChecked:true}});
+        const body = mode==='truncated' && task==='characters' ? '[{"name":"可恢复"},{' : JSON.stringify({data:value,...(task==='characters'?{chapterCoverage:require('../src/main/import/characterCoverage').regions(source).map(region=>({regionId:region.id,entityIds:value.map(p=>p.id),evidence:{ranges:[[region.startLine,region.endLine]]},notes:'Fixture partition checked'}))}:{}),authorConstraints:[],evidence:{quote},verification:{status:'supported',sourceChecked:true}});
         const next=await inspectResult({text:body,threadId:'fixture-'+task,turnId:String(round),items:[{type:'commandExecution',status:'completed'}]});
         if(!next)return {content:[{type:'text',text:body}]};
         capturedRequests.push(next);

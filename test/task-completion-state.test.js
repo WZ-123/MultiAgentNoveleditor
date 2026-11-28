@@ -26,6 +26,26 @@ async function main() {
     const resource = await readResource(novel, ref);
     const commit = { resourceRef: ref, mode: 'replace', newHash: resource.sourceHash };
     const run = { entry: novel, taskConstraints: { operation: 'write', targetResourceRefs: [ref], minBodyCjk: 100, maxBodyCjk: 100 }, committedResources: [commit], items: [] };
+    await test('saved chapter is the review target and five contextual reads remain sources', async () => {
+      const references = ['outline:hierarchy','outline:master','world:lore','world:places','style:memory'];
+      const sources = await Promise.all([ref,...references].map(id => readResource(novel,id)));
+      const items = sources.map(source => ({type:'reviewSourceDelivery',origin:'host',status:'completed',
+        result:{structuredContent:{resourceRef:source.resourceRef,mode:'content',hash:source.sourceHash,content:source.content}}}));
+      const taskConstraints = {operation:'edit',reviewRequired:true,reviewScope:'observed_resources'};
+      const text = JSON.stringify({coveredResourceRefs:[ref],issues:[]});
+      const sample = {...run,items,taskConstraints,text};
+      sample.reviewRecord = await require('../src/main/codex-runtime/reviewLedger').assessReview(novel,{...sample,text:'```json\n'+text+'\n```'});
+      const result = await evaluateTaskResult(sample,true);
+      assert.deepEqual(result.checks.review.missingResourceRefs,[]);
+      assert.deepEqual(result.checks.review.expectedResourceRefs,[ref]);
+      assert.equal(result.goalVerified,true);
+      const standalone = await evaluateTaskResult({...sample,committedResources:[],taskConstraints:{...taskConstraints,operation:'review'}},true);
+      assert.deepEqual(standalone.checks.review.missingResourceRefs,references);
+      const explicit = await evaluateTaskResult({...sample,taskConstraints:{...taskConstraints,reviewTargetResourceRefs:[references[0]]}},true);
+      assert.deepEqual(explicit.checks.review.missingResourceRefs,[references[0]]);
+      const missingSource = await evaluateTaskResult({...sample,taskConstraints:{...taskConstraints,reviewSourceKinds:['character']}},true);
+      assert.deepEqual(missingSource.checks.review.missingSourceKinds,['character']);
+    });
     await test('5 percent tolerance and exact boundaries', async () => {
       const constraints = normalizeTaskConstraints(run.taskConstraints);
       for (const count of [95, 100, 105]) assert.equal(wordCountCheck(count, constraints).status, 'met');

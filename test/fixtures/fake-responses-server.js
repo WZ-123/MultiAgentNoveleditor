@@ -115,7 +115,7 @@ function candidateReviewFixture(body) {
   }
   if(!schema?.properties?.reviews||!schema.properties.issues||!schema.properties.resolutions)return null;
   const refs=schema.properties.reviews.items.properties.resourceRef.enum;
-  const citations=schema.properties.issues.items.properties.evidence.items.properties.citationId.enum;
+  const citations=schema.properties.issues.items.properties.evidence.items.properties.citationId.enum||[rawInput.match(/"citationId":"(c[0-9]+)"/)?.[1]];
   return {text:JSON.stringify({...require('./draft-comparisons.cjs')({text:rawInput,outputSchema:schema}),...(schema.properties.readingAssessment?{readingAssessment:require('./reading-assessment.cjs')({text:rawInput,outputSchema:schema})}:{}),...(schema.properties.decision?{decision:'ready',summary:'本地结构夹具，仅供原生保存与批准测试。'}:{}),issues:[],resolutions:[],
     ...(schema.properties.revisionRoute?{revisionRoute:{target:'writer',fromRound:0,reason:'结构夹具'}}:{}),
     ...(schema.properties.narrativeAssessment?{narrativeAssessment:{focus:'结构夹具',expanded:[],compressed:[],decision:'ready',rationale:'只验证接口与保存保护，不代表文学验收。',revisionGoal:''}}:{}),
@@ -134,11 +134,15 @@ async function createFakeResponsesServer(options = {}) {
     }
     if (request.method !== 'POST' || new URL(request.url, 'http://fixture.local').pathname !== '/responses') return response.writeHead(404).end();
     try {
-      const body = await readJson(request);
-      requests.push({ body, url: request.url, headers: { authorization: request.headers.authorization || '', xApiKey: request.headers['x-api-key'] || '', apiKey: request.headers['api-key'] || '' } });
+      const rawBody = await readJson(request);
+      let contract;const visit=value=>{if(typeof value==='string'){try{visit(JSON.parse(value));}catch{}}else if(value&&typeof value==='object'){if(value.outputContract?.type)contract=value.outputContract;else Object.values(value).forEach(visit);}};visit(rawBody.input);
+      // The fixture reads the same prompt contract a real model receives; keep
+      // recorded HTTP requests unchanged so transport assertions remain real.
+      const body=!rawBody.text?.format?.schema&&contract?{...rawBody,text:{...rawBody.text,format:{type:'json_schema',schema:contract}}}:rawBody;
+      requests.push({ body:rawBody, url: request.url, headers: { authorization: request.headers.authorization || '', xApiKey: request.headers['x-api-key'] || '', apiKey: request.headers['api-key'] || '' } });
       const intent=taskIntentFixture(body.input);
       const candidate=candidateReviewFixture(body);
-      const selected = candidate ? (typeof options.respondCandidateReview==='function'?await options.respondCandidateReview(body,candidate):candidate) : intent ? (typeof options.respondTaskIntent==='function'?await options.respondTaskIntent(body,intent):intent) : (typeof options.respond === 'function' ? await options.respond(body, requests) : null);
+      const selected = candidate ? (body.text?.format?.schema?.properties?.reviews&&typeof options.respondCandidateReview==='function'?await options.respondCandidateReview(body,candidate):candidate) : intent ? (typeof options.respondTaskIntent==='function'?await options.respondTaskIntent(body,intent):intent) : (typeof options.respond === 'function' ? await options.respond(body, requests) : null);
       const events = selected?.customToolName
         ? customToolEvents({ model: body.model, toolName: selected.customToolName, input: selected.input })
         : selected?.toolName

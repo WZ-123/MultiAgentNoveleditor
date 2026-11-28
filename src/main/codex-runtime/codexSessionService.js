@@ -48,6 +48,17 @@ function requiresNativeFunctionTools(route) {
   return ['deepseek', 'kimi', 'kimi-international', 'kimi-coding', 'kimi-coding-international'].includes(templateId);
 }
 function resultId(result, kind) { return result?.[kind]?.id || result?.[`${kind}Id`] || result?.[`${kind}_id`] || ''; }
+function priorChatMessages(history, userMessageId) {
+  return chatHistory.getBranch(history || {}).filter(message =>
+    ['user', 'assistant'].includes(message.role) && !message.isStreaming && message.id !== userMessageId);
+}
+
+function continuationBrief(continuation) {
+  if (!continuation) return null;
+  const {sourceRunId, savedResources, unmet} = continuation;
+  return {sourceRunId, savedResources, unmet};
+}
+
 function inputItem(message) {
   return {
     type: 'message',
@@ -113,7 +124,10 @@ function modelCatalogForRoute(route) {
   const truncationLimit = contract?.toolOutputTokenBudget || capabilities.maxOutputTokens || contract?.truncationLimit || null;
   const reasoningEfforts = [...new Set([...(capabilities.reasoningEfforts || []), ...(route.model.verification?.verifiedEfforts || []), ...(contract?.reasoningEfforts || [])])];
   const catalogReasoningEfforts = reasoningEfforts.filter((effort) => effort !== 'none');
-  const inputModalities = capabilities.inputModalities?.length ? capabilities.inputModalities : contract?.inputModalities || ['text'];
+  // Preserve the full provider capability list in model config. The installed
+  // Codex catalog schema has no video variant; advertising it here prevents
+  // even text-only sessions from starting.
+  const inputModalities = (capabilities.inputModalities?.length ? capabilities.inputModalities : contract?.inputModalities || ['text']).filter(value => ['text', 'image', 'audio'].includes(value));
   const model = {
     slug: route.model.id,
     display_name: route.model.name || route.model.id,
@@ -172,6 +186,7 @@ function validateNativeFileChanges(workspaceRoot, value) {
       }
     }
   }
+  require('../mcp/novelResources').assertTimelineRepresentation(approved.map(c=>c.resourceRef));
   if (approved.length > MAX_PATCH_RESOURCES) throw new Error('原生补丁单次最多修改 64 个小说资源');
   return approved;
 }
@@ -187,6 +202,7 @@ function projectNotification(message, run) {
   const base = { runId: run.runId, conversationId: run.conversationId, threadId: run.threadId, turnId: run.turnId || resultId(params, 'turn') || null };
   if(run.purpose)Object.assign(base,{purpose:run.purpose,parentRunId:run.parentRunId,modelId:run.modelId});
   if (method === 'turn/started') return { ...base, type: 'turn_started' };
+  if (method === 'thread/tokenUsage/updated') return { ...base, type: 'token_usage', usage: clone(params.tokenUsage || null) };
   if (method === 'item/agentMessage/delta') return { ...base, type: 'text_delta', delta: String(params.delta || '') };
   if (method === 'item/started') return { ...base, type: 'item_started', item: clone(params.item || null) };
   if (method === 'item/completed') return { ...base, type: 'item_completed', item: clone(params.item || null) };
@@ -197,7 +213,7 @@ function projectNotification(message, run) {
       const messageText = params.turn?.error?.message || params.error?.message || 'Codex turn failed';
       return { ...base, type: 'turn_failed', error: messageText, failure: { code: params.turn?.error?.code || params.error?.code || 'model_turn_failed', message: messageText, stage: 'model-turn', savedResources: run.committedResources || [] } };
     }
-    return { ...base, type: 'turn_completed', usage: clone(params.turn?.usage || params.usage || null) };
+    return { ...base, type: 'turn_completed', usage: clone(params.turn?.usage || params.usage || run.lastUsage || null) };
   }
   return null;
 }
@@ -243,8 +259,8 @@ class CodexSessionService extends EventEmitter {
     if(!chatHistory.getBranch(history).some(m=>m.runtimeTaskRunId===runId)&&this.threadRuns.get(conversationId)!==runId)throw contractError('演绎记录不在当前分支','roleplay_scope_denied');
     const session=await require('../store/roleplaySessions').get(run.roleplay?.id);
     if(!session)return null;
-    const start=Math.max(0,Math.floor(Number(offset)||0));const events=session.events.slice(start,start+20);
-    return {...require('./roleplaySession').summary(session),events,perceptions:(session.perceptions||[]).filter(p=>events.some(e=>e.id===p.eventId)),rounds:session.rounds.filter(r=>events.some(e=>e.round===r.number)),nextOffset:start+20<session.events.length?start+20:null};
+    const roleplay=require('./roleplaySession');
+    return {...roleplay.summary(session),...roleplay.recordPage(session,offset)};
   }
 
   async getWritingAuthorization({ novelId } = {}) {
@@ -301,7 +317,7 @@ class CodexSessionService extends EventEmitter {
 
   async _ensureProcessNow(route) {
     if (route.connection.kind !== 'codexSubscription') assertRuntimeCompatible(route.connection);
-    const runtimeFingerprint = route.connection.kind === 'codexSubscription' ? 'codex-subscription-managed-auth' : route.fingerprint;
+    const runtimeFingerprint = route.connection.kind === 'codexSubscription' ? 'codex-subscription-managed-auth' : route.runtimeFingerprint||route.fingerprint;
     if (this.processManager && this.routeFingerprint === runtimeFingerprint) return this._initializeProcessClient();
     if (this.processManager && this.activeRuns.size > 0) {
       const error = new Error('当前仍有 Codex turn 在运行，完成或取消后才能切换模型连接');
@@ -319,7 +335,11 @@ class CodexSessionService extends EventEmitter {
       if(!runtimeCatalog)throw contractError('当前模型缺少可验证的独立身份工具契约','roleplay_isolation_unavailable');
       for(const model of runtimeCatalog.models)model.apply_patch_tool_type=null;
     }
+    // 0.166 checks the process provider again at turn/start. Thread overrides
+    // alone cannot select an API route; pin the same provider on this process.
+    const { model_provider, model_providers } = await this._threadConfig(route, null, '', { includeMcp: false });
     this.processManager = new CodexProcessManager({
+      providerConfig: { model_provider, ...(model_providers ? { model_providers } : {}) },
       identityOnly:this.identityRuntime,
       runtimeRoot: app?.isPackaged ? null : path.join(developmentCacheRoot(), 'staging'),
       extraEnv: route.connection.kind === 'api' ? { MANA_CODEX_API_KEY: route.apiKey } : {},
@@ -407,8 +427,10 @@ class CodexSessionService extends EventEmitter {
           ...(Object.keys(route.connection.queryParams || {}).length ? { query_params: route.connection.queryParams } : {}),
           wire_api: 'responses',
           requires_openai_auth: false,
-          request_max_retries: 1,
-          stream_max_retries: 1,
+          // Narrative tasks own the single bounded retry in inferencePolicy;
+          // native retries must not multiply that host budget.
+          request_max_retries: route.taskReasoningPolicy===1?0:1,
+          stream_max_retries: route.taskReasoningPolicy===1?0:1,
           supports_websockets: false,
           supports_standalone_web_search: false,
         },
@@ -542,7 +564,7 @@ class CodexSessionService extends EventEmitter {
       importedHistoryHash = prior.importedHistoryHash || '';
     } else {
       threadId = await this._startThread(route, payload);
-      const branch = chatHistory.getBranch(history || {}).filter((message) => ['user', 'assistant'].includes(message.role) && !message.isStreaming && message.id !== payload.userMessageId);
+      const branch = priorChatMessages(history, payload.userMessageId);
       if (branch.length) {
         const chunkSize = 100;
         for (let offset = 0; offset < branch.length; offset += chunkSize) {
@@ -605,15 +627,9 @@ class CodexSessionService extends EventEmitter {
         return clone(durable);
       }
       if (!String(payload.text || '').trim()) throw new Error('消息不能为空');
-      if (payload.retryFromRunId) {
-        const source = await chatRuns.get(String(payload.retryFromRunId));
-        const history = await chatHistory.getThread(conversationId);
-        if (!source || source.conversationId !== conversationId || String(source.novelId || '') !== String(payload.novelId || '')
-          || !['failed', 'interrupted'].includes(source.status) || source.userMessageId !== payload.userMessageId
-          || (source.requestText != null && source.requestText.trim() !== String(payload.text).trim())
-          || (source.messageStored && !chatHistory.getBranch(history).some(message => message.runtimeTaskRunId === source.runId) && history?.selectedRunId !== source.runId)) {
-          throw contractError('原运行已完成、已不在当前分支或请求已变化，请从当前消息重新生成', 'retry_source_changed');
-        }
+      if (payload.persistence === 'chat') {
+        const context = await require('./chatTaskContext').resolveChatContext(payload);
+        payload = { ...payload, ...context };
       }
       if (payload.persistence === 'chat' && payload.historyAction) {
         const user = await chatHistory.prepareGeneration(conversationId, payload);
@@ -633,7 +649,7 @@ class CodexSessionService extends EventEmitter {
         explicitTaskConstraints: payload.explicitTaskConstraints, taskConstraints: payload.explicitTaskConstraints,
         continueFromRunId: payload.continueFromRunId, originHistory: !!payload.originHistory });
       if (payload.persistence === 'chat') {
-        await chatHistory.ensureUserMessage(conversationId, payload.novelId, { id: payload.userMessageId, text: String(payload.text).trim() }, { runId, executionMode:payload.executionMode, ...(payload.historyAction ? {} : { expectedRevision: payload.expectedHistoryRevision }) });
+        await chatHistory.ensureUserMessage(conversationId, payload.novelId, { id: payload.userMessageId, text: String(payload.text).trim() }, { runId, executionMode:payload.executionMode, preserveThreadMode: !!(payload.originHistory || payload.historyAction || payload.retryFromRunId || payload.continueFromRunId), ...(payload.historyAction ? {} : { expectedRevision: payload.expectedHistoryRevision }) });
         record.messageStored = true;
       }
       if (record.cancelRequested) throw contractError('启动已取消', 'turn_interrupted');
@@ -674,6 +690,10 @@ class CodexSessionService extends EventEmitter {
 
   async _highestChatRoute(selectedRoute) {
     let route=selectedRoute||await modelConfig.activeRoute();
+    if(process.env.MANA_TASK_REASONING_POLICY==='1')return require('./taskInferencePolicy').resolve({...route,taskReasoningPolicy:1},{purpose:'chat'});
+    // Subscription settings expose an explicit effort picker. Preserve that
+    // selection (e.g. medium); highest effort is the default, not an override.
+    if(route.connection.kind==='codexSubscription'&&route.reasoningEffort)return route;
     const effort=highestReasoningEffort(route.model);
     if(!effort||effort===route.reasoningEffort)return route;
     const selected={connectionId:route.connection.id,modelId:route.model.id,credentialRevision:route.credentialRevision};
@@ -708,6 +728,7 @@ class CodexSessionService extends EventEmitter {
     if(record?.taskConstraints?.intentBinding?.version!==4||record.taskConstraints.intentBinding.status!=='declared')return;
     run.taskConstraints=normalizeTaskConstraints(record.taskConstraints);
     if(record.continuation) {
+      if (run.ordinaryBrief) run.ordinaryBrief.continuation = continuationBrief(record.continuation);
       run.taskId=record.taskId;run.continuedFromRunId=record.continuedFromRunId;
       run.taskRequestText=record.taskRequestText;run.reusedSavedResources=record.continuation.savedResources;
       run.memoryBaselines=record.continuation.memoryBaselines;run.memoryBaselinesAvailable=record.continuation.memoryBaselinesAvailable;
@@ -829,6 +850,16 @@ class CodexSessionService extends EventEmitter {
     if (run.progress) await this._updateProgress(run);
     candidateDelivery.feedback(this,run,'starting','已收到请求，主模型正在读取对话并准备处理。');
     const input = [{ type: 'text', text }];
+    if (workspace && run.executionMode === 'ordinary' && history) {
+      run.ordinaryBrief = {
+        editor: resourceRef ? editor : null,
+        conversation: priorChatMessages(history, payload.userMessageId).map(message => ({
+          role: message.role, text: inputItem(message).content[0].text,
+        })),
+        writingGuidance: [],
+        continuation: continuationBrief(payload.continuation),
+      };
+    }
     const selectedSkills = selectedNovelSkills(payload,taskConstraints);
     for (const selectedSkill of novelToolTask ? selectedSkills : []) {
       const name = String(selectedSkill);
@@ -838,6 +869,9 @@ class CodexSessionService extends EventEmitter {
       const roots = [builtinSkillRoot(), path.join(paths().root, 'codex-home', 'skills')];
       const skillPath = roots.map((root) => path.join(root, name, 'SKILL.md')).find((file) => fs.existsSync(file));
       if (!skillPath) throw new Error(`Skill 文件不存在：${name}`);
+      if (run.ordinaryBrief && name === payload.skillName) {
+        run.ordinaryBrief.writingGuidance.push({name, text: await fs.promises.readFile(skillPath, 'utf8')});
+      }
       input.push({ type: 'skill', name, path: fs.realpathSync(skillPath) });
     }
     try {
@@ -1115,7 +1149,7 @@ class CodexSessionService extends EventEmitter {
     let threadId = '';
     let timer;
     let onEvent;
-    let terminalReceived = false;
+    let terminalReceived = false;let firstTextSeen=false;
     let run;
     let rejectCancelled;
     const cancelled = new Promise((_, reject) => { rejectCancelled = reject; });
@@ -1178,7 +1212,12 @@ class CodexSessionService extends EventEmitter {
     }
   }
 
-  async runOneShot({ text, skillName, outputSchema, novelId, abortSignal,readOnly=false,purpose=null,parentRunId=null,route:selectedRoute,onStarted,identityInstructions,isolatedIdentity=false,webSearch=false,inspectWebResult,inspectResult,maxTurns=5,sourceDocuments,researchTools,onActivity,identityDialogue } = {}) {
+  async runOneShot(options = {}) {
+    const timeoutMs=require('./limits').oneShotTimeoutMs({override:this.oneShotTimeoutMs,purpose:options.purpose,hasSourceDocuments:!!options.sourceDocuments});
+    return require('./inferencePolicy').boundedCall((abortSignal,deadlineAt)=>CodexSessionService.prototype._runOneShot.call(this,{...options,retryTransient:false,abortSignal,deadlineAt}),{...options,retryTransient:options.retryTransient??(options.route?.taskReasoningPolicy===1&&options.readOnly===true),onActivity:options.traceLifecycle?options.onActivity:undefined,timeoutMs});
+  }
+
+  async _runOneShot({ text, skillName, outputSchema, novelId, abortSignal,readOnly=false,purpose=null,parentRunId=null,route:selectedRoute,onStarted,identityInstructions,isolatedIdentity=false,webSearch=false,inspectWebResult,inspectResult,maxTurns=5,sourceDocuments,researchTools,onActivity,identityDialogue,deadlineAt,retryTransient=false,traceLifecycle=false,taskPhase } = {}) {
     if(identityDialogue&&(!isolatedIdentity||!readOnly||sourceDocuments||inspectResult||inspectWebResult||researchTools||webSearch||typeof identityDialogue!=='function'))throw new Error('隔离资料对话仅适用于零工具身份');
     if(researchTools && (!readOnly || !webSearch || isolatedIdentity || novelId)) throw new Error('网页工具仅用于独立只读研究');
     if (sourceDocuments && (!readOnly || webSearch || isolatedIdentity || !Array.isArray(sourceDocuments))) throw new Error('来源快照仅适用于独立只读资料任务');
@@ -1187,13 +1226,16 @@ class CodexSessionService extends EventEmitter {
     if (inspectWebResult && !webSearch) throw new Error('网页证据核对仅适用于原生联网任务');
     if (webSearch && (!readOnly || isolatedIdentity || this.identityRuntime)) throw contractError('原生联网查询只能用于独立的只读检索任务', 'native_web_search_unavailable');
     if(abortSignal?.aborted)throw contractError('Codex one-shot 已取消','turn_interrupted');
+    const taskRoute=require('./taskInferencePolicy').resolve(selectedRoute||await this._defaultTaskRoute(),{purpose,taskPhase});
     if(isolatedIdentity&&!this.identityRuntime){
-      const identityRoute=selectedRoute||await this._defaultTaskRoute();
+      const identityRoute=taskRoute;
       if(!this.identityService)this.identityService=new CodexSessionService({identityRuntime:true});
+      if(this.oneShotTimeoutMs!=null)this.identityService.oneShotTimeoutMs=this.oneShotTimeoutMs;
       this.identityService.identityCatalog=await require('./identityModelCatalog').identityCatalog(identityRoute,this.processManager?.codexHome,modelCatalogForRoute(identityRoute));
-      return this.identityService.runOneShot({text,skillName,outputSchema,novelId,abortSignal,readOnly:true,purpose,parentRunId,route:identityRoute,onStarted,identityInstructions,isolatedIdentity:true,identityDialogue,maxTurns});
+      return this.identityService.runOneShot({text,skillName,outputSchema,novelId,abortSignal,readOnly:true,purpose,parentRunId,route:identityRoute,onStarted,identityInstructions,isolatedIdentity:true,identityDialogue,maxTurns,onActivity,deadlineAt,retryTransient,traceLifecycle,taskPhase});
     }
-    const route = selectedRoute || await this._defaultTaskRoute();
+    const route = taskRoute;
+    const outputContract=require('./structuredOutputSchema'),promptOutput=outputContract.promptMode(outputSchema,route),wireOutputSchema=outputContract.forRoute(outputSchema,route);
     if ((skillName || novelId) && route.model.verification.tools !== 'ok') throw contractError('当前模型仅用于聊天，小说工具需验证通过后使用', 'model_tools_unavailable');
     const runId = `one-shot-${crypto.randomUUID()}`;
     if (webSearch && (!readOnly || isolatedIdentity || route.connection.kind !== 'codexSubscription' && !researchTools)) throw contractError('该连接未声明原生联网检索能力', 'native_web_search_unavailable');
@@ -1213,11 +1255,12 @@ class CodexSessionService extends EventEmitter {
     this.activeRuns.set(runId, run);
     let timer;
     let onEvent;
-    let terminalReceived = false;
-    let rejectCancellation;
+    let terminalReceived = false;let firstTextSeen=false;
+    let rejectCancellation;let interruptionSent=false,interruptionPromise,researchClosed=false;
+    const closeResearch=()=>{if(!researchClosed){researchClosed=true;researchTools?.close();}};
     const cancellation=new Promise((_,reject)=>{rejectCancellation=reject;});
     cancellation.catch(()=>{});
-    const abort = () => {this.interrupt({runId}).catch(()=>{});rejectCancellation(contractError('Codex one-shot 已取消','turn_interrupted'));};
+    const abort = () => {run.interruptionRequested=true;closeResearch();if(!terminalReceived&&!interruptionSent){interruptionSent=true;interruptionPromise=this.processManager?.request('turn/interrupt',{threadId,...(run.turnId?{turnId:run.turnId}:{})}).catch(()=>{});}rejectCancellation(contractError('Codex one-shot 已取消','turn_interrupted'));};
     try {
       const input = [{ type: 'text', text: [String(text || ''), ...(sourceRoot ? [
         `宿主只读来源目录：${sourceRoot}\n读取工具的workdir可使用该目录；来源文件：${sourceDocuments.map(doc => path.join(sourceRoot, doc.name)).join('、')}。`,
@@ -1232,6 +1275,9 @@ class CodexSessionService extends EventEmitter {
       }
       if (abortSignal?.aborted) throw contractError('Codex one-shot 已取消', 'turn_interrupted');
       let nextInput = input;
+      if(promptOutput)nextInput=[{type:'text',text:JSON.stringify({outputContract:outputSchema,instruction:'只返回符合此完整JSON Schema的JSON对象，不使用Markdown或解释。所有枚举ID必须逐字使用；必填字段、类型、数组长度和额外字段限制均由宿主严格校验。'})},...input];
+      const referenceConstraints=route.outputSchemaPolicy===1?require('./structuredOutputSchema').references(outputSchema):[];
+      if(referenceConstraints.length)nextInput=[{type:'text',text:JSON.stringify({outputReferenceConstraints:referenceConstraints,instruction:'这些输出字段只能引用各自allowedValues中的原始ID；人物资源ID、viewBinding或另一人物的ID不能代替个人依据。不需要引用时使用空数组。原始引用校验仍由宿主执行。'})},...input];
       const allItems = [];
       for (let attempt = 0; attempt < maxTurns; attempt++) {
         if (run.finalizing) await run.finalizing;
@@ -1243,6 +1289,8 @@ class CodexSessionService extends EventEmitter {
           timer = setTimeout(() => reject(contractError('Codex one-shot turn 超时', 'turn_timeout')), require('./limits').oneShotTimeoutMs({override:this.oneShotTimeoutMs,purpose,hasSourceDocuments:!!sourceRoot}));
           onEvent = (event) => {
             if (event.runId !== runId) return;
+            if(event.type==='token_usage')run.lastUsage=clone(event.usage||null);
+            if(traceLifecycle&&event.type==='text_delta'&&!firstTextSeen){firstTextSeen=true;try{onActivity?.({type:'first_text',at:Date.now()});}catch{}}
             if (['item_started', 'item_completed'].includes(event.type) && event.item?.type === 'commandExecution') {
               // Progress exposes transport facts only, never commands, source
               // contents or internal reasoning. Observers cannot break inference.
@@ -1251,41 +1299,46 @@ class CodexSessionService extends EventEmitter {
             if (!['turn_completed', 'turn_failed', 'turn_interrupted'].includes(event.type)) return;
             terminalReceived = true;
             clearTimeout(timer);
-            if (event.type === 'turn_completed') {run.lastUsage=clone(event.usage||null);resolve();} else reject(new Error(event.error || 'Codex one-shot turn 未完成'));
+            if (event.type === 'turn_completed') {run.lastUsage=clone(event.usage||run.lastUsage||null);resolve();} else reject(require('./inferencePolicy').normalize(event.error || {message:'Codex one-shot turn 未完成',code:event.type==='turn_interrupted'?'turn_interrupted':event.code}));
           };
           this.on('event', onEvent);
         });
         terminal.catch(() => {});
         if (attempt === 0) abortSignal?.addEventListener?.('abort',abort,{once:true});
         if(abortSignal?.aborted)abort();
-        const starting=this._startBoundNativeTurn(run,{ threadId, input: nextInput, model: route.model.id, ...(route.reasoningEffort ? { effort: route.reasoningEffort } : {}), approvalPolicy: 'never', ...(outputSchema ? { outputSchema } : {}) }).then(result=>{
+        const starting=this._startBoundNativeTurn(run,{ threadId, input: nextInput, model: route.model.id, ...(route.reasoningEffort ? { effort: route.reasoningEffort } : {}), approvalPolicy: 'never', ...(wireOutputSchema ? { outputSchema:wireOutputSchema } : {}) }).then(result=>{
           if(abortSignal?.aborted)this.processManager?.request('turn/interrupt',{threadId,turnId:resultId(result,'turn')}).catch(()=>{});
           return result;
         });
-        const started = await Promise.race([starting,cancellation]);
+        const started = await Promise.race([starting,cancellation,terminal.then(()=>new Promise(()=>{}))]);
         run.turnId = resultId(started, 'turn');
         if (!run.turnId) throw new Error('Codex App Server 未返回 turnId');
-        if(onStarted)await onStarted({runId,threadId,turnId:run.turnId,modelId:route.model.id,purpose});
+        if(onStarted)await onStarted({runId,threadId,turnId:run.turnId,modelId:route.model.id,reasoningEffort:route.reasoningEffort||null,purpose});
         if (abortSignal?.aborted) abort();
         await Promise.race([terminal,cancellation]);
         this.off('event', onEvent); onEvent = null;
         allItems.push(...clone(run.items));
-        const response = { text: run.text, items: allItems, threadId, turnId: run.turnId, modelId: route.model.id,usage:run.lastUsage||null };
+        const response = { runId, text: run.text, items: allItems, threadId, turnId: run.turnId, modelId: route.model.id,reasoningEffort:route.reasoningEffort||null,usage:run.lastUsage||null };
         if (webSearch) response.webEvidence = researchTools ? researchTools.evidence() : await require('./webEvidence').readWebEvidence(this.processManager, threadId);
         if (researchTools) response.researchActivity = structuredClone(researchTools.activity);
-        if (!inspectWebResult && !inspectResult && !identityDialogue) return response;
-        const followUp = await (identityDialogue || inspectWebResult || inspectResult)(response, attempt);
+        if(!promptOutput&&!inspectWebResult&&!inspectResult&&!identityDialogue)return response;
+        let referenceErrors=[];
+        if(promptOutput){try{referenceErrors=outputContract.shapeErrors(JSON.parse(response.text),outputSchema);}catch{referenceErrors=[{path:'$',error:'invalid JSON; return only the complete JSON object'}];}}
+        if(referenceConstraints.length){try{referenceErrors=require('./structuredOutputSchema').referenceErrors(JSON.parse(response.text),outputSchema);}catch{}}
+        if(!referenceErrors.length&&!inspectWebResult&&!inspectResult&&!identityDialogue)return response;
+        const followUp = referenceErrors.length?JSON.stringify({validationErrors:referenceErrors,instruction:'只修正格式或非法引用，保留人物选择与合法内容，返回完整同一JSON输出。枚举字段只能使用该字段allowedValues；数组不需要引用时可用[]，标量仍须符合原始schema。'}):await (identityDialogue || inspectWebResult || inspectResult)(response, attempt);
         if (!followUp) return response;
-        if (attempt === maxTurns - 1) { if(identityDialogue)throw contractError(purpose==='roleplay_author'?'作者补读额度已用尽，保留检查点等待继续':'隔离身份核验已达本阶段轮次上限，保留检查点等待修正',purpose==='roleplay_author'?'roleplay_read_budget':'identity_validation_budget');throw new Error('资料依据核对未通过，未生成可保存候选；请重试'); }
+        if (attempt === maxTurns - 1) { if(identityDialogue||promptOutput)throw contractError(purpose==='roleplay_author'?'作者补读额度已用尽，保留检查点等待继续':'隔离身份核验已达本阶段轮次上限，保留检查点等待修正',purpose==='roleplay_author'?'roleplay_read_budget':'identity_validation_budget');throw new Error('资料依据核对未通过，未生成可保存候选；请重试'); }
         nextInput = [{ type: 'text', text: followUp }];
       }
 
     } finally {
-      researchTools?.close();
+      closeResearch();
       clearTimeout(timer);
       if (onEvent) this.off('event', onEvent);
       abortSignal?.removeEventListener?.('abort', abort);
-      if (!terminalReceived) await this.processManager?.request('turn/interrupt', { threadId, ...(run.turnId ? { turnId: run.turnId } : {}) }).catch(() => {});
+      if(interruptionPromise)await interruptionPromise;
+      if (!terminalReceived&&!interruptionSent) await this.processManager?.request('turn/interrupt', { threadId, ...(run.turnId ? { turnId: run.turnId } : {}) }).catch(() => {});
       this._finishRun(runId);
       await this.archiveThread(threadId).catch(() => {});
       if (sourceRoot) fs.rmSync(sourceRoot, { recursive: true, force: true });
@@ -1549,6 +1602,7 @@ class CodexSessionService extends EventEmitter {
         });
       }
     }
+    await require('./nativeNovelWorkspace').refreshTimelineMirrors(run.entry,run.workspace,changes.map(c=>c.resourceRef));
     approval.consumed = true;
     run.selectionState = approval.nextSelectionState || run.selectionState;
     run.completedFileItems.add(itemId);
@@ -1605,6 +1659,7 @@ class CodexSessionService extends EventEmitter {
     }
     let event = projectNotification(message, run);
     if (!event) return;
+    if(event.type==='token_usage')run.lastUsage=clone(event.usage||null);
     if (event.type === 'turn_started') await this._updateProgress(run, { phase: 'waiting-model' });
     if (event.type === 'text_delta') {
       run.text += event.delta;

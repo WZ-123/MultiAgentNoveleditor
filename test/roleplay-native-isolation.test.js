@@ -18,7 +18,7 @@ async function main(){
   const result=await service.runOneShot({text:'{"characterRef":"character:a","card":["本人谨慎"]}',readOnly:true,isolatedIdentity:true,identityInstructions:'你仅扮演甲，只能读取本次投递的资料，返回speech。',route,outputSchema:{type:'object',properties:{speech:{type:'string'}},required:['speech'],additionalProperties:false}});
   assert.deepEqual(JSON.parse(result.text),{speech:'你好'});assert.deepEqual(received.tools||[],[],'isolated identity must have zero native/MCP tools');
   const all=JSON.stringify(received);assert.ok(!all.includes('mana-character-roleplay'));assert.ok(!all.includes('mana-novel-workspace'));assert.ok(!all.includes('nativeWorkspace'));
-  assert.ok(received.instructions.includes('你仅扮演甲')||JSON.stringify(received.input).includes('你仅扮演甲'));
+  assert.ok(String(received.instructions||'').includes('你仅扮演甲')||JSON.stringify(received.input).includes('你仅扮演甲'));
   const firstThread=result.threadId;let dialogueTurns=0;
   const supplemented=await service.runOneShot({text:'只返回speech，请先请求补读。',readOnly:true,isolatedIdentity:true,identityInstructions:'只读取宿主投递资料。',route,outputSchema:{type:'object',properties:{speech:{type:'string'}},required:['speech'],additionalProperties:false},maxTurns:2,identityDialogue:async response=>{dialogueTurns++;if(dialogueTurns===1)return JSON.stringify({readResult:'宿主冻结资料'});assert.equal(response.threadId,dialogueThread);return null;},onStarted:async execution=>{if(dialogueTurns===0)dialogueThread=execution.threadId;else assert.equal(execution.threadId,dialogueThread);}});
   assert.equal(dialogueTurns,2);assert.notEqual(supplemented.threadId,firstThread);assert.deepEqual(received.tools||[],[]);assert.ok(JSON.stringify(received.input).includes('宿主冻结资料'));

@@ -71,7 +71,10 @@ function allocate(entries, limit) {
   return budgets;
 }
 async function sampleProject(root, options = {}) {
-  const limit = TARGET_CHARACTERS;
+  if(options.coverage!==undefined&&!['sample','full'].includes(options.coverage))throw new Error('无效的文风采集范围');
+  const full = options.coverage === 'full';
+  if(full&&options.chapterNames!==undefined)throw new Error('全量采集不能同时指定抽样章节');
+  const limit = full ? Number.MAX_SAFE_INTEGER : TARGET_CHARACTERS;
   const files = (await fs.readdir(path.join(root, 'chapters'))).filter(file => file.endsWith('.md')).sort();
   const mode = options.chapterNames === undefined ? 'auto' : 'manual';
   let requested;
@@ -91,7 +94,7 @@ async function sampleProject(root, options = {}) {
       body, bodyStart: baseline.before.length - body.length, baseline });
   }
   let selected = mode === 'manual' ? entries.filter(entry => requested.includes(entry.name) && entry.characters) : entries.filter(entry => entry.characters);
-  if (mode === 'auto' && selected.length > 24) {
+  if (!full && mode === 'auto' && selected.length > 24) {
     const candidates = selected;
     selected = distributed(candidates, 24);
     let available = selected.reduce((sum, entry) => sum + entry.characters, 0);
@@ -126,7 +129,7 @@ async function sampleProject(root, options = {}) {
   const sampledCharacters = [...budgets.values()].reduce((sum, value) => sum + value, 0);
   const chapters = entries.map(entry => ({ name: entry.name, title: entry.title, characters: entry.characters,
     selected: mode === 'manual' ? requested.includes(entry.name) : !!budgets.get(entry.name), selectedCharacters: budgets.get(entry.name) || 0 }));
-  const sampling = { schemaVersion: 1, mode, targetCharacters: limit, sampledCharacters,
+  const sampling = { schemaVersion: 1, mode, coverage:full?'full':'sample', targetCharacters: full?sampledCharacters:limit, sampledCharacters,
     sampledChapters: sourceBaselines.length, totalCharacters: entries.reduce((sum, entry) => sum + entry.characters, 0),
     chapters, segments, counting: 'Unicode code points; frontmatter excluded; source labels excluded' };
   return { source: lines.join('\n'), sampling, sourceBaselines, sourceFiles: mode === 'manual' ? requested.sort() : files, lineMap };

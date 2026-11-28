@@ -233,3 +233,22 @@ HTTP专项可选诊断：`node test/http-provider-cold-read.cjs`只调用已授�
 完整实模拒绝检查接受completed或interrupted两种结束状态，但必须有真实待批准差异、UI拒绝动作、宿主userRejection回执及正式资源未改变；不能仅因主模型结束就算拒绝通过。重新提交仍须新候选、新审查和新批准。
 
 协同整链实模测试不论成功或失败，退出清理临时目录前均归档实际roleplay会话；拒绝断言必须有实际批准UI和宿主userRejection.changes，completed/interrupted均须核对真实收据。重提核验新session/代次/候选版本及原事件/见闻不变，不把无差异的失败任务当作已拒绝。
+
+
+## 叙事状态协议7验收入口
+
+- `npm test -- test:narrative-state`：状态投影、隐私、引用与前值、候选发布、动态人物、跨场景、窗口停滞、调用截止时间及额度切换反例。
+- `npm test -- test:narrative-state:ui`：协议7后台隐藏静音的角色批准/拒绝/停止/读回、独立进程重启和三写作模式矩阵；可用`MANA_NARRATIVE_EVIDENCE_DIR`指定证据目录。
+- `npm test -- test:narrative-state:live -- semantic`：明确授权后，优先Kimi k3.1-pro/max的个人语义组件。初始真值由夹具给定，不能报告为全链建场或正式保存验收。
+- `npm test -- test:narrative-state:live -- chapter`：明确授权后，新隔离《红楼梦》第81回真实聊天链，整章45分钟总上限，明确额度耗尽才切Sol 6.1 medium。原生候选须先实际阅读，再通过同confirmationId的`approval-decision.json`批准/拒绝；不因进程退出或短稿而宣称目标完成。
+
+真实入口使用现有凭据的临时隔离配置，不能修改用户正式模型选择，不恢复历史已停止实验。`semantic/scenes/chapter`证据分别记录；来源、型号、档位和实际调用均断言。默认新协议切换仍以本轮审计结论为准，安装包与跨平台另验。
+
+
+## 内置Codex0.166.0验收（2026-11-04）
+
+正式manifest固定0.166.0及六平台官方npm完整性值，使用匹配code-mode-host。实际Node24.19、122文件主集合、tool-calls关联集合、原生/桥接工具UI、26项模式工具矩阵、25项叙事/恢复/三模式、9场景资源矩阵及真实DeepSeek/max两宿主完整流程通过；本机未签名macOS arm64包内hash/架构/握手通过。完整结果见[升级审计](../artifacts/chat-chain-audit/report.md#codex-runtime-0166-2026-11-04)。
+
+新增`npm test -- test:runtime-upgrade -- <旧版本codex绝对路径>`：在临时合成项目使用所给旧binary创建线程，再由当前staging恢复同一原生thread并实际MCP读回，拒绝下载或自动选择账号。实际0.153→0.166已通过；历史原始数据不参与测试。
+
+当前完整用户流程优先执行`test:narrative-state:ui`、`test:tool-calls:native-ui`、`test:tool-calls:ui`、`test:tool-calls:modes:ui`和`test:tool-calls:resources:ui`；实模仍按统一基准与授权执行。上表旧`test:ui-e2e`/`test:writing-workflow:ui`在0.153和0.166均有现行契约不符的旧夹具失败，本轮保留并记为未通过，不能拿注册入口代表有效门禁。其余平台仅更新制品引用，未执行目标OS安装包或正式签名发布。

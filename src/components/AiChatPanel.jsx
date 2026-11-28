@@ -77,22 +77,37 @@ function CandidateReview({ review }) {
 function RoleplayProgress({ execution, novelId, conversationId }) {
   const [opened,setOpened]=useState(false);
   const [page,setPage]=useState(null);
-  const [offset,setOffset]=useState(0);
+  const [pagination,setPagination]=useState(null);
   const [error,setError]=useState('');
   const roleplay=execution?.roleplay;
-  useEffect(()=>{let cancelled=false;setPage(null);setError('');if(opened&&roleplay&&window.mana.codex.getRoleplayRecord)window.mana.codex.getRoleplayRecord({runId:execution.runId,novelId,conversationId,offset}).then(value=>{if(!cancelled)setPage(value);}).catch(e=>{if(!cancelled)setError(e.message);});return()=>{cancelled=true;};},[opened,roleplay?.id,roleplay?.revision,execution?.runId,novelId,conversationId,offset]);
+  const activeScene=roleplay?.activeTheatre || roleplay;
+  const sceneId=activeScene?.id;
+  const offset=pagination?.sceneId===sceneId?(pagination?.offset||0):0;
+  const setOffset=value=>setPagination({sceneId,offset:value});
+  const visiblePage=page?.recordSessionId===sceneId?page:null;
+  useEffect(()=>{
+    let cancelled=false;
+    setPage(null);
+    setError('');
+    if(opened&&sceneId&&window.mana.codex.getRoleplayRecord){
+      window.mana.codex.getRoleplayRecord({runId:execution.runId,novelId,conversationId,offset})
+        .then(value=>{if(!cancelled)setPage(value);})
+        .catch(e=>{if(!cancelled)setError(e.message);});
+    }
+    return ()=>{cancelled=true;};
+  },[opened,sceneId,activeScene?.eventCount,activeScene?.currentRound,activeScene?.round,activeScene?.pendingResponses,activeScene?.phase,activeScene?.status,execution?.runId,novelId,conversationId,offset]);
   if(!roleplay)return null;
   return <div data-testid="roleplay-progress" className="my-2 rounded border border-violet-400/25 bg-violet-400/5 p-2 text-xs leading-5 break-words">
-    <div>角色扮演 · {({setup:'导演准备',directing:'导演推进',acting:'角色响应',resolving:'导演裁定',validating:'核对角色提案与裁定',interaction_planning:'交互场景判断',standard_passage:'标准片段写作',theatre:'交互小剧场',composition:'叙事构思',author:'作者整合',reviewing:'全文审查',revising:'全文修订',memory:'各人记录记忆',ready:'正文与记忆候选就绪'})[roleplay.phase]||roleplay.phase} · 第{roleplay.round}轮 · {roleplay.eventCount}条事件</div>
+    <div>角色扮演 · {roleplay.activeTheatre?'交互小剧场 · ':''}{({setup:'导演准备',directing:'导演推进',acting:'角色响应',resolving:'导演裁定',validating:'核对角色提案与裁定',interaction_planning:'交互场景判断',standard_passage:'标准片段写作',theatre:'交互小剧场',composition:'叙事构思',author:'作者整合',reviewing:'全文审查',revising:'全文修订',memory:'各人记录记忆',ready:'正文与记忆候选就绪'})[activeScene.phase]||activeScene.phase} · 第{activeScene.currentRound??activeScene.round}轮 · {activeScene.eventCount}条事件</div>
     {roleplay.historyNotice&&<div className="text-amber-200">{roleplay.historyNotice}</div>}
     {roleplay.profileName&&<div className="text-gray-400">表达配置：{roleplay.profileName}</div>}
     {roleplay.plotPlan?.map(node=><div key={node.id} data-testid="roleplay-plot-node">{node.mandatory?'必需节点':'推进节点'}：{node.goal} · {({pending:'待推进',active:'推进中',completed:'已完成',failed:'未达成'})[roleplay.plotProgress?.find(p=>p.nodeId===node.id)?.status]||'待推进'}</div>)}
     {roleplay.error&&<div className="text-amber-200">{roleplay.error}</div>}
     <details onToggle={e=>setOpened(e.currentTarget.open)}><summary>演绎记录（作者可见，按角色隔离投递）</summary>
-      {error&&<div>{error}</div>}{page?.events?.map(event=><div key={event.id} className="mt-2"><div>{event.description}</div><div className="text-gray-400">客观事件 · {event.kind} · 见闻接收者：{event.recipients.map(ref=>roleplay.participantNames?.[ref]||ref).join('、')||'仅导演'} · 依据：{event.basis}</div></div>)}
-      {page?.perceptions?.map(p=><div key={p.id} className="mt-2 rounded bg-black/10 p-2">个人见闻 · {roleplay.participantNames?.[p.recipient]||p.recipient} · {p.channel}：{p.description}</div>)}
-      {page?.rounds?.map(round=><details key={round.number}><summary>第{round.number}轮导演指导与角色响应</summary>{round.directions?.map(d=><div key={d.characterRef} className="mt-2 text-violet-200">导演 → {roleplay.participantNames?.[d.characterRef]||d.characterRef}：{d.objective}<div className="text-gray-400">动机：{d.motivation} · 停止条件：{d.stopCondition}</div></div>)}{Object.entries(round.proposals).map(([ref,value])=><div key={ref} className="mt-2"><div>{roleplay.participantNames?.[ref]||ref}</div>{value.steps?value.steps.map(step=><div key={step.id}>{({speak:'台词',act:'行动尝试',wait:'等待'})[step.kind]}{step.target?` → ${step.target}`:''}：{step.text||'等待新反馈'} {step.delivery}</div>):<><div>{value.speech}</div><div>行动尝试：{value.action}</div></>}<div>情绪：{value.emotion} · 私下意图：{value.privateIntent}</div>{value.blocker&&<div>冲突：{value.blocker}</div>}</div>)}</details>)}
-      <div className="flex gap-3">{offset>0&&<button onClick={()=>setOffset(Math.max(0,offset-20))}>上一页</button>}{page?.nextOffset!=null&&<button onClick={()=>setOffset(page.nextOffset)}>下一页</button>}</div>
+      {error&&<div>{error}</div>}{visiblePage?.events?.map(event=><div key={event.id} className="mt-2"><div>{event.description}</div><div className="text-gray-400">客观事件 · {event.kind} · 见闻接收者：{event.recipients.map(ref=>activeScene.participantNames?.[ref]||ref).join('、')||'仅导演'} · 依据：{event.basis}</div></div>)}
+      {visiblePage?.perceptions?.map(p=><div key={p.id} className="mt-2 rounded bg-black/10 p-2">个人见闻 · {activeScene.participantNames?.[p.recipient]||p.recipient} · {p.channel}：{p.description}</div>)}
+      {visiblePage?.rounds?.map(round=><details key={round.number}><summary>第{round.number}轮导演指导与角色响应</summary>{round.directions?.map(d=><div key={d.characterRef} className="mt-2 text-violet-200">导演 → {activeScene.participantNames?.[d.characterRef]||d.characterRef}：{d.objective}<div className="text-gray-400">动机：{d.motivation} · 停止条件：{d.stopCondition}</div></div>)}{Object.entries(round.proposals||{}).map(([ref,value])=><div key={ref} className="mt-2"><div>{activeScene.participantNames?.[ref]||ref}</div>{value.steps?value.steps.map(step=><div key={step.id}>{({speak:'台词',act:'行动尝试',wait:'等待'})[step.kind]}{step.target?` → ${step.target}`:''}：{step.text||'等待新反馈'} {step.delivery}</div>):<><div>{value.speech}</div><div>行动尝试：{value.action}</div></>}<div>情绪：{value.emotion} · 私下意图：{value.privateIntent}</div>{value.blocker&&<div>冲突：{value.blocker}</div>}</div>)}</details>)}
+      <div className="flex gap-3">{offset>0&&<button onClick={()=>setOffset(Math.max(0,offset-20))}>上一页</button>}{visiblePage?.nextOffset!=null&&<button onClick={()=>setOffset(page.nextOffset)}>下一页</button>}</div>
     </details>
   </div>;
 }
@@ -222,6 +237,8 @@ export function AiChatPanel({ editorContext, onBeforeSendMessage, onOpenModelSet
   const [menuId, setMenuId] = useState(null);
   const historyRef = useRef(null);
   const historyLoadVersion = useRef(0);
+  const listVersion = useRef(0);
+  const localDeletions = useRef(new Set());
   const ignoredRuns = useRef(new Set());
   const scrollerRef = useRef(null);
   const scrollPositions = useRef(new Map());
@@ -240,13 +257,16 @@ export function AiChatPanel({ editorContext, onBeforeSendMessage, onOpenModelSet
   activeRef.current = activeId;
 
   const changeDraft = useCallback(value => {
-    setDraft(value); saveValue(draftKey, value);
+    const next = { ...value, revision: id('draft') };
+    setDraft(next); saveValue(draftKey, next);
   }, [draftKey]);
   const changeMessageEdit = useCallback(value => {
     setMessageEdit(value); saveValue(`${draftKey}:message-edit`, value);
   }, [draftKey]);
   const loadThreads = useCallback(async () => {
+    const version = ++listVersion.current;
     const list = await mana.chatHistory.listThreads(novelId);
+    if (version !== listVersion.current) return null;
     setThreads(list || []);
     return list || [];
   }, [mana, novelId]);
@@ -261,6 +281,7 @@ export function AiChatPanel({ editorContext, onBeforeSendMessage, onOpenModelSet
     return true;
   }, [novelId]);
   const refreshHistory = useCallback(async (conversationId, withState = false) => {
+    if (conversationId !== activeRef.current) return null;
     const version = ++historyLoadVersion.current;
     for (let attempt = 0; attempt < 3; attempt++) {
       const result = await mana.chatHistory.getThread(conversationId);
@@ -270,7 +291,7 @@ export function AiChatPanel({ editorContext, onBeforeSendMessage, onOpenModelSet
       if (!applyHistory(result)) return null;
       if (withState) setSnapshot(old => old?.runId === state.run?.runId ? mergeRunState(old, state.run) : state.run);
       if (withState && ['failed', 'interrupted'].includes(state.run?.status) && !state.run.historyRequestEdited && state.run.retryRequest) {
-        setLastAttempt(old => old || { ...state.run.retryRequest, runId: state.run.runId });
+        setLastAttempt({ ...state.run.retryRequest, runId: state.run.runId });
       }
       return { thread: result, run: state?.run };
     }
@@ -280,10 +301,13 @@ export function AiChatPanel({ editorContext, onBeforeSendMessage, onOpenModelSet
   useEffect(() => {
     let cancelled = false;
     loadThreads().then(list => {
-      if (!cancelled && !list.some(t => t.id === activeRef.current)) setActiveId(list[0]?.id || '');
+      if (cancelled || !list || list.some(t => t.id === activeRef.current)) return;
+      const newKey = `${projectKey}:draft:new`;
+      if (!activeRef.current && (storedValue(newKey, null)?.text || storedValue(`${newKey}:message-edit`, null))) return;
+      setActiveId(list[0]?.id || '');
     }).catch(e => { if (!cancelled) setError(e.message); });
     return () => { cancelled = true; };
-  }, [loadThreads]);
+  }, [loadThreads, projectKey]);
   useEffect(() => {
     let cancelled = false;
     const refresh = () => mana.codex.status().then(value => { if (!cancelled) setStatus(value); }).catch(e => { if (!cancelled) setError(e.message); });
@@ -301,7 +325,7 @@ export function AiChatPanel({ editorContext, onBeforeSendMessage, onOpenModelSet
     if (event.type === 'checkpoint_failed') setError(event.error || '结果保存失败');
     if (['turn_completed', 'turn_failed', 'turn_interrupted'].includes(event.type)) {
       setError(event.error || '');
-      refreshHistory(event.conversationId, true).catch(e => setError(e.message));
+      refreshHistory(event.conversationId, true).catch(e => { if (activeRef.current === event.conversationId) setError(e.message); });
       loadThreads().catch(() => {});
     }
   }), [mana, novelId, refreshHistory, loadThreads]);
@@ -324,14 +348,26 @@ export function AiChatPanel({ editorContext, onBeforeSendMessage, onOpenModelSet
     return () => { loadVersion.current++; offChapter?.(); window.removeEventListener('focus', focus); window.removeEventListener('online', focus); };
   }, [activeId, draftKey, mana, novelId, projectKey, editorContext?.resourceRef, refreshHistory]);
   useEffect(() => mana.chatHistory.onChanged?.(event => {
-    if (event.threadId !== activeRef.current || String(event.novelId || '') !== String(novelId || '')) return;
-    refreshHistory(event.threadId, true).catch(e => setError(e.message));
+    if (String(event.novelId || '') !== String(novelId || '')) return;
+    if (['create','rename','delete'].includes(event.type)) loadThreads().catch(() => {});
+    if (event.threadId !== activeRef.current) return;
+    if (event.type === 'delete') {
+      const key = `${projectKey}:draft:${event.threadId}`;
+      if (!localDeletions.current.has(event.threadId)) {
+        saveValue(`${projectKey}:draft:new`, storedValue(key,{ text: '' }));
+        saveValue(`${projectKey}:draft:new:message-edit`, storedValue(`${key}:message-edit`,null));
+      }
+      activeRef.current = '';
+      setActiveId('');
+      return;
+    }
+    refreshHistory(event.threadId, true).catch(e => { if (activeRef.current === event.threadId) setError(e.message); });
     if (['select-branch', 'delete-reply', 'undo-delete', 'edit'].includes(event.type)) {
       preserveScroll.current = true;
       saveValue(`${projectKey}:draft:${event.threadId}:attempt`, null);
       setLastAttempt(null);
     }
-  }), [mana, novelId, projectKey, refreshHistory]);
+  }), [mana, novelId, projectKey, refreshHistory, loadThreads]);
   useEffect(() => {
     let cancelled = false;
     if (novelId) mana.codex.getWritingAuthorization(novelId).then(v => { if (!cancelled) setAuthorization(v); }).catch(e => setError(e.message));
@@ -339,7 +375,7 @@ export function AiChatPanel({ editorContext, onBeforeSendMessage, onOpenModelSet
   }, [mana, novelId]);
   useEffect(() => {
     const handler = event => {
-      const value = { text: String(event.detail?.text || ''), skillName: event.detail?.skillName, executionMode:event.detail?.executionMode,
+      const value = { revision: id('draft'), text: String(event.detail?.text || ''), skillName: event.detail?.skillName, executionMode:event.detail?.executionMode,
         editorContext: event.detail?.editorContext, editScope: event.detail?.editScope };
       const target = event.detail?.novelId || novelId;
       const key = `mana-chat:${target || 'none'}`;
@@ -357,6 +393,15 @@ export function AiChatPanel({ editorContext, onBeforeSendMessage, onOpenModelSet
       restoreScroll.current = null;
     } else if (!preserveScroll.current) endRef.current?.scrollIntoView({ block: 'end' });
   }, [messages, snapshot?.text, confirmation]);
+
+  const startChatAttempt = useCallback(async attempt => {
+    const context = await mana.codex.resolveChatContext(attempt);
+    Object.assign(attempt, context);
+    if (activeRef.current === attempt.conversationId) setLastAttempt(attempt);
+    saveValue(`${projectKey}:draft:${attempt.conversationId}:attempt`, attempt);
+    if (context.editorContext.resourceRef || context.editorContext.chapterFileName) await onBeforeSendMessage?.(context.editorContext);
+    await mana.codex.startTurn(attempt);
+  }, [mana, onBeforeSendMessage, projectKey]);
 
   const send = useCallback(async (retry = false) => {
     if (sending.current || editingMutation.current || messageEdit || deleteTarget || run) return;
@@ -386,27 +431,26 @@ export function AiChatPanel({ editorContext, onBeforeSendMessage, onOpenModelSet
         }
         attempt.expectedHistoryRevision = retryRevision;
       }
-      const target = attempt?.editorContext || draft.editorContext || editorContext;
-      if (String(target?.novelId || '') !== String(novelId || '')) throw new Error('命令属于其他小说，请返回原项目');
-      await onBeforeSendMessage?.(target);
       let conversationId = attempt?.conversationId || activeId;
       if (!conversationId) {
         const thread = await mana.chatHistory.createThread({ title: text.slice(0, 28), novelId });
         conversationId = thread.id;
-        saveValue(`${projectKey}:draft:${conversationId}`, draft);
+        const pendingKey = `${projectKey}:draft:new`;
+        saveValue(`${projectKey}:draft:${conversationId}`, storedValue(pendingKey, draft));
+        saveValue(pendingKey, null);
         if (activeRef.current === activeId) { activeRef.current = conversationId; setActiveId(conversationId); }
       }
       attempt ||= { runId: id('run'), userMessageId: id('msg'), conversationId, novelId, persistence: 'chat', text,
         expectedHistoryRevision: historyRef.current?.id === conversationId ? historyRef.current.revision : undefined,
         continueFromRunId: draft.continueFromRunId,
-        executionMode: draft.executionMode||historyRef.current?.executionMode||'ordinary', skillName: draft.skillName, editorContext: target, editScope: draft.editScope || { mode: 'unrestricted' },
+        executionMode: draft.executionMode, skillName: draft.skillName, editorContext: draft.editorContext || editorContext, editScope: draft.editScope || { mode: 'unrestricted' },
          };
-      setLastAttempt(attempt);
-      saveValue(`${projectKey}:draft:${conversationId}:attempt`, attempt);
-      await mana.codex.startTurn(attempt);
-      if (!attempt.originHistory) {
-        saveValue(`${projectKey}:draft:${conversationId}`, { text: '',executionMode:attempt.executionMode });
-        if (activeRef.current === conversationId) setDraft({ text: '',executionMode:attempt.executionMode });
+      await startChatAttempt(attempt);
+      const submittedKey = `${projectKey}:draft:${conversationId}`;
+      const sameDraft = current => JSON.stringify(current) === JSON.stringify(draft);
+      if (!attempt.originHistory && (!retry || draft.text.trim() === attempt.text) && sameDraft(storedValue(submittedKey, draft))) {
+        saveValue(submittedKey, { text: '' });
+        if (activeRef.current === conversationId) setDraft(current => sameDraft(current) ? { text: '' } : current);
       }
       const state = await mana.codex.getRunState({ runId: attempt.runId });
       if (activeRef.current === conversationId) setSnapshot(old => mergeRunState(old, state));
@@ -422,7 +466,7 @@ export function AiChatPanel({ editorContext, onBeforeSendMessage, onOpenModelSet
         } catch { /* Keep the request identity until the host can be queried. */ }
       }
     } finally { sending.current = false; setPreparing(false); }
-  }, [run, messageEdit, deleteTarget, lastAttempt, draft, editorContext, novelId, onBeforeSendMessage, activeId, projectKey, mana, refreshHistory, loadThreads]);
+  }, [run, messageEdit, deleteTarget, lastAttempt, draft, editorContext, novelId, startChatAttempt, activeId, projectKey, mana, refreshHistory, loadThreads]);
 
   const saveMessageEdit = async () => {
     if (!messageEdit || run || sending.current || editingMutation.current) return;
@@ -455,14 +499,12 @@ export function AiChatPanel({ editorContext, onBeforeSendMessage, onOpenModelSet
     if (!source) { setError('找不到对应用户消息，请刷新对话'); return; }
     const conversationId = activeId;
     const attempt = { runId: id('run'), userMessageId: id('msg'), conversationId, novelId, persistence: 'chat', originHistory: true,
-      executionMode:source.executionMode||message.execution?.executionMode||historyRef.current?.executionMode||'ordinary', text: editedText == null ? source.text : editedText, editorContext, editScope: { mode: 'unrestricted' },
+      text: editedText == null ? source.text : editedText,
       historyAction: { kind: editedText == null ? 'regenerate' : 'edit-send', messageId: source.id,
         expectedRevision: messageEdit?.revision ?? historyRef.current.revision } };
     sending.current = true; preserveScroll.current = false; setPreparing(true); setError(''); setSnapshot(null); setMenuId(null);
-    setLastAttempt(attempt); saveValue(`${draftKey}:attempt`, attempt);
     try {
-      await onBeforeSendMessage?.(editorContext);
-      await mana.codex.startTurn(attempt);
+      await startChatAttempt(attempt);
       if (activeRef.current === conversationId) changeMessageEdit(null);
       await refreshHistory(conversationId);
       const state = await mana.codex.getRunState({ runId: attempt.runId });
@@ -516,6 +558,15 @@ export function AiChatPanel({ editorContext, onBeforeSendMessage, onOpenModelSet
     try { setAuthorization(authorization?.granted ? await mana.codex.revokeWritingAuthorization(novelId) : await mana.codex.setWritingAuthorization(novelId, 'append-prose')); }
     catch (e) { setError(e.message); } finally { setAuthorizationBusy(false); }
   };
+  const deleteThread = async threadId => {
+    localDeletions.current.add(threadId);
+    try {
+      await mana.chatHistory.deleteThread(threadId);
+      if (activeRef.current === threadId) { activeRef.current = ''; setActiveId(''); }
+      await loadThreads();
+    } catch (e) { setError(e.message); }
+    finally { localDeletions.current.delete(threadId); }
+  };
   const createThread = async () => {
     try { const thread = await mana.chatHistory.createThread({ title: '新对话', novelId }); setActiveId(thread.id); setSidebar(false); await loadThreads(); }
     catch (e) { setError(e.message); }
@@ -532,7 +583,7 @@ export function AiChatPanel({ editorContext, onBeforeSendMessage, onOpenModelSet
       <button disabled={!!messageEdit || editBusy || preparing} title={messageEdit ? '请先保存或取消消息编辑' : '新对话'} onClick={createThread} className="my-2 flex gap-2 p-2 disabled:opacity-40"><Plus size={13} />新对话</button>
       {threads.map(t => <div key={t.id} data-thread-id={t.id} className={`flex rounded ${t.id === activeId ? 'bg-white/10' : ''}`}>
         <button disabled={!!messageEdit || editBusy || preparing} title={messageEdit ? '请先保存或取消消息编辑' : t.title} onClick={() => { setActiveId(t.id); setSidebar(false); }} className="min-w-0 flex-1 truncate p-2 text-left text-xs disabled:opacity-40">{t.title}</button>
-        <button aria-label="删除对话" className="p-2" onClick={async () => { try { await mana.chatHistory.deleteThread(t.id); if (activeId === t.id) setActiveId(''); await loadThreads(); } catch (e) { setError(e.message); } }}><Trash2 size={12} /></button>
+        <button aria-label="删除对话" disabled={t.id === activeId && (treeBusy || sending.current)} className="p-2 disabled:opacity-40" onClick={() => deleteThread(t.id)}><Trash2 size={12} /></button>
       </div>)}
     </aside>}
     <div className="flex min-w-0 flex-1 flex-col">
@@ -616,15 +667,19 @@ export function AiChatPanel({ editorContext, onBeforeSendMessage, onOpenModelSet
         <div ref={endRef} />
       </div>
       <div className="shrink-0 border-t border-white/10 p-2">
-        {messageEdit && !messages.some(message => message.id === messageEdit.id) && historyView && <div className="mb-2 space-y-1 text-xs text-amber-200"><div>编辑中的消息已不在当前分支，草稿仍保留。可复制草稿后取消编辑。</div><textarea aria-label="保留的消息编辑草稿" readOnly value={messageEdit.text} className="w-full bg-black/30 p-2" /><button onClick={() => changeMessageEdit(null)}>取消编辑</button></div>}
+        {messageEdit && !messages.some(message => message.id === messageEdit.id) && (historyView || !activeId) && <div className="mb-2 space-y-1 text-xs text-amber-200"><div>编辑中的消息已不在当前分支，草稿仍保留。可复制草稿后取消编辑。</div><textarea aria-label="保留的消息编辑草稿" readOnly value={messageEdit.text} className="w-full bg-black/30 p-2" /><button onClick={() => changeMessageEdit(null)}>取消编辑</button></div>}
         {!!historyView?.undoDeletes?.length && <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-gray-300"><span>已删除的回复可恢复</span><button data-testid="chat-undo-delete" disabled={treeBusy} className="underline disabled:opacity-40" onClick={() => mutateHistory('undoDelete', historyView.undoDeletes.at(-1).id)}>撤销最近删除</button></div>}
         {!run && !snapshot?.historyRequestEdited && ['incomplete', 'awaiting-review'].includes(snapshot?.taskResult?.goalStatus) && (!snapshot.editScope?.mode || snapshot.editScope.mode === 'unrestricted') && <button data-testid="continue-task" className="mb-2 text-xs text-amber-200 underline" onClick={() => changeDraft({ text: '继续未完成任务，保留已保存内容，只处理尚未完成的部分。', executionMode:snapshot.executionMode||'ordinary', continueFromRunId: snapshot.runId })}>继续未完成任务</button>}
-        {draft.continueFromRunId && <div className="mb-2 flex justify-between gap-2 text-xs text-amber-200"><span>继续当前对话的未完成目标</span><button onClick={() => changeDraft({ text: draft.text, executionMode:draft.executionMode })}>清除任务关联</button></div>}
+        {draft.continueFromRunId && <div className="mb-2 flex justify-between gap-2 text-xs text-amber-200"><span>继续当前对话的未完成目标</span><button onClick={() => changeDraft({ text: draft.text })}>清除任务关联</button></div>}
         {draft.editScope && <div data-testid="chat-edit-scope" className="mb-2 flex items-center justify-between gap-2 text-xs text-amber-200"><span className="min-w-0 break-all">目标：{draft.editScope.resourceRef} · {draft.editScope.mode === 'insertion' ? '在光标插入' : '仅修改选区'} {draft.editScope.start}–{draft.editScope.end}</span><button className="shrink-0 whitespace-nowrap" onClick={() => changeDraft({ text: draft.text, executionMode:draft.executionMode })}>清除范围</button></div>}
         {!status.ready && <button onClick={onOpenModelSettings} className="mb-2 text-xs text-amber-200">配置模型连接</button>}
-        <label className="mb-2 flex items-center gap-2 text-xs text-gray-300">写作模式<select data-testid="chat-writing-mode" aria-label="写作模式" disabled={!!run||preparing} value={draft.executionMode||historyView?.executionMode||'ordinary'} onChange={async e=>{const mode=e.target.value;changeDraft({...draft,executionMode:mode});if(activeId)try{await mana.codex.setExecutionMode({conversationId:activeId,novelId,executionMode:mode});}catch(error){setError(error.message);}}} className="rounded border border-white/15 bg-[#262626] p-1"><option value="ordinary">标准写作</option><option value="roleplay">全局角色驱动</option><option value="auto_roleplay">自动角色驱动</option></select></label>
+        <label className="mb-2 flex items-center gap-2 text-xs text-gray-300">写作模式<select data-testid="chat-writing-mode" aria-label="写作模式" disabled={!!run||preparing||!!draft.continueFromRunId} value={draft.executionMode||historyView?.executionMode||'ordinary'} onChange={async e=>{const mode=e.target.value;changeDraft({...draft,executionMode:mode});if(activeId)try{await mana.codex.setExecutionMode({conversationId:activeId,novelId,executionMode:mode});}catch(error){setError(error.message);}}} className="rounded border border-white/15 bg-[#262626] p-1"><option value="ordinary">标准写作</option><option value="roleplay">全局角色驱动</option><option value="auto_roleplay">自动角色驱动</option></select></label>
         <div className="flex items-end gap-2 rounded-xl border border-white/10 bg-black/20 p-2">
-          <textarea data-testid="codex-input" value={draft.text} onChange={e => changeDraft({ ...draft, text: e.target.value })} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} rows={2} disabled={!status.ready} placeholder="随心输入" className="max-h-32 min-h-10 flex-1 resize-none bg-transparent text-sm outline-none" />
+          <textarea data-testid="codex-input" value={draft.text} onChange={e => changeDraft({ ...draft, text: e.target.value })} onKeyDown={e => {
+            if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+            e.preventDefault();
+            if (!e.repeat) send();
+          }} rows={2} disabled={!status.ready} placeholder="随心输入" className="max-h-32 min-h-10 flex-1 resize-none bg-transparent text-sm outline-none" />
           {run ? <button aria-label="停止" onClick={async () => { try { await mana.codex.interrupt({ runId: run.runId }); } catch (e) { setError(e.message); } }} className="rounded bg-rose-600 p-2"><Square size={14} /></button>
             : <button aria-label="发送" disabled={treeBusy || !status.ready || !draft.text.trim()} onClick={() => send()} className="rounded bg-blue-600 p-2 disabled:opacity-30"><Send size={14} /></button>}
         </div>

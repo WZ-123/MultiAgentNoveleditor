@@ -7,7 +7,7 @@ async function main(){
  const novel=await require('../src/main/store/novels').createNovel({title:'角色协议5',dir:path.join(temp,'novel')});
  await data.writeChapterWithMeta(novel.dir,'chapter-001.md','正式原文。\n',{}, {baseContent:''});
  for(const [id,name,personality,background]of [['a','甲','谨慎','本人未知的身世：王子。'],['b','乙','沉稳','知道钥匙在井边，独知暗号七颗星。'],['c','丙','直率','不知道任何秘密。']])await data.writeCharacter(novel.dir,{id,name,personality,background});
- const run={runId:'rp',novelId:novel.id,entry:novel,conversationId:'conversation',userMessageId:'user',creationProtocolVersion:0,executionMode:'roleplay',requestText:'让乙告诉甲钥匙位置，丙离场。',taskConstraints:require('../src/main/codex-runtime/taskLedger').normalizeTaskConstraints({operation:'roleplay',writingMode:'roleplay',memoryUpdateRequired:true,atomicMemoryWithChapter:true,savePolicy:'project'}),items:[],status:'running'};
+ const run={runId:'rp',narrativeStateVersion:0,novelId:novel.id,entry:novel,conversationId:'conversation',userMessageId:'user',creationProtocolVersion:0,executionMode:'roleplay',requestText:'让乙告诉甲钥匙位置，丙离场。',taskConstraints:require('../src/main/codex-runtime/taskLedger').normalizeTaskConstraints({operation:'roleplay',writingMode:'roleplay',memoryUpdateRequired:true,atomicMemoryWithChapter:true,savePolicy:'project'}),items:[],status:'running'};
  await runs.save({...run,entry:undefined,version:1});
  let requests=[],controls={},gate=null,failActor=false,transform=null,n=0;
  const service={activeRuns:new Map([[run.runId,run]]),runRecords:new Map(),_emitEvent(){},async _checkpointRun(){await runs.save({...run,entry:undefined,version:++run.version||1});},async runOneShot(options){
@@ -18,7 +18,7 @@ async function main(){
   let value=identityResponse(input,props,controls);if(transform)value=await transform(value,input,props,options);
   return {text:JSON.stringify(value)};
  }};
- async function test(name,fn){try{await fn();n++;console.log('PASS roleplay-v5 '+name);}finally{controls={};transform=null;gate=null;failActor=false;}}
+ async function test(name,fn){try{await fn();n++;console.log('PASS roleplay-runtime '+name);}finally{controls={};transform=null;gate=null;failActor=false;}}
  async function execute(s){await rp.execute(service,run,s,new AbortController());return s;}
  let ready;
  try{
@@ -129,6 +129,76 @@ async function main(){
  await test('invalid memory citation invalidates only the exact identity output',async()=>{
   let invalid=true;transform=(v,i,p)=>{if(p.entries&&i.self.handle==='人物1'&&invalid){invalid=false;v.entries[0].sourcePerceptionIds=[];v.entries[0].sourceProposalIds=[i.ownResponsesAndResults[0].proposalId];}return v;};const s=await execute(await rp.createSession(run));assert.equal(s.errorCode,'roleplay_memory_evidence');assert.equal(s.outputs['memory:0:character:a'],undefined);assert.ok(s.outputs['memory:0:character:b']);const count=requests.length;await execute(s);assert.equal(s.status,'ready',s.error);assert.ok(!requests.slice(count).some(o=>o.purpose==='roleplay_actor'||o.purpose==='roleplay_memory'&&JSON.parse(o.text).self.handle==='人物2'));
  });
+ for(const protocolVersion of [6,7])await test('ordinary continuation after an interrupted memory job retains completed writing and review (protocol '+protocolVersion+')',async()=>{
+  const history=require('../src/main/store/chatHistory');
+  const thread=await history.createThread({novelId:novel.id,title:'只续办未完成记忆'});
+  const original={...run,runId:'memory-interrupted-'+protocolVersion,conversationId:thread.id,userMessageId:'memory-start',roleplay:null,creationProtocolVersion:1,narrativeStateVersion:protocolVersion===7?1:0,agencyVersion:1};
+  await history.appendMessage(thread.id,{id:original.userMessageId,role:'user',content:original.requestText});
+  await history.appendMessage(thread.id,{id:'memory-progress',role:'assistant',content:'等待记忆完成',runtimeTaskRunId:original.runId});
+  const pending=await rp.createSession(original),abort=new AbortController();
+  let recorderRead=false;
+  transform=async(value,input,props,options)=>{
+   if(options.purpose==='roleplay_author'&&!recorderRead){
+    recorderRead=true;
+    const answer={...value,kind:'read',content:''};
+    const result=JSON.parse(await options.identityDialogue({text:JSON.stringify(answer)}));
+    assert.equal(result.readResult.binding,input.binding);
+   }
+   if(props.entries&&input.self.handle==='人物1')abort.abort();
+   return value;
+  };
+  service.activeRuns.set(original.runId,original);
+  await rp.execute(service,original,pending,abort);
+  assert.equal(pending.protocolVersion,protocolVersion);
+  assert.equal(pending.status,'interrupted',pending.error);assert.equal(pending.phase,'memory');
+  const accepted=pending.postwrite?.content;
+  assert.ok(accepted);assert.equal(pending.postwrite.phase,'completed');
+  const oldBinding=pending.creationBinding, dialogue=structuredClone(pending.writerDialogue);
+  assert.ok(oldBinding&&dialogue?.pages.length);
+  await runs.save({...original,entry:undefined,status:'interrupted',roleplay:rp.summary(pending)});
+  transform=null;
+  const plain='继续未完成任务，保留已保存内容，只处理尚未完成的部分。';
+  const cont={...original,runId:'memory-continue-'+protocolVersion,userMessageId:'resume-memory',requestText:plain,roleplay:null,continuedFromRunId:original.runId};
+  const candidate=await rp.inherit(service,cont);assert.ok(candidate);
+  const count=requests.length;
+  service.activeRuns.set(cont.runId,cont);
+  await rp.execute(service,cont,candidate,new AbortController());
+  assert.equal(candidate.status,'ready',candidate.error);
+  const purposes=requests.slice(count).map(call=>call.purpose);
+  assert.ok(purposes.includes('roleplay_memory'));
+  assert.ok(!purposes.some(purpose=>/author|composition|review/u.test(purpose)),JSON.stringify(purposes));
+  assert.equal(candidate.candidate.contents[candidate.chapterResourceRef],accepted.replace(/\n?$/u,'\n'));
+  assert.notEqual(candidate.id,pending.id);
+  assert.equal(candidate.generation,pending.generation+1);
+  if(protocolVersion===7){
+   assert.equal(pending.narrativeState.branchId,pending.id);
+   assert.equal(candidate.narrativeState.branchId,candidate.id);
+   assert.deepEqual(candidate.narrativeState.journal,pending.narrativeState.journal);
+  }
+  assert.notEqual(candidate.creationBinding,oldBinding);
+  assert.deepEqual(candidate.writerDialogue.pages,dialogue.pages.map(page=>({...page,binding:candidate.creationBinding})));
+  assert.equal((await store.get(pending.id)).creationBinding,oldBinding);
+  assert.deepEqual((await store.get(pending.id)).writerDialogue,dialogue);
+
+  const changed={...cont,runId:'memory-new-direction-'+protocolVersion,userMessageId:'rewrite-memory',requestText:'改变正文节奏，请改写交谈的收束。',roleplay:null};
+  const changedSession=await rp.inherit(service,changed);assert.ok(changedSession);
+  const changedStart=requests.length;
+  service.activeRuns.set(changed.runId,changed);
+  await rp.execute(service,changed,changedSession,new AbortController());
+  assert.equal(changedSession.status,'ready',changedSession.error);
+  assert.ok(requests.slice(changedStart).some(call=>call.purpose==='roleplay_author'));
+
+  await history.appendMessage(thread.id,{id:'memory-candidate',role:'assistant',content:'等待正文确认',runtimeTaskRunId:cont.runId});
+  await runs.save({...cont,entry:undefined,status:'interrupted',roleplay:rp.summary(candidate),userRejection:true});
+  const retry={...cont,runId:'memory-rejected-retry-'+protocolVersion,continuedFromRunId:cont.runId,roleplay:null};
+  const retrySession=await rp.inherit(service,retry);assert.ok(retrySession);
+  assert.deepEqual(retrySession.previousCandidate,candidate.candidate);
+  const retryStart=requests.length;
+  service.activeRuns.set(retry.runId,retry);
+  await rp.execute(service,retry,retrySession,new AbortController());
+  assert.equal(retrySession.status,'ready',retrySession.error);
+  assert.ok(requests.slice(retryStart).some(call=>call.purpose==='roleplay_author'));
+ });
  await test('memory corrections preserve history while removing author truth labels from the actor view',async()=>{
   const memory={privateMisbeliefs:[{id:'old',summary:'我相信钥匙丢了。'}],factsKnown:[{id:'new',summary:'新线索使我怀疑旧判断。',supersedes:['old'],basis:'heard'}]};assert.equal(rp.memoryView(memory).length,1);assert.ok(!JSON.stringify(rp.memoryView(memory)).includes('privateMisbeliefs'));
  });
@@ -139,12 +209,27 @@ async function main(){
   await runs.save({...run,entry:undefined,runId:'source-run',conversationId:thread.id,roleplay:rp.summary(prior),status:'interrupted'});
   const next={...run,runId:'next-run',conversationId:thread.id,userMessageId:'continue-user',continuedFromRunId:'source-run',roleplay:null};
   const inherited=await rp.inherit(service,next);assert.ok(inherited);assert.notEqual(inherited.id,prior.id);assert.equal(inherited.roleplayProfile.modules.style,'冻结表达配置');
+  assert.deepEqual(rp.summary(inherited).continuationOf,{sessionId:prior.id,round:prior.round,eventCount:prior.events.length});assert.match(inherited.historyNotice,/继承真实角色检查点/);
+  const feedback='继续原任务，先回查被拒见闻的因果，不增加剧情。';
+  const continuedWithFeedback=await rp.inherit(service,{...next,requestText:feedback});
+  assert(continuedWithFeedback.userDirections.includes(feedback));assert(continuedWithFeedback.feedback.includes(feedback));
+  const plain=await rp.inherit(service,{...next,requestText:'继续未完成任务，保留已保存内容，只处理尚未完成的部分。'});
+  assert(!(plain.userDirections||[]).includes('继续未完成任务，保留已保存内容，只处理尚未完成的部分。'));
+  const controlled=await rp.inherit(service,next),oldEvents=structuredClone(prior.events);
+  assert.throws(()=>rp.applyContinuationReplay(controlled,{replay:true,feedback},false),{code:'roleplay_resume_requires_user'});
+  assert.throws(()=>rp.applyContinuationReplay(controlled,{replay:true},true),{code:'roleplay_feedback_required'});
+  rp.applyContinuationReplay(controlled,{replay:true,feedback},true);
+  assert.equal(controlled.phase,'setup');assert.equal(controlled.participants.length,0);assert.equal(controlled.events.length,0);assert(controlled.feedback.includes(feedback));
+  assert.deepEqual((await store.get(prior.id)).events,oldEvents,'replay controls preserve the original checkpoint');
   const savedSource=await runs.get('source-run');await runs.save({...savedSource,userRejection:true});
   const rejected=await rp.inherit(service,next);assert.deepEqual(rejected.previousCandidate,prior.candidate);assert.equal(rejected.candidate,null);
   await runs.save(savedSource);
   assert.equal(await rp.inherit(service,next,{useCurrentProfile:true}),null);assert.equal(await rp.inherit(service,{...next,route:{connection:{id:'changed'},model:{id:'other'}}}),null);
   prior.protocolVersion=4;prior.revision++;await store.save(prior);assert.equal(await rp.inherit(service,next),null);
-  prior.protocolVersion=5;prior.needsReplay=true;prior.replayFromRound=1;prior.previousCandidate={contents:{secret:'失效草稿'}};prior.revision++;await store.save(prior);const rewound=await rp.inherit(service,next);assert.ok(rewound);assert.equal(rewound.previousCandidate,null);assert.equal(rewound.round,0);assert.ok(rewound.outputs.setup);assert.equal(rewound.outputs['author:0'],undefined);
+  prior.protocolVersion=5;prior.needsReplay=true;prior.replayFromRound=1;prior.previousCandidate={contents:{secret:'失效草稿'}};
+  prior.outputs['personal-input-review:1']={decision:'revise',feedback:'个人输入需要修正',issues:[{revisionGoal:'移除未指定的心理触发，保留已给定经历。'}]};
+  prior.revision++;await store.save(prior);const rewound=await rp.inherit(service,next);assert.ok(rewound);assert.equal(rewound.previousCandidate,null);assert.equal(rewound.round,0);assert.ok(rewound.outputs.setup);assert.equal(rewound.outputs['author:0'],undefined);
+  assert(rewound.feedback.some(text=>text.includes('移除未指定的心理触发')),'concrete rejected-input correction survives invalidation');
  });
  await test('personal setup permits cited common world knowledge but not another character card',async()=>{
   const s=structuredClone(ready);s.context.sharedSources.push({resourceRef:'world:common',content:'铜币十枚换一枚银币。'});
@@ -155,13 +240,13 @@ async function main(){
   let rejected=false;
   transform=(v,i,p,o)=>{
    if(o.purpose==='roleplay_local_repair_review')return {route:'local_expression',reason:'仅措辞'};
-   if(i.localCorrection){v.steps[0].text+='（局部修正）';return v;}
-   if(p.decision&&!rejected){rejected=true;return {decision:'revise',feedback:'局部措辞修正',issues:[{targetId:Object.values(i.actualProposals)[0].steps[0].id,owner:'actor',sourceIds:[],revisionGoal:'只修措辞，不改行为'}]};}
+   if(i.localCorrection||i.reconsideration){v.steps[0].text+='（局部修正）';return v;}
+   if(o.purpose==='roleplay_resolution_review'&&!rejected){rejected=true;return {decision:'revise',feedback:'局部措辞修正',issues:[{targetId:Object.values(i.actualProposals)[0].steps[0].id,owner:'actor',sourceIds:[],revisionGoal:'只修措辞，不改行为'}]};}
    return v;
   };
   const start=requests.length,fresh={...run,roleplay:null,creationProtocolVersion:1},s=await rp.createSession(fresh);service.activeRuns.set(fresh.runId,fresh);await rp.execute(service,fresh,s,new AbortController());service.activeRuns.set(run.runId,run);assert.equal(s.status,'ready',s.error);
   const repair=s.rounds[0].actorRepairs[0];assert.equal(repair.status,'completed');assert(!repair.actors[0].previousProposal.steps[0].text.includes('局部修正'));
-  const actor=requests.slice(start).filter(o=>o.purpose==='roleplay_actor').map(o=>JSON.parse(o.text)).find(i=>i.localCorrection);assert(actor.self.handle);assert(!actor.context&&!actor.actualProposals&&!actor.request);assert(s.rounds[0].resolutionReviews.length>=2);
+  const actor=requests.slice(start).filter(o=>o.purpose==='roleplay_actor').map(o=>JSON.parse(o.text)).find(i=>i.localCorrection||i.reconsideration);assert(actor.self.handle);assert(!actor.context&&!actor.actualProposals&&!actor.request);assert(s.rounds[0].resolutionReviews.length>=2);
  });
  await test('actor-owned review findings request replay rather than rewriting the frozen response',async()=>{
   transform=(v,i,p)=>p.decision?{decision:'revise',feedback:'重新表演本轮',issues:[{targetId:Object.values(i.actualProposals)[0].steps[0].id,owner:'actor',sourceIds:[],revisionGoal:'在本人合法知识内重新响应'}]}:v;
@@ -173,19 +258,19 @@ async function main(){
   const s=await execute(await rp.createSession(run));assert.equal(s.status,'ready',s.error);const memory=JSON.parse(s.candidate.contents['character-memory:a']);assert.deepEqual(memory.privateMisbeliefs,original.privateMisbeliefs);assert.deepEqual(memory.factsKnown.at(-1).supersedes,['old-belief']);assert.deepEqual(await data.readCharacterMemory(novel.dir,'a'),original);assert.ok(!JSON.stringify(rp.actorInput(s,'character:a')).includes('privateMisbeliefs'));
  });
  await test('legacy history, model changes and source changes cannot reuse a new protocol session',async()=>{
-  await runs.save({...run,entry:undefined,runId:'legacy',status:'interrupted',roleplay:{id:ready.id}});const s=await rp.createSession({...run,continuedFromRunId:'legacy'});assert.match(s.historyNotice,/历史部分未计入/);assert.equal(s.protocolVersion,5);await assert.rejects(rp.createSession({...run,taskConstraints:{...run.taskConstraints,memoryParticipantCount:64}}),{code:'roleplay_participants_invalid'});
+  await runs.save({...run,entry:undefined,runId:'legacy',status:'interrupted',roleplay:{id:ready.id}});const s=await rp.createSession({...run,continuedFromRunId:'legacy'});assert.match(s.historyNotice,/历史部分未计入/);assert.equal(s.protocolVersion,5);const countRun={...run,taskConstraints:{...run.taskConstraints,memoryParticipantCount:64}};assert.equal((await rp.createSession(countRun)).taskConstraints.memoryParticipantCount,64);
   await data.writeCharacter(novel.dir,{id:'a',name:'甲',personality:'谨慎且疲倦'});assert.equal(await rp.currentSources(ready,novel),false);await assert.rejects(rp.candidateFor(run,ready.id,1),{code:'roleplay_sources_changed'});
  });
  await test('new continuation contract advances normal waiting without pausing or discarding multichannel perceptions',async()=>{
   let round=0;transform=(v,i,p)=>{if(p.sceneEnded){round++;v.continuation='next_round';v.blocker='等待下一轮另一人物回应';if(round===1){v.sceneEnded=false;v.plotProgress=v.plotProgress.map(n=>({...n,status:'active',eventIndexes:[]}));}const speech=v.outcomes.find(o=>o.perceptions.some(p=>p.channel==='hearing'));if(speech)speech.perceptions.push({recipient:speech.perceptions[0].recipient,channel:'sight',description:'看见对方开口',speechExcerpt:''});}return v;};
-  const s=await execute(await rp.createSession({...run,creationProtocolVersion:1}));assert.equal(s.status,'ready',s.error);assert.equal(s.resolutionInputVersion,2);assert.equal(s.round,2);assert(s.perceptions.some(p=>p.description==='看见对方开口'));
+  const s=await execute(await rp.createSession({...run,creationProtocolVersion:1}));assert.equal(s.status,'ready',s.error);assert.equal(s.resolutionInputVersion,3);assert.equal(s.round,2);assert(s.perceptions.some(p=>p.description==='看见对方开口'));
  });
  await test('new memory identity can correct illegal proposal evidence before a candidate is published',async()=>{
   let repairs=0;transform=async(v,i,p,o)=>{if(p.entries&&v.entries.length&&o.identityDialogue){const bad=structuredClone(v);bad.entries[0].category='factsKnown';bad.entries[0].basis='experienced';bad.entries[0].sourceProposalIds=[i.ownResponsesAndResults[0].proposalId];assert.match(await o.identityDialogue({text:JSON.stringify(bad)}),/validationErrors/);assert.equal(await o.identityDialogue({text:JSON.stringify(v)}),null);repairs++;}return v;};
   const s=await execute(await rp.createSession({...run,creationProtocolVersion:1}));assert.equal(s.status,'ready',s.error);assert.equal(s.memoryInputVersion,2);assert.equal(repairs,3);assert.equal(s.validationAttempts.filter(a=>a.profile==='memory').length,3);
  });
  await test('new director prepare repairs invalid personal references before any actor delivery',async()=>{
-  let repairs=0;transform=async(v,i,p,o)=>{if(p.activeCharacterRefs&&o.identityDialogue){const bad=structuredClone(v);bad.directions[0].sourceIds=[i.actorViews.find(a=>a.characterRef!==bad.directions[0].characterRef).self.facts[0].id];const feedback=await o.identityDialogue({text:JSON.stringify(bad)});assert.match(feedback,/invalidSourceIds/);assert.equal(await o.identityDialogue({text:JSON.stringify(v)}),null);repairs++;}return v;};
+  let repairs=0;transform=async(v,i,p,o)=>{if(p.activeCharacterRefs&&o.identityDialogue){if(p.causalAssessment)v.directions=[{characterRef:i.cast[0].characterRef,kind:'intention',text:'我想了解眼前情况',requirementIds:[i.plotRequirements.requirements[0].id],sourceIds:[i.actorViews[0].self.facts[0].id]}];const bad=structuredClone(v);bad.directions[0].sourceIds=[i.actorViews.find(a=>a.characterRef!==bad.directions[0].characterRef).self.facts[0].id];const feedback=await o.identityDialogue({text:JSON.stringify(bad)});assert.match(feedback,/invalidSourceIds/);assert.equal(await o.identityDialogue({text:JSON.stringify(v)}),null);repairs++;}return v;};
   const fresh={...run,roleplay:null,creationProtocolVersion:1},s=await rp.createSession(fresh);service.activeRuns.set(fresh.runId,fresh);await rp.execute(service,fresh,s,new AbortController());service.activeRuns.set(run.runId,run);assert.equal(s.status,'ready',s.error);assert(repairs>0);assert(s.validationAttempts.some(a=>a.key.startsWith('direct:')));
  });
  await test('new director identity corrects invalid delivery without regenerating actor proposals or publishing failed drafts',async()=>{

@@ -86,7 +86,7 @@ async function run() {
     const intentRequests=fake.requests.filter(request=>JSON.stringify(request.body.input).includes('解析用户本次任务的范围'));
     assert.equal(intentRequests.length,0,'the dialogue must not run a separate intent parser');
     const candidateReviews=fake.requests.filter(request=>request.body.text?.format?.schema?.properties?.decision);
-    assert.equal(candidateReviews.length,3,'each chapter candidate must be independently reviewed before saving');
+    assert.equal(candidateReviews.length,0,'the exact frozen postwrite re-review is reused instead of judging an uneditable candidate again');
     assert.equal(fake.requests.filter(r=>r.body.text?.format?.schema?.properties?.changes).length,3,'each chapter gets one complete-draft revision');
     assert.equal(fake.requests.filter(r=>r.body.text?.format?.schema?.properties?.reviews&&!r.body.text.format.schema.properties.decision).length,6,'each chapter gets initial review and re-review');
     assert.equal(fake.requests.filter(r=>!r.body.text?.format?.schema?.properties?.reviews&&!r.body.text?.format?.schema?.properties?.changes).length,7,'one parent author prepares, applies and continues after each chapter');

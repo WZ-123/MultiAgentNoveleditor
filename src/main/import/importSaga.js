@@ -114,6 +114,7 @@ class ImportSagaService {
   }
   async _beginAnalysis(run) {
     const restart = run.checkpoints?.at(-1)?.explicitAnalysisRestart === true;
+    const forceDomains=run.checkpoints?.at(-1)?.forceDomains,reviewFeedback=run.checkpoints?.at(-1)?.reviewFeedback;
     if (!await this.staging.getStagingProject(run.importId)) return this._fail(run, errorWithCode('staging project is missing', 'staging_missing', true));
     const token = randomUUID(), controller = new AbortController();
     const release = await work.acquire(this.store, run.runId, token);
@@ -153,7 +154,7 @@ class ImportSagaService {
       };
       job.timer = setTimeout(expire, this.deadlines.analyze);
       this.analysisTimers.set(run.runId, job.timer);
-      job.started = Promise.resolve().then(() => (this.analyzer.executeStartAnalyses || this.analyzer.startAnalyses)(stagingDir, { abortSignal: controller.signal, restart }));
+      job.started = Promise.resolve().then(() => (this.analyzer.executeStartAnalyses || this.analyzer.startAnalyses)(stagingDir, { abortSignal: controller.signal, restart, forceDomains, reviewFeedback }));
       const collecting = job.started.then(() => {
         if (controller.signal.aborted) throw controller.signal.reason;
         return (this.analyzer.executeFinalizeAnalyses || this.analyzer.finalizeAnalyses)(stagingDir);
@@ -180,13 +181,15 @@ class ImportSagaService {
     }
   }
 
-  async analyzeImport(id) {
+  async analyzeImport(id, {forceDomains,reviewFeedback}={}) {
+    if(forceDomains!==undefined&&(!Array.isArray(forceDomains)||forceDomains.some(id=>!['characters','factions','timeline','world','outline','style'].includes(id))))throw errorWithCode('无效的重分析类别','invalid_analysis_domains');
+    if(reviewFeedback!==undefined&&(typeof reviewFeedback!=='string'||reviewFeedback.length>4000))throw errorWithCode('无效的核对问题','invalid_analysis_feedback');
     let run = await this._writable(id);
-    if (run.state === 'analyzing' || run.state === 'review') {
+    if (run.state === 'analyzing' || run.state === 'review' || forceDomains?.length) {
       const job = work.jobs.get(work.key(this.store, run.runId));
       if (!job && await work.alive(this.store, run.work)) throw errorWithCode('分析正由另一所有者执行', 'import_worker_busy', true);
       await job?.stop?.();
-      run = await this._command(run.runId, 'restartAnalysis', {}, { expectedRevision: run.revision });
+      run = await this._command(run.runId, 'restartAnalysis', {forceDomains,reviewFeedback}, { expectedRevision: run.revision });
     }
     const result = await this.resume(run.runId);
     if (result.state !== 'analyzing') throw errorWithCode(result.error?.message || '分析未启动', result.error?.code || 'invalid_import_state', result.retryable);

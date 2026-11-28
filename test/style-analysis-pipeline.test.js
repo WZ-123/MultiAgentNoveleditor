@@ -141,3 +141,15 @@ test('nested style tasks share domain native-call capacity and cancelled queued 
  const provider=boundedProvider({async sendMessage(req){started.push(req.id);active++;peak=Math.max(peak,active);await gate;active--;return req.id;}},2);
  const a=provider.sendMessage({id:'a'}),b=provider.sendMessage({id:'b'});await new Promise(r=>setImmediate(r));const cancelled=new AbortController(),c=provider.sendMessage({id:'c',abortSignal:cancelled.signal});cancelled.abort(Error('cancel queued'));await assert.rejects(c,/cancel queued/);const d=provider.sendMessage({id:'d'});release();assert.deepEqual(await Promise.all([a,b,d]),['a','b','d']);assert.equal(peak,2);assert(!started.includes('c'));
 });
+
+test('full style analysis observes contiguous source beyond fifty thousand characters with at most three active calls', async()=>{
+ const source=Array.from({length:6000},(_,i)=>`${i} 甲🙂看了看窗外，乙收住了没说完的话。`).join('\n');
+ const expected=splitSample(source,true);assert(expected.length>3);assert.equal(expected.map(s=>s.source).join(''),source);
+ let active=0,max=0,completed=0;const fragments=[];
+ const provider={async sendMessage(req){require('./fixtures/style-profile.cjs').adapt(req);active++;max=Math.max(max,active);try{
+  await new Promise(r=>setTimeout(r,2));
+  if(isVerification(req)){assert.equal(completed,expected.length);assert.equal(req.sourceDocuments[0].text,source);assert.equal(await req.inspectResult({text:JSON.stringify(final()),items:read}),null);}
+  else {fragments.push(req.sourceDocuments[0].text);assert.equal(await req.inspectResult({text:JSON.stringify(observations()),items:read}),null);completed++;}
+ }finally{active--;}}};
+ const value=await analyzeStyle({provider,source,coverage:'full'});assert(max<=3);assert.equal(fragments.join(''),source);assert.equal(value.sampling.limited,false);assert.equal(value.sampling.coverage,'full');assert.equal(value.sampling.sampledCharacters,Array.from(source).length);assert.equal(value.sampling.shards.length,expected.length);
+});

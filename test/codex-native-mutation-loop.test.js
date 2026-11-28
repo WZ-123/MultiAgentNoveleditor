@@ -12,13 +12,16 @@ async function run() {
   const initial = '她感到一种难以言喻的疲惫。';
   const revised = '她很疲惫。';
   const chapterName = 'chapter-001.md';
+  let phase=0;
   const fake = await createFakeResponsesServer({ respond(body, requests) {
-    const wire = requestInputText(body.input);
     if (requests.length > 12) return { text: '工具循环超过测试上限。' };
-    if (wire.includes('custom_tool_call_output')) return { text: '改写已确认并写入。' };
-    if (wire.includes('semanticVerdict') && wire.includes('violations')) return { customToolName: 'apply_patch', input: `*** Begin Patch\n*** Update File: chapters/${chapterName}\n@@\n-${initial}\n+${revised}\n*** End Patch` };
-    if (wire.includes('detectorVersion') || wire.includes('candidates')) return { namespace: 'mcp__novel_tools', toolName: 'check_de_ai_minimality', arguments: { original: initial, candidate: revised, guidance: '只删除套话' } };
-    return { namespace: 'mcp__novel_tools', toolName: 'scan_de_ai_patterns', arguments: { resourceRef: `chapter:${chapterName}` } };
+    const step=phase++,tool=(toolName,args)=>({namespace:'mcp__novel_tools',toolName,arguments:args});
+    if(step===0)return tool('scan_de_ai_patterns',{resourceRef:`chapter:${chapterName}`});
+    if(step===1)return tool('check_de_ai_minimality',{original:initial,candidate:revised,guidance:'只删除套话'});
+    if(step===2||step===5)return tool('read_novel_resource',{resourceRef:`chapter:${chapterName}`});
+    if(step===3)return tool('prepare_novel_patch',{changes:[{resourceRef:`chapter:${chapterName}`,content:revised}]});
+    if(step===4){const prepared=require('./fixtures/roleplay-provider').jsonObjects(body.input).filter(v=>v.preparedOnly&&v.patch).at(-1);assert(prepared,'reviewed preparation required');return {customToolName:'apply_patch',input:prepared.patch};}
+    return {text:'改写已确认并写入。'};
   } });
   const serviceModule = require('../src/main/codex-runtime');
   const service = serviceModule.getCodexSessionService();

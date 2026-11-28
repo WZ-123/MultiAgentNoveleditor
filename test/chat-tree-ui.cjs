@@ -21,7 +21,11 @@ async function wait(code) {
   }
   throw new Error('UI timeout: ' + code + '\n' + await js('document.body.innerText.slice(-3500)'));
 }
-const click = selector => js(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});if(!el||el.disabled)throw new Error('Missing/disabled '+${JSON.stringify(selector)});el.click();})()`);
+async function click(selector) {
+  const element = `document.querySelector(${JSON.stringify(selector)})`;
+  await wait(`${element} && !${element}.disabled`);
+  await js(`${element}.click()`);
+}
 async function value(selector, text) {
   await js(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,${JSON.stringify(text)});el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
 }
@@ -65,7 +69,7 @@ app.whenReady().then(async () => {
   await require('../src/main/index').initBackend();
   service = require('../src/main/codex-runtime').getCodexSessionService();
   service.status = async () => ({ ready: true, connectionName: '本地测试', modelId: '本地协议替身', toolStatus: 'failed' });
-  require('../src/main/modelConfig').activeRoute = async () => ({ fingerprint: 'tree-ui', connection: { kind: 'api' }, model: { id: 'fixture', verification: { tools: 'failed' } } });
+  require('../src/main/modelConfig').activeRoute = async () => ({ fingerprint: 'tree-ui', connection: { kind: 'api', baseUrl: 'https://example.invalid' }, model: { id: 'fixture', verification: { tools: 'failed' } } });
   service._ensureProcess = async () => ({ request: async (method, params) => { requests.push({ method, params }); return {}; } });
   service._startThread = async () => 'native-' + calls;
   service._resumeThread = async () => {};
@@ -75,7 +79,7 @@ app.whenReady().then(async () => {
     calls++; return { turn: { id: 'turn-' + calls } };
   };
   win = new BrowserWindow({ show: false, skipTaskbar: true, width: 1440, height: 1000, webPreferences: { preload: path.join(ROOT, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false } });
-  await win.loadFile(path.join(ROOT, 'dist/index.html'));
+  await win.loadFile(path.join(process.env.MANA_TEST_RENDERER_ROOT || path.join(ROOT, 'dist'), 'index.html'));
   await wait(`document.querySelector(${JSON.stringify(row('a2'))})`);
   assert.equal(win.isVisible(), false);
   assert.equal(win.webContents.isAudioMuted(), true);
@@ -270,6 +274,105 @@ app.whenReady().then(async () => {
   assert.ok(bounds.left >= 0 && bounds.right <= bounds.width && bounds.bottom <= bounds.height);
   assert.equal(await data.readChapter(novel.dir, 'chapter-001.md'), '正式章节保持不变。');
   pass('unsaved message draft survives reload; narrow editor stays inside viewport; formal chapter unchanged');
+
+  await js(`[...document.querySelectorAll('[data-testid="chat-edit-dialog"] button')].find(b=>b.innerText==='取消').click()`);
+  await click('button[aria-label="对话列表"]');
+  await click(`[data-thread-id="${thread.id}"] button[aria-label="删除对话"]`);
+  await wait(`!document.querySelector('[data-thread-id="${thread.id}"]') && !document.querySelector('[data-message-id]')`);
+  await click('button[aria-label="关闭对话列表"]');
+  win.setSize(1440,1000);
+  const input = '[data-testid="codex-input"]';
+  const sendEnter = options => js(`document.querySelector('[data-testid="codex-input"]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true,...${JSON.stringify(options)}}))`);
+  const originalCreate = history.createThread;
+  let releaseCreate, signalCreate;
+  const creating = new Promise(resolve=>{signalCreate=resolve;});
+  const createGate = new Promise(resolve=>{releaseCreate=resolve;});
+  history.createThread = async request => { signalCreate(); await createGate; return originalCreate(request); };
+  await value(input,'首条已提交要求');
+  failNext = true;
+  await sendEnter({});
+  await creating;
+  await value(input,'建对话时写的新要求');
+  history.createThread = originalCreate;
+  releaseCreate();
+  await wait(`document.querySelector('[data-testid="codex-error"]')?.innerText.includes('模拟供应商启动失败')`);
+  const migrated = await js(`document.querySelector('${input}').value`);
+  await win.reload();
+  await wait(`document.querySelector('[data-testid="codex-error"] button')`);
+  const recovered = await js(`document.querySelector('${input}').value`);
+  await click('[data-testid="codex-error"] button');
+  await settle('首条请求重试成功');
+  const afterRetry = await js(`document.querySelector('${input}').value`);
+  const first = (await history.listThreads(novel.id))[0];
+  assert.deepEqual((await history.getThread(first.id)).messages.filter(m=>m.role==='user').map(m=>m.text),['首条已提交要求']);
+
+  // Keep the IPC acknowledgement in flight after the host has accepted the request.
+  let releaseAck, signalAck;
+  const ackGate = new Promise(resolve=>{releaseAck=resolve;});
+  const accepted = new Promise(resolve=>{signalAck=resolve;});
+  const realStart = service.startTurn.bind(service);
+  service.startTurn = async request => { const result=await realStart(request); signalAck(); await ackGate; return result; };
+  await value(input,'已发出的第二条要求');
+  await click('button[aria-label="发送"]');
+  await accepted;
+  await value(input,'回执前写好的下一条');
+  releaseAck();
+  service.startTurn = realStart;
+  await settle('第二条处理完成');
+  await click('button[aria-label="对话列表"]');
+  await click('button[title="新对话"]');
+  await wait(`!document.querySelector('aside')&&!document.querySelector('[data-message-id]')`);
+  await value(input,'另一对话的草稿');
+  await click('button[aria-label="对话列表"]');
+  await click(`[data-thread-id="${first.id}"] button:first-child`);
+  await win.reload();
+  await wait(`document.body.innerText.includes('第二条处理完成')`);
+  const afterSwitch = await js(`document.querySelector('${input}').value`);
+  await shot('pending-draft-reloaded');
+  const beforeIme=calls;
+  await value(input,'正在确认候选字');
+  const imeAccepted = await sendEnter({isComposing:true});
+  if (!imeAccepted) await settle('误发的输入法确认键');
+  const observations={migrated,recovered,afterRetry,afterSwitch,imeAccepted,imeCalls:calls-beforeIme};
+  await fs.writeFile(path.join(out,'draft-observations.json'),JSON.stringify(observations,null,2));
+  assert.deepEqual(observations,{migrated:'建对话时写的新要求',recovered:'建对话时写的新要求',afterRetry:'建对话时写的新要求',afterSwitch:'回执前写好的下一条',imeAccepted:true,imeCalls:0});
+  assert.equal(await sendEnter({keyCode:229}),true);
+  assert.equal(await sendEnter({shiftKey:true}),true);
+  assert.equal(await data.readChapter(novel.dir,'chapter-001.md'),'正式章节保持不变。');
+  pass('first-send migration and failed startup preserve newer input across reload and retry');
+  pass('delayed acknowledgement preserves the next draft through conversation switching and reload');
+  pass('IME confirmation and Shift+Enter leave the composer editable; ordinary Enter submitted once');
+
+  // A second hidden client's IPC changes must be visible without reopening the sidebar.
+  const peer = new BrowserWindow({show:false,skipTaskbar:true,webPreferences:{preload:path.join(ROOT,'preload.js'),contextIsolation:true,sandbox:true}});
+  peer.webContents.setAudioMuted(true);
+  await peer.loadURL('about:blank');
+  const remote = code=>peer.webContents.executeJavaScript(code);
+  await click('button[aria-label="对话列表"]');
+  const extra = await remote(`window.mana.chatHistory.createThread({novelId:${JSON.stringify(novel.id)},title:'另一窗口创建'})`);
+  const item = `[data-thread-id="${extra.id}"]`;
+  await wait(`document.querySelector('${item}')?.innerText.includes('另一窗口创建')`);
+  await remote(`window.mana.chatHistory.renameThread(${JSON.stringify(extra.id)},'另一窗口改名')`);
+  await wait(`document.querySelector('${item}')?.innerText.includes('另一窗口改名')`);
+  await remote(`window.mana.chatHistory.deleteThread(${JSON.stringify(extra.id)})`);
+  await wait(`!document.querySelector('${item}')`);
+  await click('button[aria-label="关闭对话列表"]');
+  pass('second client create, rename and delete appear immediately in the open list');
+  const user=(await history.getThread(first.id)).messages.find(m=>m.role==='user');
+  await click(action(user.id,'编辑用户消息'));
+  await value('[data-testid="chat-message-edit-input"]','删除前尚未保存的修改');
+  await click('button[aria-label="对话列表"]');
+  assert.equal(await js(`document.querySelector('[data-thread-id="${first.id}"] button[aria-label="删除对话"]').disabled`),true);
+  await remote(`window.mana.chatHistory.deleteThread(${JSON.stringify(first.id)})`);
+  await wait(`document.querySelector('[aria-label="保留的消息编辑草稿"]')?.value==='删除前尚未保存的修改'`);
+  await win.reload();
+  await wait(`document.querySelector('[aria-label="保留的消息编辑草稿"]')?.value==='删除前尚未保存的修改'`);
+  assert.equal(await js(`document.querySelector('${input}').value`),'正在确认候选字');
+  assert.equal(await js(`document.querySelectorAll('[data-message-id]').length`),0);
+  assert.equal(await history.getThread(first.id),null);
+  await shot('removed-thread-drafts');
+  peer.destroy();
+  pass('editing blocks local deletion; external deletion detaches both drafts and reload preserves them');
 
   await service.dispose();
   await fs.rm(temp, { recursive: true, force: true });

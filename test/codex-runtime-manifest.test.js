@@ -7,11 +7,11 @@ const { readManifest } = require('../src/main/codex-runtime/runtimeManifest');
 
 function run() {
   const manifest = readManifest();
-  assert.equal(manifest.runtimeVersion, '0.153.0');
+  assert.equal(manifest.runtimeVersion, '0.166.0');
   const expected = ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64'];
   assert.deepEqual(Object.keys(manifest.targets).sort(), expected);
   for (const [key, target] of Object.entries(manifest.targets)) {
-    assert.match(target.archive, /^codex-0\.153\.0-(?:darwin|linux|win32)-(?:arm64|x64)\.tgz$/u, key);
+    assert.match(target.archive, /^codex-0\.166\.0-(?:darwin|linux|win32)-(?:arm64|x64)\.tgz$/u, key);
     assert.match(target.archiveIntegrity, /^sha512-[A-Za-z0-9+/]+=*$/u, key);
     assert.deepEqual(target.appServerArgs, ['app-server']);
     assert.equal(target.executable, target.platform === 'win32' ? 'codex.exe' : 'codex');

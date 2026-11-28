@@ -16,6 +16,50 @@ async function main() {
     catch (error) { failures.push({ name, error: error.message }); console.error('FAIL ' + name + ': ' + error.message); }
   };
   try {
+    await check('concurrent creates retain every conversation and old missing index rows recover', async () => {
+      const novelId = 'concurrent-project';
+      const created = await Promise.all(Array.from({length:12}, (_, i) => history.createThread({novelId,title:'并行对话'+i})));
+      const expected = created.map(t=>t.id).sort();
+      const listed = async () => (await history.listThreads(novelId)).map(t=>t.id).sort();
+      const first = await listed();
+      const file = path.join(require('../src/main/store/paths').paths().root,'chat-threads','index.json');
+      const index = JSON.parse(await fs.readFile(file,'utf8'));
+      index.threads = index.threads.filter(t=>t.id !== first[0]);
+      await fs.writeFile(file,JSON.stringify(index));
+      const recovered = await listed();
+      console.log('parallel index:',first.length,'of',expected.length,'; after removing one row:',recovered.length);
+      assert.deepEqual(first,expected); assert.deepEqual(recovered,expected);
+      await Promise.all([history.renameThread(created[0].id,'新标题'),history.deleteThread(created[1].id),
+        history.appendMessage(created[2].id,{id:'concurrent-user',role:'user',text:'保留正文'})]);
+      const after = await history.listThreads(novelId);
+      assert.equal(after.length,11);
+      assert.equal(after.find(t=>t.id===created[0].id).title,'新标题');
+      assert.ok(!after.some(t=>t.id===created[1].id));
+    });
+    await check('pending archive reserves the conversation; archive or unlink failure leaves it available', async () => {
+      const t = await history.createThread({title:'归档与删除'});
+      service = new CodexSessionService();
+      let entered, release;
+      const archiving = new Promise(resolve=>{entered=resolve;});
+      const gate = new Promise(resolve=>{release=resolve;});
+      const deleting = history.deleteThread(t.id,async () => { entered(); await gate; throw new Error('模拟归档失败'); });
+      await archiving;
+      try {
+        await assert.rejects(service.startTurn({conversationId:t.id,text:'删除中的对话'}),{code:'chat_turn_active'});
+      } finally { release(); }
+      await assert.rejects(deleting,/模拟归档失败/);
+      const unlink = fs.unlink;
+      fs.unlink = async file => {
+        if (path.basename(file) === t.id+'.json') throw Object.assign(new Error('模拟删除失败'),{code:'EACCES'});
+        return unlink(file);
+      };
+      try { await assert.rejects(history.deleteThread(t.id),{code:'EACCES'}); }
+      finally { fs.unlink=unlink; }
+      assert.equal((await history.getThread(t.id)).id,t.id);
+      assert.ok((await history.listThreads()).some(entry=>entry.id===t.id));
+      assert.equal(history.isBranchMutationPending(t.id),false);
+      await service.dispose(); service=null;
+    });
     await check('switching back restores an explicit stop at a user message', async () => {
       const thread = await history.createThread();
       await history.appendMessage(thread.id, { id: 'u', role: 'user', text: '原用户版本' });
@@ -115,6 +159,29 @@ async function main() {
       assert.deepEqual(require('../src/main/codex-runtime/taskRequirements').validateExplicitConstraints(state.run.retryRequest.taskConstraints), {});
       assert.equal(state.historyRevision, (await history.getThread(thread.id)).revision);
       await service.dispose(); service = null;
+    });
+    await check('host resolves all chat entries from their owner and ignores conflicting replay fields', async () => {
+      const { resolveChatContext } = require('../src/main/codex-runtime/chatTaskContext');
+      const novelId = 'test-novel';
+      const thread = await history.createThread({ novelId });
+      const chapterA = { novelId, chapterFileName: 'chapter-001.md' };
+      const chapterB = { novelId, chapterFileName: 'chapter-002.md' };
+      const scope = { mode: 'insertion', resourceRef: 'chapter:chapter-001.md', baseHash: 'original', start: 2, end: 2 };
+      const original = { runId: 'bound-context', novelId, userMessageId: 'bound-user', conversationId: thread.id,
+        status: 'failed', messageStored: true, version: 1, requestText: '原始请求', executionMode: 'ordinary',
+        retryRequest: { editorContext: chapterA, editScope: scope, skillName: 'mana-fiction-writing' } };
+      await history.ensureUserMessage(thread.id, novelId, { id: original.userMessageId, text: original.requestText }, { runId: original.runId });
+      await runs.save(original);
+      await history.saveRunMessage(thread.id, { id: 'bound-reply', parentId: original.userMessageId, role: 'assistant', runtimeTaskRunId: original.runId });
+      await history.setExecutionMode(thread.id,novelId,'roleplay');
+      const fresh = { conversationId: thread.id, novelId, userMessageId: original.userMessageId, text: original.requestText, editorContext: chapterB };
+      assert.deepEqual(await resolveChatContext(fresh), { editorContext: chapterB, editScope: { mode: 'unrestricted' }, executionMode: 'roleplay', skillName: undefined });
+      for (const entry of [{ retryFromRunId: original.runId }, { historyAction: { messageId: original.userMessageId, kind: 'regenerate' } }]) {
+        assert.deepEqual(await resolveChatContext({ ...fresh, ...entry, executionMode: 'auto_roleplay', editScope: { mode: 'unrestricted' } }),
+          { editorContext: chapterA, editScope: scope, executionMode: 'ordinary', skillName: 'mana-fiction-writing' });
+      }
+      await assert.rejects(require('../src/main/codex-runtime/taskContinuation').prepareTaskContinuation({ ...fresh, continueFromRunId: original.runId }), /没有可继续/);
+      await assert.rejects(resolveChatContext({ ...fresh, editScope: scope }), {code:'selection_stale'});
     });
     await check('committed history is acknowledged even if list timestamp cannot be updated', async () => {
       const thread = await history.createThread();

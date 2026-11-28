@@ -7,9 +7,9 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
 const { randomUUID,createHash } = require('node:crypto');
-const { readResource, parseResourceRef,bodyChineseCharacterCount } = require('./novelResources');
+const { readResource, parseResourceRef,bodyChineseCharacterCount,assertTimelineRepresentation } = require('./novelResources');
 const { resourceRelativePath } = require('../codex-runtime/nativeNovelWorkspace');
-const { assessReview } = require('../codex-runtime/reviewLedger');
+const { assessReview, reviewTargets, observedReadRefs } = require('../codex-runtime/reviewLedger');
 const { evaluateTaskResult,wordCountCheck } = require('../codex-runtime/taskCompletion');
 const chatRuns = require('../store/chatRuns');
 const {assertMemoryBaseline,protectedMemoryBaseline}=require('../codex-runtime/memoryBaseline');
@@ -24,6 +24,11 @@ const requirementsSchema={type:'object',properties:{
 },additionalProperties:false};
 requirementsSchema.properties.wordCountScope.description='target_resources：指定已有章节的改写或篇幅；new_writing：仅本任务新建章节，不允许重写已有章节；saved_resources：本任务已保存章节。不要将新写的文字误当新建章节。';
 requirementsSchema.properties.requiresCompleteEnding.description='只有明确要求完整故事或全书结局时使用；场景交谈自然结束、章节收束不等于全篇结局。';
+requirementsSchema.properties.reviewSourceKinds.items={type:'string',enum:['character','world','style']};
+requirementsSchema.properties.participantCharacterRefs.minItems=1;
+requirementsSchema.properties.participantCharacterRefs.description='Bind the actual participating character resource refs before starting enactment; other book characters are not implicitly included.';
+requirementsSchema.properties.memoryParticipantCount.description='Explicit count for the bound character scope. When memoryUpdateRequired is false, zero specifies no memory updates and does not restrict the cast. Positive counts still bind the participant count.';
+requirementsSchema.properties.narrativePerspective=require('../codex-runtime/narrativeAudit').perspectiveSchema;
 async function declareTaskRequirements(args,ctx) {
   const active=await activeTask(ctx);
   const supplied=taskRequirements.validateExplicitConstraints(args.requirements||{});
@@ -57,7 +62,7 @@ async function declareTaskRequirements(args,ctx) {
 // The low-level preparation helper remains usable by host/legacy recovery tests.
 async function prepareReviewedNovelPatch(args,ctx) {
   let result=await prepareNovelPatch(args,ctx);
-  if(!result.preparedOnly||!result.resources?.some(item=>item.resourceRef.startsWith('chapter:')))return result;
+  if(!result.preparedOnly||!result.resources?.length)return result;
   const run=await activeTask(ctx);
   let review=await require('../codex-runtime/narrativeReviewJobs').requestCandidateReview(run,result.preparationId,result.preparationRevision);
   if(review.preparedCandidate){const {preparedCandidate,...assessment}=review;result=preparedCandidate;review=assessment;}
@@ -157,7 +162,7 @@ async function prepareNovelPatch(args, ctx) {
     const newRevision=prior&&prior.roleplayRevision!==session.candidate.revision;
     if(newRevision&&args.expectedRevision!=null&&args.expectedRevision!==prior.revision)fail('preparation_revision_changed','候选已更新，不能使用旧阶段的版本');
     if(newRevision){const {preparationId,expectedRevision,...rest}=args;args=rest;}
-    args={...args,roleplaySessionId:session.id,roleplayRevision:session.candidate.revision,participantCharacterRefs:session.participants.map(p=>p.characterRef),...(args.preparationId?{}:{changes})};
+    args={...args,roleplaySessionId:session.id,roleplayRevision:session.candidate.revision,participantCharacterRefs:require('../codex-runtime/automaticRoleplay').candidateParticipants(session,run.taskConstraints),...(args.preparationId?{}:{changes})};
   }
   if(run.preparationStage?.phase==='native_commit' && (args.changes || args.preparationId!==run.preparationStage.candidate?.preparationId))fail('preparation_frozen','原生提交阶段只能取回本阶段冻结的候选，不能重新起稿或修改');
   return buildNovelPatch(args,ctx);
@@ -194,7 +199,8 @@ async function buildNovelPatch(args, ctx, cachedIdentity = null) {
     // scope and memory-preservation check runs again before returning a patch.
     return buildNovelPatch({changes:[...merged.values()],participantCharacterRefs:args.participantCharacterRefs||prior.participantCharacterRefs,narrativePerspective:args.narrativePerspective||prior.narrativePerspective,roleplaySessionId:args.roleplaySessionId||prior.roleplaySessionId,roleplayRevision:args.roleplayRevision||prior.roleplayRevision},ctx,{id:args.preparationId,createdAt:prior.createdAt,revision:prior.revision,retrieving:!args.changes});
   }
-  if (!Array.isArray(args.changes) || !args.changes.length || args.changes.length > MAX_PATCH_RESOURCES) fail('invalid_change_count', '单个补丁需要 1—64 项资源修改');
+  if (!Array.isArray(args.changes) || !args.changes.length || !args.roleplaySessionId && args.changes.length > MAX_PATCH_RESOURCES) fail('invalid_change_count', '单个补丁需要 1—64 项资源修改');
+  assertTimelineRepresentation(args.changes.map(change=>change.resourceRef));
   run.taskConstraints=await require('../codex-runtime/writingScope').bindCandidateScope(ctx.novel,run.taskConstraints,{participantCharacterRefs:args.participantCharacterRefs,resourceRefs:args.changes.map(change=>change.resourceRef)});
   const entry = { id: ctx.novel.id, dir: ctx.novelDir };
   const perspective=args.narrativePerspective || run.taskConstraints.narrativePerspective;
@@ -259,6 +265,7 @@ async function buildNovelPatch(args, ctx, cachedIdentity = null) {
     previews.push({ resourceRef: ref, mode: verifyOnly?'verify':before == null ? 'create' : 'replace', baseHash: resource?.sourceHash || null,
       ...(ref.startsWith('chapter:')?{bodyChineseCharacterCount:bodyChineseCharacterCount(after)}:{}) });
   }
+  if(patches.length>MAX_PATCH_RESOURCES)fail('invalid_change_count','单次最多实际修改 64 项资源，未改变的角色记忆仅核验版本');
   const preparationId = cachedIdentity?.id || randomUUID();
   const c=run.taskConstraints;
   let countRefs;
@@ -322,8 +329,7 @@ async function inspectWritingTask(args, ctx) {
   const result = await evaluateTaskResult(run, true);
   let reviewPlan;
   if(snapshot.taskConstraints.narrativeAuditRequired&&!hostedReview) {
-    const refs=[...new Set([...(snapshot.taskConstraints.reviewTargetResourceRefs||[]),...(snapshot.savedResources||[]).map(item=>item.resourceRef),...(snapshot.reusedSavedResources||[]).map(item=>item.resourceRef)])];
-    if(!refs.length && snapshot.taskConstraints.reviewScope==='observed_resources')refs.push(...require('../codex-runtime/reviewLedger').observedReadRefs(snapshot.items));
+    const refs=[...reviewTargets(snapshot.taskConstraints,[...(snapshot.savedResources||[]),...(snapshot.reusedSavedResources||[])],observedReadRefs(snapshot.items))];
     const resources=await Promise.all(refs.map(ref=>readResource(entry,ref).catch(()=>null)));
     reviewPlan={perspective:snapshot.taskConstraints.narrativePerspective,targets:resources.filter(Boolean).map(r=>r.resourceRef),
       instruction:'尚无绑定的正式审查目标。写作任务先准备、批准并保存正文，再调用本工具；只读审查先绑定实际章节目标。不填写逐句分类或语义证明表。'};

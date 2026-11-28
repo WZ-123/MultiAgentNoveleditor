@@ -19,3 +19,11 @@ assert.equal(manual.capabilities.supportsTools, false);
 assert.equal(manual.capabilities.maxOutputTokens, null);
 assert.deepEqual(get('https://api.deepseek.com', manual), manual);
 console.log('model-metadata: ok (14 checks)');
+
+const discovery=require('../src/main/modelConfig/connectionDiscovery');
+for(const id of ['k3.1-pro','k3.1-pro-highspeed']){const m=discovery.normalizeDiscoveredModel({id,display_name:id,limit:{context:1048576},modalities:{input:['text','image','video']},reasoning:{type:'only',effort:{valid:['low','high','max']}}});assert.equal(m.capabilities.contextWindow,1048576);assert.deepEqual(m.capabilities.reasoningEfforts,['low','high','max']);assert.deepEqual(m.capabilities.inputModalities,['text','image','video']);assert.equal(m.verification.responses,'unknown');}
+assert.deepEqual(discovery.normalizeDiscoveredModel({id:'k3.1-pro',think_efforts:{valid_efforts:['low','high','max']}}).capabilities.reasoningEfforts,['low','high','max']);
+const {modelCatalogForRoute}=require('../src/main/codex-runtime/codexSessionService');
+const providerModalities=['text','image','video'];
+const catalog=modelCatalogForRoute({connection:{kind:'api',templateId:'kimi-coding',name:'Kimi'},model:{id:'k3.1-pro-highspeed',capabilities:{contextWindow:1048576,inputModalities:providerModalities,reasoningEfforts:['low','high','max']}},reasoningEffort:'max'});
+assert.deepEqual(catalog.models[0].input_modalities,['text','image']);assert.deepEqual(providerModalities,['text','image','video']);assert.equal(catalog.models[0].default_reasoning_level,'max');

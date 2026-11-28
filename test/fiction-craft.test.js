@@ -23,6 +23,17 @@ test('evidenced flow revisions enter existing hard finding/repair channel, prefe
 });
 
 test("empty chapter needs no invented reading evidence",()=>{const b=bundle();b.sources[0].content="";assert.equal(jobs.resolveReview({issues:[],resolutions:[],reviews:[]},b).issues.length,0);});
+test('reading schema cites target prose while factual issues retain reference citations',()=>{
+ const b=bundle();b.sources.push({resourceRef:'source:request',kind:'source',content:'请写完整章节。'});b.citations=jobs.citationCatalogue(b.sources);
+ const s=jobs.makeReviewSchema(b),ids=s.properties.readingAssessment.properties.observations.items.properties.evidence.items.properties.citationId.enum;
+ assert.deepEqual(ids,b.citations.slice(0,2).map(c=>c.citationId));assert.equal(s.properties.issues.items.properties.evidence.items.properties.citationId.enum.length,3);
+ const bad=report(b);assert.throws(()=>jobs.resolveReview(bad,b),/reading_assessment_invalid_evidence/);
+});
+test('large citation catalogues keep a compact native schema and still reject invented IDs',()=>{
+ const b=bundle();b.citations=Array.from({length:1000},(_,i)=>({...b.citations[0],citationId:'c'+String(i+1).padStart(5,'0')}));
+ const schema=jobs.makeReviewSchema(b);assert.equal(schema.properties.issues.items.properties.evidence.items.properties.citationId.enum,undefined);assert(JSON.stringify(schema).length<10000);
+ const valid=report(b);assert.equal(jobs.resolveReview(valid,b).issues.length,0);valid.readingAssessment.observations[0].evidence=[{citationId:'c99999'}];assert.throws(()=>jobs.resolveReview(valid,b),/citation_unknown/);
+});
 
 test('legacy frozen creation binding remains byte-for-byte compatible with the prior protocol',()=>{
  const s=scene();delete s.craftContract;const snap=creation.snapshot(s,[]),i=snap.input;

@@ -143,6 +143,22 @@ async function assertDependencies(run) {
     if((actual?.sourceHash||null)!==source.hash)throw contractError('候选依据资料已变化：'+source.resourceRef,'preparation_dependency_changed');
   }
 }
+async function reviewForCommit(run,{preparationId,revision,evidence}={}){
+ const stage=run.preparationStage,submission=run.reviewSubmission;
+ if(stage?.phase!=='native_commit'||stage.postwrite?.phase!=='completed'||submission?.origin!=='host_readonly_analysis'||!submission.candidate||submission.candidate.preparationId!==stage.candidate?.preparationId||submission.candidate.revision!==stage.candidate.revision)return null;
+ if(preparationId!=null&&(preparationId!==stage.candidate.preparationId||revision!==stage.candidate.revision))return null;
+ if(require('./postwrite').blocked({report:submission.report})||run.reviewRejectedItems?.size||run.candidateReview?.decision==='revise')return null;
+ const material=await materialFor(run);await assertDependencies(run);
+ if(evidence)await assertCommitCandidate(run,evidence);
+ return {key:'postwrite:'+material.id+':'+material.revision,status:'completed',decision:'ready',source:'frozen_postwrite',summary:submission.report.readingAssessment?.rationale||'完整写后修订及独立复审已完成；复用同一冻结版本的真实审查结果。',report:structuredClone(submission.report),dependencies:structuredClone(stage.dependencies||[]),readOnly:true,preparationId:material.id,revision:material.revision};
+}
+function resetFinishedStage(service, run) {
+ if(!run.preparationStage)return true;
+ if(service.preparationControllers.has(run.runId)||!['readback_complete','failed','incomplete'].includes(run.preparationStage.phase))return false;
+ run.preparationHistory=[...(run.preparationHistory||[]),run.preparationStage];
+ run.preparationStage=null;
+ return true;
+}
 async function commitInput(service, run) {
   const stage = run.preparationStage;
   if (stage?.phase !== 'prepared') throw contractError('没有准备完成的候选', 'preparation_incomplete');
@@ -210,4 +226,4 @@ function presentReceipt(run, taskResult) {
   const chapters=saved.filter(resource=>resource.resourceRef.startsWith('chapter:'));
   run.text=`已保存并读回 ${saved.length} 项资源。`+(chapters.length?`正文 ${chapters.reduce((sum,resource)=>sum+resource.bodyChineseCharacterCount,0)} 字。`:'');
 }
-module.exports = { prepareStage, commitInput, assertCommitCandidate, settleStage, presentReceipt };
+module.exports = { prepareStage, commitInput, assertCommitCandidate, settleStage, presentReceipt, reviewForCommit, resetFinishedStage };

@@ -23,6 +23,7 @@ const { paths, generateId } = require('./paths');
 const { readJson, writeJson } = require('./jsonStore');
 const clientEvents = require('../events/clientEvents');
 const tree = require('./chatTree');
+const lockfile = require('proper-lockfile');
 
 const THREADS_DIR = 'chat-threads';
 const INDEX_FILE = 'index.json';
@@ -81,7 +82,8 @@ async function _ensureThreadsDir() {
 }
 
 async function _readIndex() {
-  return readJson(indexPath(), { threads: [] });
+  const index = await readJson(indexPath(), { threads: [] });
+  return { ...index, threads: index?.threads || [] };
 }
 
 async function _writeIndex(index) {
@@ -89,11 +91,34 @@ async function _writeIndex(index) {
   await writeJson(indexPath(), index);
 }
 
+// Thread files have separate queues, but all threads share one index.
+function withIndexLock(action) {
+  const file = indexPath();
+  return enqueueThreadMutation(file, async () => {
+    await _ensureThreadsDir();
+    const release = await lockfile.lock(file, {realpath:false, retries:{retries:80,minTimeout:20,maxTimeout:150}});
+    try { return await action(await _readIndex()); }
+    finally { await release(); }
+  });
+}
+
+function indexEntry(thread) {
+  const { id, title, novelId, createdAt, updatedAt } = thread;
+  return { id, title, novelId, createdAt, updatedAt };
+}
+
+function updateIndexEntry(thread) {
+  return withIndexLock(async index => {
+    const entry = index.threads.find(item => item.id === thread.id);
+    if (entry) Object.assign(entry,indexEntry(thread));
+    else index.threads.push(indexEntry(thread));
+    await _writeIndex(index);
+  });
+}
+
 async function touchThreadIndex(thread) {
   try {
-    const idx = await _readIndex();
-    const entry = (idx.threads || []).find(item => item.id === thread.id);
-    if (entry) { entry.updatedAt = thread.updatedAt; await _writeIndex(idx); }
+    await updateIndexEntry(thread);
   } catch (error) {
     // The per-thread file is authoritative and has already committed. An
     // ancillary list timestamp must not turn that commit into a failed request.
@@ -141,8 +166,29 @@ function subscribe(listener) {
 // ---------- thread CRUD ----------
 
 async function listThreads(novelId) {
-  const idx = await _readIndex();
-  let threads = idx.threads || [];
+  let threads = await withIndexLock(async index => {
+    const files = new Set((await fs.readdir(threadsDir())).filter(name => name.endsWith('.json') && name !== INDEX_FILE));
+    const entries = [];
+    for (const entry of index.threads || []) {
+      if (files.delete(entry.id + '.json')) entries.push(entry);
+    }
+    let changed = entries.length !== index.threads?.length;
+    for (const name of files) {
+      let thread;
+      try { thread = await readJson(path.join(threadsDir(), name), null); }
+      catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        console.warn('[chatHistory] 未收录的对话文件无法解析:', name);
+        continue;
+      }
+      if (thread && thread.id + '.json' === name) {
+        entries.push(indexEntry(thread));
+        changed = true;
+      }
+    }
+    if (changed) await _writeIndex({ ...index, threads:entries });
+    return entries;
+  });
   if (novelId !== undefined) {
     threads = threads.filter((t) => t.novelId === novelId || (!t.novelId && !novelId));
   }
@@ -167,11 +213,11 @@ async function createThread({ title, novelId, maxBytes } = {}) {
     currentNodeId: null,
     codexBinding: null,
   };
-  await writeJson(threadPath(threadId), thread);
-  const idx = await _readIndex();
-  idx.threads = idx.threads || [];
-  idx.threads.push({ id: threadId, title: thread.title, novelId: thread.novelId, createdAt: now, updatedAt: now });
-  await _writeIndex(idx);
+  await withIndexLock(async index => {
+    await writeJson(threadPath(threadId), thread);
+    index.threads.push(indexEntry(thread));
+    await _writeIndex(index);
+  });
   _emitChange({ type: 'create', threadId, thread });
   return thread;
 }
@@ -181,36 +227,38 @@ async function getThread(threadId) {
   return readJson(threadPath(threadId), null);
 }
 
-async function deleteThread(threadId) {
+async function deleteThread(threadId, beforeDelete) {
   if (!threadId) return;
-  return enqueueBranchMutation(threadId, 'delete', () => deleteThreadFile(threadId));
+  return enqueueBranchMutation(threadId, 'delete', async () => {
+    if (beforeDelete) await beforeDelete(await getThread(threadId));
+    await deleteThreadFile(threadId);
+  });
 }
 
 async function deleteThreadFile(threadId) {
-  try {
-    await fs.unlink(threadPath(threadId));
-  } catch { /* ignore */ }
-  const idx = await _readIndex();
-  idx.threads = (idx.threads || []).filter((t) => t.id !== threadId);
-  await _writeIndex(idx);
-  _emitChange({ type: 'delete', threadId });
+  const novelId = await withIndexLock(async index => {
+    const entry = index.threads.find(item => item.id === threadId);
+    try { await fs.unlink(threadPath(threadId)); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    index.threads = index.threads.filter(item => item.id !== threadId);
+    await _writeIndex(index);
+    return entry?.novelId;
+  });
+  _emitChange({ type: 'delete', threadId, novelId });
+
 }
 
 async function renameThread(threadId, title) {
-  const thread = await getThread(threadId);
-  if (!thread) return null;
-  thread.title = title || thread.title;
-  thread.updatedAt = new Date().toISOString();
-  await writeJson(threadPath(threadId), thread);
-  const idx = await _readIndex();
-  const entry = (idx.threads || []).find((t) => t.id === threadId);
-  if (entry) {
-    entry.title = thread.title;
-    entry.updatedAt = thread.updatedAt;
-    await _writeIndex(idx);
-  }
-  _emitChange({ type: 'rename', threadId, thread });
-  return thread;
+  return enqueueThreadMutation(threadId, async () => {
+    const thread = await getThread(threadId);
+    if (!thread) return null;
+    thread.title = title || thread.title;
+    thread.updatedAt = new Date().toISOString();
+    await writeJson(threadPath(threadId), thread);
+    await updateIndexEntry(thread);
+    _emitChange({ type: 'rename', threadId, thread });
+    return thread;
+  });
 }
 
 async function setExecutionMode(threadId, novelId, executionMode) {
@@ -232,12 +280,7 @@ async function updateRoleplayWorkflow(threadId, workflow) {
     thread.pendingRoleplayWorkflow = snapshot;
     thread.updatedAt = new Date().toISOString();
     await writeJson(threadPath(threadId), thread);
-    const idx = await _readIndex();
-    const entry = (idx.threads || []).find((item) => item.id === threadId);
-    if (entry) {
-      entry.updatedAt = thread.updatedAt;
-      await _writeIndex(idx);
-    }
+    await updateIndexEntry(thread);
     _emitChange({ type: 'workflow', threadId, thread });
     return thread;
   });
@@ -253,12 +296,7 @@ async function updateChapterTransaction(threadId, transaction) {
     thread.pendingChapterTransaction = snapshot;
     thread.updatedAt = new Date().toISOString();
     await writeJson(threadPath(threadId), thread);
-    const idx = await _readIndex();
-    const entry = (idx.threads || []).find((item) => item.id === threadId);
-    if (entry) {
-      entry.updatedAt = thread.updatedAt;
-      await _writeIndex(idx);
-    }
+    await updateIndexEntry(thread);
     _emitChange({ type: 'chapter-transaction', threadId, thread });
     return thread;
   });
@@ -294,13 +332,7 @@ async function appendMessage(threadId, message) {
     tree.rememberPath(thread);
     thread.updatedAt = new Date().toISOString();
     await writeJson(threadPath(threadId), thread);
-    // Update index
-    const idx = await _readIndex();
-    const entry = (idx.threads || []).find((t) => t.id === threadId);
-    if (entry) {
-      entry.updatedAt = thread.updatedAt;
-      await _writeIndex(idx);
-    }
+    await updateIndexEntry(thread);
     _emitChange({ type: 'append', threadId, message, thread });
     return thread;
   });
@@ -331,14 +363,8 @@ async function ensureRuntimeMessage(threadId, message, parentId) {
     tree.rememberPath(thread);
     thread.updatedAt = new Date().toISOString();
     await writeJson(threadPath(threadId), thread);
-    const idx = await _readIndex();
-    const entry = (idx.threads || []).find((item) => item.id === threadId);
-    if (entry) {
-      entry.updatedAt = thread.updatedAt;
-      await _writeIndex(idx);
-    }
+    await updateIndexEntry(thread);
     _emitChange({ type: 'append', threadId, message: stored, thread });
-    await touchThreadIndex(thread);
     return thread;
   });
 }
@@ -353,7 +379,10 @@ async function ensureUserMessage(threadId, novelId, message, options = {}) {
       throw error;
     }
     tree.validate(thread, options);
-    if(options.executionMode){thread.executionMode=options.executionMode;message={...message,executionMode:options.executionMode};}
+    if (options.executionMode) {
+      if (!options.preserveThreadMode) thread.executionMode = options.executionMode;
+      message = { ...message, executionMode: options.executionMode };
+    }
     if (options.runId) thread.selectedRunId = options.runId;
     else delete thread.selectedRunId; // Legacy callers start a new request without a run owner.
     const existing = thread.messages.find(item => item.id === message.id);
@@ -365,6 +394,7 @@ async function ensureUserMessage(threadId, novelId, message, options = {}) {
       }
       if (existing.deletedBy) throw new Error('用户消息已变化，请重新发送');
       if(options.executionMode)existing.executionMode=options.executionMode;
+      if (options.runId && !existing.requestRunId) existing.requestRunId = options.runId;
       if (thread.currentNodeId !== existing.id) {
         thread.codexBinding = null;
         thread.revision = Number(thread.revision || 0) + 1;
@@ -374,7 +404,7 @@ async function ensureUserMessage(threadId, novelId, message, options = {}) {
       await writeJson(threadPath(threadId), thread);
       return thread;
     }
-    const stored = { ...message, parentId: thread.currentNodeId || null, role: 'user', timestamp: Date.now() };
+    const stored = { ...message, ...(options.runId ? { requestRunId: options.runId } : {}), parentId: thread.currentNodeId || null, role: 'user', timestamp: Date.now() };
     thread.messages.push(stored);
     thread.currentNodeId = stored.id;
     thread.revision = Number(thread.revision || 0) + 1;
@@ -592,13 +622,7 @@ async function updateThreadNovelId(threadId, novelId) {
   thread.novelId = novelId || null;
   thread.updatedAt = new Date().toISOString();
   await writeJson(threadPath(threadId), thread);
-  const idx = await _readIndex();
-  const entry = (idx.threads || []).find((t) => t.id === threadId);
-  if (entry) {
-    entry.novelId = thread.novelId;
-    entry.updatedAt = thread.updatedAt;
-    await _writeIndex(idx);
-  }
+  await updateIndexEntry(thread);
   _emitChange({ type: 'move', threadId, novelId: thread.novelId, thread });
   return thread;
   });

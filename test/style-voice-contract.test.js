@@ -27,7 +27,7 @@ test('actors see only their own closed performance moves; quotes, hidden identit
 test('new actor packets carry voices, old frozen sessions keep their input contract',()=>{
  const s={context:context(),craftContract:{version:3},participants:[{name:'甲',characterRef:'character:a',selfFacts:[],subjectiveBaseline:[]}],rounds:[],perceptions:[]};
  const actor=require('../src/main/codex-runtime/roleplaySession').actorInput;
- assert.equal(actor(s,'character:a').voice.cues.length,1);s.craftContract.version=2;assert.equal(actor(s,'character:a').voice,undefined);
+ assert.equal(actor(s,'character:a').voice.cues.length,1);const personal=actor({...s,protocolVersion:6},'character:a');assert.equal(personal.voice.cues.length,1);assert.equal(personal.voice.cues[0].claimId,undefined);assert.equal(personal.voice.boundary,undefined);s.craftContract.version=2;assert.equal(actor(s,'character:a').voice,undefined);
 });
 test('re-review requires actual old/current citations; losses route through current prose evidence, indirect speech is allowed',()=>{
  const jobs=require('../src/main/codex-runtime/narrativeReviewJobs'),craft=require('../src/main/codex-runtime/fictionCraft');

@@ -44,6 +44,7 @@
     "test:writing-workflow:ui": "npx vite build && node scripts/run-writing-workflow-ui-e2e.js",
     "prepare:codex-runtime": "node scripts/prepare-codex-runtime.js",
     "test:codex-native": "node test/codex-native-cutover.test.js",
+    "test:runtime-upgrade": "node test/runtime-version-upgrade.test.js",
     "test:mcp-mutations": "node test/novel-mcp-mutation.test.js",
     "test:unit": "node scripts/run-unit-tests.js",
     "test:ui-e2e": "npx vite build && node scripts/run-codex-native-ui-e2e.js",
@@ -73,7 +74,7 @@
     "test:character-view-layout:ui": "npx vite build && node scripts/run-character-view-layout-ui.js",
     "test:character-facts": "node --test test/deepseek-search.test.js test/web-search-transports.test.js test/native-research-protocol.test.js test/native-web-evidence.test.js && node test/character-fact-quality.test.js && node test/enrichment-candidate-coverage.test.js && node test/character-card-parsing.test.js",
     "test:character-facts:live": "node scripts/check-character-facts-live.js",
-    "test:roleplay": "node test/roleplay-profiles.test.js && node test/roleplay-runtime.test.js && node test/roleplay-author-chain.test.js && node test/roleplay-native-isolation.test.js",
+    "test:roleplay": "node test/roleplay-profiles.test.js && node test/roleplay-runtime.test.js && node test/roleplay-state-wait.test.js && node --test test/roleplay-autonomy.test.js && node test/roleplay-author-chain.test.js && node test/roleplay-native-isolation.test.js",
     "test:execution-principles:luna-live": "node scripts/run-execution-principles-luna-live.js",
     "test:roleplay:ui": "npx vite build --outDir .cache/roleplay-dist && node scripts/run-roleplay-ui.js && node scripts/run-roleplay-restart-ui.js",
     "test:roleplay:live-ui": "npx vite build --outDir .cache/roleplay-dist && node scripts/run-roleplay-ui.js --live",
@@ -87,6 +88,9 @@
     "test:tool-calls:scope": "node test/roleplay-maintenance-scope.test.js && node test/direct-dialogue-runtime.test.js && node test/roleplay-author-chain.test.js && node test/tool-turn-binding.test.js && node test/runtime-recovery-confirmation.test.js",
     "test:cooperative-writing": "node --test test/cooperative-writing.test.js && node test/roleplay-author-chain.test.js && node test/roleplay-native-isolation.test.js",
     "test:tool-calls:providers:live-ui": "npx vite build --outDir .cache/project-luna-dist && node scripts/run-http-provider-tools-ui.js",
-    "test:http-provider:diagnostic": "node test/http-provider-diagnostic.cjs"
+    "test:http-provider:diagnostic": "node test/http-provider-diagnostic.cjs",
+    "test:narrative-state": "node --test test/narrative-state.test.js test/narrative-runtime.test.js test/inference-deadline.test.js test/response-handoff.test.js test/checkpoint-prose.test.js test/action-beats.test.js test/roleplay-agency.test.js test/roleplay-dependencies.test.js test/agency-integration.test.js test/checkpoint-agency.test.js test/checkpoint-completion.test.js",
+    "test:narrative-state:ui": "node scripts/run-narrative-state-ui.js",
+    "test:narrative-state:live": "node scripts/run-narrative-state-live.js"
   }
 }

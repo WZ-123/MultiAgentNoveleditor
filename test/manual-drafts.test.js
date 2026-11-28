@@ -128,7 +128,7 @@ async function main() {
       await data.replaceTimelineEvent(dir, 'e1', null);
       assert.deepEqual(await data.listTimeline(dir), [neighbor]);
     });
-    await test('normal native single-event preparation is blocked by missing mirror; canonical collection remains preparable', async () => {
+    await test('normal native single-event and canonical collection are independently preparable without formal writes', async () => {
       const { syncNativeNovelWorkspace } = require('../src/main/codex-runtime/nativeNovelWorkspace');
       const { readResource } = require('../src/main/mcp/novelResources');
       const { prepareNovelPatch } = require('../src/main/mcp/writingTools');
@@ -138,7 +138,9 @@ async function main() {
       await runs.save(run);
       const ref = 'timeline:event:neighbor', current = await readResource(entry,ref);
       const ctx = {novel:entry,novelDir:dir,expectedRunId:run.runId};
-      await assert.rejects(prepareNovelPatch({changes:[{resourceRef:ref,baseHash:current.sourceHash,content:JSON.stringify({...imported,id:'neighbor',event:'新事件'})}]},ctx),error=>error.code==='workspace_out_of_sync');
+      const individual=await prepareNovelPatch({changes:[{resourceRef:ref,baseHash:current.sourceHash,content:JSON.stringify({...imported,id:'neighbor',event:'新事件'})}]},ctx);
+      assert.ok(individual.patch.includes('timeline/event-neighbor.json'));
+      assert.equal((await readResource(entry,ref)).sourceHash,current.sourceHash);
       const all = await readResource(entry,'timeline:all');
       const prepared = await prepareNovelPatch({changes:[{resourceRef:'timeline:all',baseHash:all.sourceHash,content:JSON.stringify([{...imported,id:'neighbor',event:'集合新事件'}])}]},ctx);
       assert.ok(prepared.patch.includes('timeline/events.json'));

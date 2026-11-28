@@ -40,6 +40,7 @@ app.whenReady().then(async()=>{
  const data=require('../src/main/store/novelData'),novel=await require('../src/main/store/novels').createNovel({title:'写作流程与正常聊天',dir:path.join(temp,'novel')});
  const source='他不是因为害怕而是因为谨慎停下脚步。\n\n门边有一只旧木箱。\n';
  await data.writeChapterWithMeta(novel.dir,'chapter-001.md',source,{}, {baseContent:''});
+ if (!live) await data.writeChapterWithMeta(novel.dir,'chapter-002.md','第二章独立正文。',{}, {baseContent:''});
  await data.writeCharacter(novel.dir,{id:'a',name:'甲',personality:'谨慎'});await data.writeWorld(novel.dir,{lore:'城门夜间关闭。'});await data.writeOutlineMaster(novel.dir,'甲进城寻找木箱。\n');
  await require('../src/main/store/appConfig').save({lastNovelId:novel.id,lastNovelDir:novel.dir});
  const model=require('../src/main/modelConfig');let apiKey='mode-fixture',baseUrl;
@@ -57,7 +58,7 @@ app.whenReady().then(async()=>{
  for(const m of ['responses','tools'])await service.verifyModel({connectionId:'mode',modelId:'deepseek-flash',mode:m});await model.setActive({connectionId:'mode',modelId:'deepseek-flash',reasoningEffort:null});
  const route=await model.activeRoute();assert.equal(route.connection.kind==='codexSubscription',false);receipt.model=route.model.id;receipt.effort=route.reasoningEffort;
  win=new BrowserWindow({show:false,skipTaskbar:true,width:1440,height:1050,webPreferences:{preload:path.join(ROOT,'preload.js'),nodeIntegration:false,contextIsolation:true,sandbox:true,backgroundThrottling:false}});win.webContents.setAudioMuted(true);
- await win.loadFile(path.join(ROOT,'.cache/writing-mode-dist/index.html'));await wait(`document.querySelector('[data-testid="codex-input"]')&&!document.querySelector('[data-testid="codex-input"]').disabled`);
+ await win.loadFile(path.join(process.env.MANA_TEST_RENDERER_ROOT||path.join(ROOT,'.cache/writing-mode-dist'),'index.html'));await wait(`document.querySelector('[data-testid="codex-input"]')&&!document.querySelector('[data-testid="codex-input"]').disabled`);
  await js(`document.querySelector('[data-chapter-file="chapter-001.md"]').click()`);await wait(`window.__manaChapterEditorView`);
 
  // Real editor menu: a selected text operation must not become an enactment.
@@ -69,10 +70,58 @@ app.whenReady().then(async()=>{
  assert.equal(await js(`document.querySelector('[data-testid="chat-writing-mode"]').value`),'ordinary','editor action inherited roleplay mode');
  const revised='他因谨慎停下脚步。';
  plan=[read('chapter:chapter-001.md'),tool('scan_de_ai_patterns',{resourceRef:'chapter:chapter-001.md'}),tool('check_de_ai_minimality',{original:source.split('\n')[0],candidate:revised}),prepare('chapter:chapter-001.md',[{oldText:source.split('\n')[0],newText:revised}]),apply,read('chapter:chapter-001.md'),{text:'选区修改已保存并读回。'}];
- await shot('editor-de-ai-draft');await js(`document.querySelector('button[aria-label="发送"]').click()`);await wait(`document.querySelector('[data-testid="codex-confirmation-card"]')`);
+ await shot('editor-de-ai-draft');
+ if (!live) {
+  const start = service._startNativeTurn.bind(service);
+  service._startNativeTurn = async () => { service._startNativeTurn = start; throw new Error('测试首次启动失败'); };
+  await js(`document.querySelector('button[aria-label="发送"]').click()`);
+  await wait(`document.querySelector('[data-testid="codex-error"]')?.innerText.includes('测试首次启动失败')`);
+  const failed = [...service.runRecords.values()].at(-1);
+  assert.equal(failed.editScope.mode,'selection');
+  await mode('auto_roleplay');
+  await win.reload();
+  await wait(`document.querySelector('[data-testid=chat-writing-mode]')?.value==='auto_roleplay'`);
+  await js(`document.querySelector('[data-chapter-file="chapter-002.md"]').click()`);
+  await wait(`window.__manaChapterEditorView?.state.doc.toString()==='第二章独立正文。'`);
+  await wait(`document.querySelector('[data-testid="codex-error"] button')`);
+  await js(`document.querySelector('[data-testid="codex-error"] button').click()`);
+  await wait(`document.querySelector('[data-testid="codex-confirmation-card"]')`);
+  const retry = [...service.runRecords.values()].at(-1);
+  assert.equal(retry.retryRequest.retryFromRunId,failed.runId);
+  assert.deepEqual(retry.editScope,failed.editScope);
+  assert.equal(retry.executionMode,'ordinary');
+  assert.deepEqual(retry.retryRequest.editorContext,failed.retryRequest.editorContext);
+  assert.equal((await require('../src/main/store/chatHistory').getThread(retry.conversationId)).executionMode,'auto_roleplay');
+ } else await js(`document.querySelector('button[aria-label="发送"]').click()`);
+ await wait(`document.querySelector('[data-testid="codex-confirmation-card"]')`);
  assert.equal(await data.readChapter(novel.dir,'chapter-001.md'),source);await shot('editor-de-ai-approval');let row=await decide(true);assert.equal(row.executionMode,'ordinary');assert.ok(!row.roleplay);
  const deAiSaved=await data.readChapter(novel.dir,'chapter-001.md');assert.notEqual(deAiSaved,source);assert.ok(deAiSaved.endsWith('\n\n门边有一只旧木箱。\n'));assert.equal(await js(`!!document.querySelector('[data-testid="chat-edit-scope"]')`),false);
  pass('editor de-AI shortcut overrides roleplay, preserves selection, approves and reads back without scene or memory');
+
+ if (!live) {
+  assert.equal(await data.readChapter(novel.dir,'chapter-002.md'),'第二章独立正文。');
+  assert.equal(await js("document.querySelector('[data-testid=chat-writing-mode]').value"),'auto_roleplay');
+  pass('retry after changing mode, reloading and opening chapter two saves only the original selection in chapter one');
+  plan=[{text:'普通讨论结束。'}];
+  await send('只讨论标题，不写入任何资料。');
+  const fresh = await settle();
+  assert.equal(fresh.retryRequest.editorContext.chapterFileName,'chapter-002.md');
+  assert.equal(fresh.editScope.mode,'unrestricted');
+  assert.equal(fresh.executionMode,'auto_roleplay');
+  pass('next ordinary send uses chapter two and the current mode without inheriting the retry selection');
+  const regenerate = `document.querySelector('[data-message-id="run-message-${row.runId}"] button[aria-label="重新生成回复"]')`;
+  await wait(regenerate);
+  await js(regenerate + '.click()');
+  await wait("document.querySelector('[data-testid=codex-error]')?.innerText.includes('请重新选择')");
+  const replay = [...service.runRecords.values()].at(-1);
+  assert.notEqual(replay.runId,row.runId);
+  assert.equal(replay.failure.code,'selection_stale');
+  assert.deepEqual(replay.editScope,row.editScope);
+  assert.equal(replay.selectedSkillName,'mana-de-ai');
+  assert.equal(await data.readChapter(novel.dir,'chapter-001.md'),deAiSaved);
+  assert.equal(replay.savedResources.length,0);
+  pass('regenerating a saved selection retains its original range and skill and rejects the changed chapter version');
+ }
 
  let personality='谨慎';const skillNames=['mana-fiction-writing','mana-de-ai','mana-outline','mana-consistency-review'];
  for(const [index,skillName] of skillNames.entries()){

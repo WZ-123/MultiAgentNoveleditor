@@ -23,6 +23,7 @@ function normalizeTaskConstraints(value = {}) {
     deletionResourceRefs: strings(source.deletionResourceRefs),
     targetResourceRefs: strings(source.targetResourceRefs),
     requiredWriteResourceRefs: strings(source.requiredWriteResourceRefs),
+    ...(source.roleplayImplicitAbsentMemoryRefs?.length?{roleplayImplicitAbsentMemoryRefs:strings(source.roleplayImplicitAbsentMemoryRefs)}:{}),
     memoryUpdateRequired: source.memoryUpdateRequired === true,
     memoryScopeBound: source.memoryScopeBound === true,
     memoryParticipantCount: integer(source.memoryParticipantCount),

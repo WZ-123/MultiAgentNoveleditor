@@ -31,6 +31,7 @@ function readEvidence(row,ref,expected){
  assert.ok(matches.length,'real tool output must contain the complete formal '+ref);return matches.find(v=>v.hash)?.hash||require('node:crypto').createHash('sha256').update(expected).digest('hex');
 }
 async function ready(){await ui(`document.querySelector('[data-testid="codex-input"]')&&!document.querySelector('[data-testid="codex-input"]').disabled`);}
+async function reload(){await new Promise(resolve=>{win.webContents.once('did-finish-load',resolve);win.reload();});await ready();}
 async function selectThread(id){
  await js(`document.querySelector('button[aria-label="对话列表"]').click()`);await ui(`document.querySelector('[data-thread-id="${id}"] button')`);
  await js(`document.querySelector('[data-thread-id="${id}"] button').click()`);await ui(`!document.querySelector('button[aria-label="关闭对话列表"]')`);await ready();
@@ -81,7 +82,7 @@ async function flow(config){
  }
  row=await proposal(false);assert.equal(row.savedResources.length,0);assert.deepEqual(await snapshot(),before);pass('rejection leaves every formal resource unchanged and allows a new message');
  row=await proposal(true);assert.deepEqual(row.savedResources.map(r=>r.resourceRef),[config.ref]);assert.equal(row.taskResult.goalVerified,true);const after=await snapshot();assert.equal(after[config.ref],revised);assert.deepEqual({...after,[config.ref]:old},before);result.savedRunId=row.runId;pass('same-request resubmission obtains fresh approval and saves only its target');
- await win.reload();await ready();await selectThread(state.threads[config.thread]);await ui(`document.body.innerText.includes(${JSON.stringify(config.value)})`);assert.equal(await js(`document.querySelector('[data-testid="chat-writing-mode"]').value`),config.mode);
+ await reload();await selectThread(state.threads[config.thread]);await ui(`document.body.innerText.includes(${JSON.stringify(config.value)})`);assert.equal(await js(`document.querySelector('[data-testid="chat-writing-mode"]').value`),config.mode);
  plan=[read(config.ref),{text:revised}];id=await send('请再次用工具完整读取'+config.label+'的正式内容，原样返回，核对刚才批准的结果。只读取，不修改。');row=await settle(id);assert.equal(row.savedResources.length,0);result.afterHash=readEvidence(row,config.ref,revised);assert.notEqual(result.beforeHash,result.afterHash);assert.ok(row.text.includes(config.value));assert.deepEqual(await snapshot(),after);await shot('readback');
  if(config.ref.startsWith('chapter:')){await js(`document.querySelector('[data-chapter-file="chapter-001.md"]').click()`);await ui(`document.querySelector('[data-testid="chapter-editor-compat-textarea"]')?.value===${JSON.stringify(revised)}`);await shot('editor-readback');}
  result.passed=true;pass('history reload, fresh model tool read and formal data agree');await checkpoint();

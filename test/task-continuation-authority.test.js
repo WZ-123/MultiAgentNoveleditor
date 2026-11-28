@@ -34,11 +34,54 @@ async function main(){
  }
  try{
   await test('normal implicit and explicit continuation resolve the same saved checkpoint',async()=>{
-   const {payload,attempt}=await fixture('normal'),source=await attempt('old');
+   const {payload,attempt}=await fixture('normal'),source=await attempt('old',{executionMode:'roleplay',retryRequest:{editorContext:{novelId:novel.id,chapterFileName:'chapter-001.md'}}});
    assert.deepEqual((await continuationCandidates(payload)).map(r=>r.runId),[source.runId]);
    assert.deepEqual((await continuationCandidates({...payload,continueFromRunId:source.runId})).map(r=>r.runId),[source.runId]);
-   const prepared=await prepareTaskContinuation({...payload,continueFromRunId:source.runId});
+   const prepared=await prepareTaskContinuation({...payload,executionMode:'ordinary',editorContext:{novelId:novel.id,chapterFileName:'chapter-002.md'},continueFromRunId:source.runId});
+   assert.deepEqual(prepared.editorContext,source.retryRequest.editorContext);assert.equal(prepared.executionMode,'roleplay');
    assert.deepEqual(prepared.continuation.savedResources,source.savedResources);assert.equal(prepared.taskId,source.taskId);
+  });
+  await test('a third continuation validates the latest ending once and skips superseded attempts',async()=>{
+   const {payload,attempt}=await fixture('long-branch');
+   const coverageHashes=[];
+   for(const n of [91,92,93,94,95,96,97,98]){
+    const name='chapter-0'+n+'.md',resourceRef='chapter:'+name;
+    await data.writeChapterWithMeta(novel.dir,name,'已接受的正文 '+n,{}, {baseContent:''});
+    coverageHashes.push({resourceRef,hash:(await readResource(novel,resourceRef)).sourceHash});
+   }
+   const review={origin:'host_readonly_analysis',ending:{coverageHashes,origin:'host_readonly_analysis'}};
+   const verifiedEnding={status:'interrupted',reviewSubmission:{origin:review.origin},taskResult:{constraints:{requiresCompleteEnding:true},goalVerified:false,goalStatus:'incomplete',evidence:{reviewRecord:review}}};
+   const old=await attempt('first',verifiedEnding);
+   const second=await attempt('second',{...verifiedEnding,turnId:'second-turn',continuedFromRunId:old.runId});
+   const latest=await attempt('third',{...verifiedEnding,turnId:'third-turn',continuedFromRunId:second.runId});
+   const completion=require('../src/main/codex-runtime/taskCompletion'),refresh=completion.refreshPersistedEnding;
+   const get=runs.get,reads=[],checks=[],chapterReads=[],readFile=fs.readFile;
+   try{
+    fs.readFile=async(file,...args)=>{if(typeof file==='string'&&/chapter-09[1-8]\.md$/u.test(file))chapterReads.push(path.basename(file));return readFile(file,...args);};
+    runs.get=async id=>{reads.push(id);return get(id);};
+    completion.refreshPersistedEnding=async record=>{checks.push(record.runId);return refresh(record);};
+    const prepared=await prepareTaskContinuation({...payload,continueFromRunId:latest.runId});
+    assert.equal(prepared.continuation.sourceRunId,latest.runId);
+    assert.deepEqual({reads,checks},{reads:[latest.runId],checks:[latest.runId]});
+    assert.deepEqual(chapterReads.sort(),coverageHashes.map(item=>item.resourceRef.slice(8)));
+    checks.length=0;chapterReads.length=0;
+    assert.deepEqual((await continuationCandidates(payload)).map(r=>r.runId),[latest.runId]);
+    assert.deepEqual(checks,[latest.runId]);
+    assert.equal(chapterReads.length,8);
+    console.log('3 attempts, 8 ending sources: explicit continuation read 1 run and 8 chapters; branch listing verified 8 chapters');
+   }finally{runs.get=get;completion.refreshPersistedEnding=refresh;fs.readFile=readFile;}
+  });
+  await test('a newer attempt published during ending verification closes the selected checkpoint',async()=>{
+   const {payload,attempt}=await fixture('changed-branch'),old=await attempt('interrupted');
+   const completion=require('../src/main/codex-runtime/taskCompletion'),refresh=completion.refreshPersistedEnding;
+   let published=false;
+   try{
+    completion.refreshPersistedEnding=async record=>{
+     if(!published){published=true;await attempt('newest',{status:'running',taskResult:null});}
+     return refresh(record);
+    };
+    await assert.rejects(prepareTaskContinuation({...payload,continueFromRunId:old.runId}),{code:'continuation_unavailable'});
+   }finally{completion.refreshPersistedEnding=refresh;}
   });
   await test('old explicit ID cannot reopen a goal completed by a newer attempt',async()=>{
    const {payload,attempt}=await fixture('done'),old=await attempt('old');
@@ -46,6 +89,26 @@ async function main(){
    assert.deepEqual(await continuationCandidates(payload),[]);
    assert.deepEqual(await continuationCandidates({...payload,continueFromRunId:old.runId}),[]);
    await assert.rejects(prepareTaskContinuation({...payload,continueFromRunId:old.runId}),e=>e.code==='continuation_unavailable');
+  });
+  await test('interrupted startup keeps the real ancestral memory and execution checkpoint',async()=>{
+   const {payload,attempt}=await fixture('startup-chain');
+   const old=await attempt('original',{memoryBaselinesAvailable:true,memoryBaselines:{'character-memory:one':{entries:['original']}},turnId:'actual-turn',roleplay:{id:'actual-scene'}});
+   const stopped=await attempt('startup',{status:'interrupted',continuedFromRunId:old.runId,memoryBaselinesAvailable:undefined});
+   const prepared=await prepareTaskContinuation({...payload,continueFromRunId:stopped.runId});
+   assert.equal(prepared.continuation.sourceRunId,stopped.runId);
+   assert.equal(prepared.continuation.memoryBaselinesAvailable,true);
+   assert.deepEqual(prepared.continuation.memoryBaselines,old.memoryBaselines);
+   const checkpoint=await require('../src/main/codex-runtime/taskContinuation').executionCheckpoint(stopped,history.getBranch(await history.getThread(payload.conversationId)));
+   assert.equal(checkpoint.roleplay.id,'actual-scene');
+  });
+  await test('startup ancestry never crosses logical tasks or an actual model turn',async()=>{
+   const {payload,attempt}=await fixture('startup-boundary');
+   const old=await attempt('original',{memoryBaselinesAvailable:true,memoryBaselines:{old:true}});
+   for(const overrides of [{taskId:'different-task'},{turnId:'new-actual-turn'}]){
+    const latest=await attempt('new-'+String(!!overrides.turnId),{continuedFromRunId:old.runId,...overrides});
+    const checkpoint=await require('../src/main/codex-runtime/taskContinuation').executionCheckpoint(latest,history.getBranch(await history.getThread(payload.conversationId)));
+    assert.equal(checkpoint.runId,latest.runId);
+   }
   });
   await test('starting running approval and stopping attempts all close an older ID',async()=>{
    for(const status of ['starting','running','waiting-approval','stopping']){

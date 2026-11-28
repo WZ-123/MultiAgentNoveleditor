@@ -28,7 +28,8 @@ function answer({request,resources=[],roster=[],editor={},explicitConstraints={}
   if(continuing&&inherited.narrativePerspective)raw.perspective={...inherited.narrativePerspective};
   raw.missingRequestedSources=[];raw.continueFromRunId=continuing?continuationCandidate.runId:null;raw.reviewAspects=[];
   // Match precisely the wire schema; internal bookkeeping never comes from model output.
-  const {enums,booleans,numbers,arrays}=require('../../src/main/codex-runtime/taskRequirements');
+  const {enums,booleans,numbers}=require('../../src/main/codex-runtime/taskRequirements');
+  const arrays=['targetResourceRefs','requiredReadResourceRefs','deletionResourceRefs','reviewTargetResourceRefs','reviewSourceKinds'];
   const keys=[...Object.keys(enums),...booleans,...numbers,...arrays,'participants','perspective','missingRequestedSources','continueFromRunId','reviewAspects'];
   return Object.fromEntries(keys.map(key=>[key,raw[key]]));
 }

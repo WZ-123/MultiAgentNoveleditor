@@ -36,6 +36,17 @@ async function main() {
     const memory=await readResource(novel,'character-memory:lin');
     const changes=[{resourceRef:chapterRef,content:'# 第二章\n\n她收好了潮表。\n'},{resourceRef:memory.resourceRef,memoryAppend:{factsKnown:[{summary:'亲眼收好潮表'}],lastUpdatedChapterRef:chapterRef}}];
     let frozen;
+    await test('an inactive failed stage can be replaced for full preparation while active, paused and frozen stages stay bound',async()=>{
+      const sample={runId:'failed-stage',requestText:'完整审查后新建章节',preparationStage:{phase:'failed',error:{code:'candidate_review_invalid_evidence'},candidate:{preparationId:'old',revision:2}}};
+      service.preparationControllers.set(sample.runId,new AbortController());
+      assert.equal(stage.resetFinishedStage(service,sample),false);
+      service.preparationControllers.delete(sample.runId);
+      for(const phase of ['reviewing','paused','native_commit']){sample.preparationStage.phase=phase;assert.equal(stage.resetFinishedStage(service,sample),false);}
+      sample.preparationStage.phase='failed';const old=sample.preparationStage;
+      assert.equal(stage.resetFinishedStage(service,sample),true);assert.equal(sample.preparationStage,null);assert.equal(sample.preparationHistory[0],old);
+      assert.equal(old.error.code,'candidate_review_invalid_evidence');
+      await assert.rejects(stage.assertCommitCandidate(sample,[{resourceRef:'chapter:chapter-002.md',afterContent:'未经完整审查的候选'}]),e=>e.code==='postwrite_preparation_required');
+    });
     await test('one native child completes while parent and project ownership stay active; same preparation implementation produces atomic candidate',async()=>{
       service._startThread=async()=> 'preparation-child';
       service.archiveThread=async()=>{};
@@ -83,7 +94,15 @@ async function main() {
     let nativeChanges;
     await test('handoff binds exact revision; changed candidate or invented native bytes cannot enter approval',async()=>{
       const input=await stage.commitInput(service,run);assert.match(input[0].text,/expectedRevision/u);
+      assert.equal(await stage.reviewForCommit(run),null,'the durable-storage test advanced revision, so its old review must not be reused');
+      const refreshed=await require('../src/main/codex-runtime/narrativeReviewJobs').reviewCandidate(service,run,(await runs.get(run.runId)).writingPreparations[frozen.preparationId],{signal:new AbortController().signal,assertCurrent(){}});
+      run.reviewSubmission={report:refreshed.report,coverageHashes:refreshed.assessed.coverageHashes,origin:'host_readonly_analysis',candidate:{...run.preparationStage.candidate}};await service._checkpointRun(run.runId);
+      let repeatedInferences=0;const originalOneShot=service.runOneShot;service.runOneShot=async(...args)=>{repeatedInferences++;return originalOneShot(...args);};
       const nativeRetrieval=await require('../src/main/mcp/tools').getToolByName('prepare_novel_patch').handler({preparationId:frozen.preparationId,expectedRevision:run.preparationStage.candidate.revision},{novel,novelDir:novel.dir,runId:'reused-native-thread'});
+      service.runOneShot=originalOneShot;assert.equal(repeatedInferences,0,'retrieving an independently reviewed frozen draft must not start another judge after freezing');
+      assert.equal(nativeRetrieval.structuredContent.candidateReview.source,'frozen_postwrite');
+      run.candidateReview={decision:'revise'};assert.equal(await stage.reviewForCommit(run),null,'an actual later rejection cannot be erased by an earlier ready opinion');delete run.candidateReview;
+      const reviewedRevision=run.reviewSubmission.candidate.revision;run.reviewSubmission.candidate.revision--;assert.equal(await stage.reviewForCommit(run),null,'a different review revision cannot authorize this candidate');run.reviewSubmission.candidate.revision=reviewedRevision;
       assert.equal(nativeRetrieval.structuredContent.patch,frozen.patch,'the commit-stage MCP must actually retrieve the same patch, not only pass evidence validation');
       const material=(await runs.get(run.runId)).writingPreparations[frozen.preparationId];
       const evidence=material.expectedResources.map(expected=>({resourceRef:expected.resourceRef,afterHash:expected.mirrorHash,beforeHash:material.changes.find(c=>c.resourceRef===expected.resourceRef).baseHash==='absent'?require('../src/main/codex-runtime/contracts').hash(null):material.changes.find(c=>c.resourceRef===expected.resourceRef).baseHash}));

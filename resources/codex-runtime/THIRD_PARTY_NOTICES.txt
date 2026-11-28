@@ -1,11 +1,11 @@
 MultiAgentNovelAssistant bundles a dedicated Codex App Server sidecar in release builds.
 
 Project: OpenAI Codex
-Version: 0.153.0
-Tag: rust-v0.153.0
-Package source: @openai/codex@0.153.0-<platform>-<architecture>
+Version: 0.166.0
+Tag: rust-v0.166.0
+Package source: @openai/codex@0.166.0-<platform>-<architecture>
 Source: https://github.com/openai/codex
-Release: https://github.com/openai/codex/releases/tag/rust-v0.153.0
+Release: https://github.com/openai/codex/releases/tag/rust-v0.166.0
 License: Apache License 2.0
 
 The release preparation script downloads the complete license from the pinned

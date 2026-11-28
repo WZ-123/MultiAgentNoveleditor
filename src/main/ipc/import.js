@@ -127,10 +127,10 @@ function registerImportIpc() {
   // Start parallel AI analysis — spawns subagents, returns runIds immediately.
   // Frontend subscribes to agent:event, filters by runId, shows per-task progress.
   // When all agent:done events received, frontend calls finalizeAnalysis.
-  ipcMain.handle('mana:import:analyze', async (_e, { importId, retry }) => {
+  ipcMain.handle('mana:import:analyze', async (_e, { importId, retry, forceDomains, reviewFeedback }) => {
     try {
       const run = await saga().get(importId);
-      if (retry === true) return { ok: true, value: await saga().analyzeImport(run.runId) };
+      if (retry === true) return { ok: true, value: await saga().analyzeImport(run.runId,{forceDomains,reviewFeedback}) };
       const snapshot = await saga().resume(run.runId);
       return { ok: true, value: { ...(snapshot.analysis || {}), importRun: snapshot } };
     } catch (err) {

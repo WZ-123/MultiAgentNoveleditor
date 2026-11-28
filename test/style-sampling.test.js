@@ -111,3 +111,14 @@ test('concurrent different sampling selections cannot silently share another sou
   const same = regeneration.prepare(root, { chapterNames: ['chapter-001.md'] });
   release(); assert.equal((await same).reviewId, (await work).reviewId);
 }));
+
+test('full coverage includes every chapter byte beyond the sample cap and binds a distinct running selection', () => fixture(async (root, write) => {
+  for(let n=1;n<=30;n++)await write(`chapter-${String(n).padStart(3,'0')}.md`,`第${n}章\n`+`甲🙂乙${n}。\n`.repeat(500));
+  const full=await sampleProject(root,{coverage:'full'}),sample=await sampleProject(root);
+  assert.equal(full.sampling.coverage,'full');assert.equal(full.sampling.sampledCharacters,full.sampling.totalCharacters);assert(full.sampling.sampledCharacters>50000);assert.equal(full.sampling.sampledChapters,30);assert.equal(sample.sampling.sampledCharacters,50000);
+  for(const baseline of full.sourceBaselines){const segments=full.sampling.segments.filter(s=>s.file===path.basename(baseline.relative));assert.equal(segments.length,1);assert.equal(segments[0].originalStart,0);assert.equal(segments[0].originalEnd,baseline.before.length);}
+  let release;const pending=new Promise(r=>release=r);
+  const working=regeneration.prepare(root,{coverage:'full',extractStyle:async()=>{await pending;return result;}});await new Promise(r=>setTimeout(r,30));
+  await assert.rejects(regeneration.prepare(root,{}),{code:'style_regeneration_busy'});release();await working;
+}));
+test('full project coverage cannot silently mean a selected subset or an unknown scope',()=>fixture(async(root,write)=>{await write('chapter-001.md','正文。');await assert.rejects(sampleProject(root,{coverage:'full',chapterNames:['chapter-001.md']}),/不能同时指定/);await assert.rejects(sampleProject(root,{coverage:'unknown'}),/无效/);}));

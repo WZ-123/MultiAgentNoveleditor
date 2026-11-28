@@ -2,7 +2,7 @@
 
 const { normalizeTaskConstraints } = require('./taskLedger');
 const { bodyChineseCharacterCount, listResourceDescriptors, proseRepetitionEvidence, readResource } = require('../mcp/novelResources');
-const { observedReadRefs } = require('./reviewLedger');
+const { observedReadRefs, reviewTargets } = require('./reviewLedger');
 const { hasMemoryBaselineSnapshot } = require('./memoryBaseline');
 
 const { completeReadRefs, successfulReadItems } = require('./readEvidence');
@@ -151,17 +151,10 @@ async function evaluateTaskResult(run, modelTurnCompleted) {
     if (!fullyRead.size || refs.some(ref => !fullyRead.has(ref))) unmet.push('read_evidence_missing');
   }
   if (constraints.reviewRequired) {
-    const expected = new Set(constraints.reviewTargetResourceRefs);
-    // A compound writing/review request always includes what was actually saved,
-    // even when its natural-language review target could not be bound up front.
-    if (mutationRequested) for (const commit of currentCommits) if (commit.mode !== 'delete') expected.add(commit.resourceRef);
-    if (constraints.reviewScope === 'whole_novel') {
-      if (!constraints.reviewScopeBound) for (const item of await listResourceDescriptors(run.entry)) if (item.kind === 'chapter') expected.add(item.resourceRef);
-      for (const commit of currentCommits) if (commit.mode !== 'delete') expected.add(commit.resourceRef);
-    } else if (constraints.reviewScope === 'saved_resources') {
-      for (const commit of currentCommits) if (commit.mode !== 'delete') expected.add(commit.resourceRef);
-    } else if (constraints.reviewScope === 'target_resources') for (const ref of explicitRefs) expected.add(ref);
-    else for (const ref of observed) expected.add(ref);
+    const expected = reviewTargets(constraints, currentCommits, observed);
+    if (constraints.reviewScope === 'whole_novel' && !constraints.reviewScopeBound) {
+      for (const item of await listResourceDescriptors(run.entry)) if (item.kind === 'chapter') expected.add(item.resourceRef);
+    }
     const reviewReads=successfulReadItems((run.items || []).slice(run.reviewItemOffset || 0));
     // Target coverage and source reading are different contracts. A source
     // actually read in full can support a local review without a claim that

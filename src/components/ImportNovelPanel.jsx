@@ -239,7 +239,7 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
     } finally { setSubmitting(false); }
   }
 
-  async function handleStartAnalysis(runId, retry = false) {
+  async function handleStartAnalysis(runId, retry = false, forceDomains, reviewFeedback) {
     if (!mana?.import?.resume || !runId) return;
     setAnalyzing(true);
     setError('');
@@ -258,7 +258,7 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
 
     try {
       // Step 1: start all subagents, get runIds
-      let snapshot = retry ? (await mana.import.analyze(runId, { retry: true })).importRun : await mana.import.resume(runId);
+      let snapshot = retry ? (await mana.import.analyze(runId, { retry: true, forceDomains, reviewFeedback })).importRun : await mana.import.resume(runId);
       setImportRun(snapshot);
       if (snapshot.state === 'cancelled') { setStep('cancelled'); return; }
       if (snapshot.state === 'interrupted' || snapshot.state === 'failed') throw new Error(snapshot.error?.message || '分析启动失败');
@@ -797,7 +797,7 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
             </div>
           )}
 
-          {!['done', 'cancelled'].includes(displayStep) && factReviewId && importResult?.importId && <FactReviewDialog api={mana.import} ownerId={importResult.importId} reviewId={factReviewId} onRetry={analysisResult?.domains?.some(d => d.status !== 'complete') ? () => handleStartAnalysis(importRun.runId, true) : undefined} onComplete={async (r) => {
+          {!['done', 'cancelled'].includes(displayStep) && factReviewId && importResult?.importId && <FactReviewDialog api={mana.import} ownerId={importResult.importId} reviewId={factReviewId} retryDomains={analysisResult?.domains?.some(d => d.status !== 'complete') ? [] : ['characters']} onRetry={options => handleStartAnalysis(importRun.runId, true, options.forceDomains, options.reviewFeedback)} retryLabel={analysisResult?.domains?.some(d => d.status !== 'complete') ? '重试未完成的分析' : '重新核对资料'} onComplete={async (r) => {
             setFactReviewId(null);
             if (r.state === 'cancelled') { setError('候选事实已拒绝，继续导入将保留原资料。'); }
             const pending = await mana.import.listReview(importResult.importId);

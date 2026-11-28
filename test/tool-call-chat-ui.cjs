@@ -33,8 +33,10 @@ const tool=(name,args={})=>({tool:name,args});
 const read=(resourceRef,wrapped=false)=>tool('read_novel_resource',wrapped?{resourceRef:JSON.stringify({resourceRef}),novelId:'redundant-host-identity'}:{resourceRef});
 function apply(body){const ready=jsonObjects(body.input||body.messages).filter(x=>x.preparedOnly&&x.patch).at(-1);assert.ok(ready,'scripted author did not receive a prepared patch');return {patch:ready.patch};}
 function outputFor(body){
- const schema=body.text?.format?.schema;
- if(schema?.properties?.reviews){const result=fixture.candidateReviewFixture(body);if(result)return result;}
+ let schema=body.text?.format?.schema||body.response_format?.json_schema?.schema;
+ if(!schema)for(const message of body.messages||[]){const marker='The JSON object must conform to this JSON Schema:\n';if(typeof message.content==='string'&&message.content.includes(marker))schema=JSON.parse(message.content.split(marker).at(-1));}
+ if(!schema){const visit=value=>{if(typeof value==='string'){try{visit(JSON.parse(value));}catch{}}else if(value&&typeof value==='object'){if(value.outputContract?.type)schema=value.outputContract;else Object.values(value).forEach(visit);}};visit(body.input||body.messages);}
+ if(schema?.properties?.reviews||schema?.properties?.changes){const result=fixture.candidateReviewFixture({...body,input:body.input||body.messages,text:{format:{schema}}});if(result)return result;}
  const input=JSON.stringify(body.input||body.messages);
  if(input.includes('Call the connection_probe tool exactly once')){
   const hasOutput=body.messages?body.messages.some(m=>m.role==='tool'):(body.input||[]).some(m=>m.type==='function_call_output');

@@ -50,7 +50,7 @@ function apply(current, command, p = {}) {
     case 'analysisStarted': r.analysis = p; break;
     case 'analysisComplete': r.analysisResult = p; r.work = null; transition(r, 'review', { analysis: p }); break;
     case 'analysisLost': r.work = null; transition(r, 'interrupted'); r.error = { code: 'provider_state_lost', message: '原分析所有者已结束，可从检查点恢复', phase: 'analyzing' }; r.retryable = true; break;
-    case 'restartAnalysis': r.work = null; r.generation = (r.generation || 0) + 1; transition(r, 'staged', { explicitAnalysisRestart: true }); break;
+    case 'restartAnalysis': r.work = null; r.generation = (r.generation || 0) + 1; transition(r, 'staged', { explicitAnalysisRestart: true, ...(p.reviewFeedback?{reviewFeedback:p.reviewFeedback}:{}), ...(p.forceDomains?.length?{forceDomains:p.forceDomains}:{}) }); break;
     case 'mergePrepared':
       if (r.targetNovelId && r.targetNovelId !== p.novelId) throw error('import merge target mismatch', 'import_target_mismatch');
       if (r.mergeTargetDir && r.mergeTargetDir !== p.targetDir) throw error('已有合并目标目录不能静默重定', 'import_target_mismatch');

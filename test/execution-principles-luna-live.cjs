@@ -103,7 +103,7 @@ app.whenReady().then(async()=>{
   const metadata=JSON.parse(await fs.readFile(process.env.MANA_LUNA_IDENTITY_METADATA,'utf8'));const entry=metadata.models?.find(m=>m.slug===selected.id);assert(entry,'selected model missing from official installed runtime metadata');assert(entry.supported_reasoning_levels?.some(x=>x.effort==='max'),'official metadata has no max effort');
   await fs.writeFile(path.join(service.processManager.codexHome,'models_cache.json'),JSON.stringify({models:[entry]}));receipt.identityMetadata={source:'installed official runtime model cache',model:entry.slug,sha256:require('node:crypto').createHash('sha256').update(JSON.stringify(entry)).digest('hex'),temporaryProfileOnly:true};
  }
- receipt.runtimeOverride={bundled:'0.153.0',tested:process.env.MANA_LUNA_RUNTIME_VERSION||'installed-cli',productionRuntimeChanged:false};receipt.capabilities=selected.capabilities;await save('result.json',receipt);
+ receipt.runtimeOverride={bundled:require('../src/main/codex-runtime/runtimeManifest').readManifest().runtimeVersion,tested:process.env.MANA_LUNA_RUNTIME_VERSION||'installed-cli',productionRuntimeChanged:false};receipt.capabilities=selected.capabilities;await save('result.json',receipt);
  win=new BrowserWindow({show:false,skipTaskbar:true,width:1440,height:1050,webPreferences:{preload:path.join(ROOT,'preload.js'),nodeIntegration:false,contextIsolation:true,sandbox:true,backgroundThrottling:false}});win.webContents.setAudioMuted(true);
  await win.loadFile(path.join(ROOT,'dist/index.html'));await wait(()=>evaluate(`!!document.querySelector('[data-testid="codex-input"]')&&!document.querySelector('[data-testid="codex-input"]').disabled`));
  if(process.env.MANA_LUNA_WHITE_NIGHTS_FIRST_NIGHT==='1'){

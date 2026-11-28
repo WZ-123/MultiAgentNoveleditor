@@ -41,8 +41,8 @@ const TASK_PROMPTS = {
 // Store pending results keyed by stagingDir
 const _pending = new Map();
 
-async function _runAnalysis({ provider, tier, task, source, abortSignal, onRound, draftText }) {
-  return require('./nativeAnalysis').analyze({ provider, tier, task, instruction: TASK_PROMPTS[task.id], source, abortSignal, onRound, draftText });
+async function _runAnalysis({ provider, tier, task, source, abortSignal, onRound, draftText, reviewFeedback }) {
+  return require('./nativeAnalysis').analyze({ provider, tier, task, instruction: TASK_PROMPTS[task.id], source, abortSignal, onRound, draftText, reviewFeedback });
 }
 
 async function startAnalyses(stagingDir, options = {}) {
@@ -90,7 +90,21 @@ async function startAnalyses(stagingDir, options = {}) {
   const checkpointFile = path.join(stagingDir, '.mana', 'analysis-progress.json');
   const fingerprint = contentHashExact(JSON.stringify({ source: analysisSource, prompts: TASK_PROMPTS, protocol: require('./nativeAnalysis').PROTOCOL }));
   const saved = await readJson(checkpointFile, null);
-  const checkpoint = saved?.fingerprint === fingerprint ? saved : { fingerprint, domains: {}, rounds: {}, schemaVersion: 4 };
+  const compatibleVersion=[16,17,18,19].find(version=>{const protocol={...require('./nativeAnalysis').PROTOCOL,version};if(version===16)delete protocol.characterCompleteness;return saved?.fingerprint===contentHashExact(JSON.stringify({source:analysisSource,prompts:TASK_PROMPTS,protocol}));});
+  const compatible=Boolean(compatibleVersion);
+  const checkpoint = saved?.fingerprint === fingerprint || compatible ? {...saved,fingerprint} : { fingerprint, domains: {}, rounds: {}, schemaVersion: 5 };
+  const forced=options.forceDomains||[];
+  if(!Array.isArray(forced)||forced.some(id=>!TASK_DEFS.some(task=>task.id===id)))throw new Error('无效的重分析类别');
+  if(options.reviewFeedback!==undefined&&(typeof options.reviewFeedback!=='string'||options.reviewFeedback.length>4000))throw new Error('无效的核对问题');
+  for(const id of new Set([...(compatible?['characters']:[]),...forced])){
+    const cached=checkpoint.domains[id];
+    if(cached||checkpoint.rounds[id])checkpoint.invalidatedDomains=[...(checkpoint.invalidatedDomains||[]),{domain:id,reason:compatible?'character_completeness_protocol_upgrade':'explicit_reanalysis',result:cached||null,rounds:checkpoint.rounds[id]||[]}];
+    if(cached&&parseTaskResult(cached).status==='complete'&&id!=='style'){
+      checkpoint.reviewDrafts||={};checkpoint.reviewDrafts[id]={data:['outline'].includes(id)?cached.output:JSON.parse(cached.output),authorConstraints:cached.authorConstraints||[],verification:cached.verification,evidence:cached.evidence,...(cached.characterCoverage?{chapterCoverage:cached.characterCoverage}:{})};
+    }
+    delete checkpoint.domains[id];delete checkpoint.rounds[id];
+  }
+  if(compatible)checkpoint.protocolMigration={from:compatibleVersion,to:20,reusedDomains:Object.keys(checkpoint.domains),invalidatedDomains:['characters']};
   // Serialize checkpoints even though independent domain conversations run concurrently.
   let saving = Promise.resolve();
   const persist = () => { const copy = structuredClone(checkpoint); saving = saving.then(() => writeJson(checkpointFile, copy)); return saving; };
@@ -100,8 +114,9 @@ async function startAnalyses(stagingDir, options = {}) {
     eventBus.emit({ runId: runIds[index], subagentId: 'sa-import-analyzer', kind: 'running', data: { label: task.label } });
     let result;
     try {
-      const draftText = checkpoint.rounds[task.id]?.filter(round => round.phase === 'extraction').at(-1)?.text;
-      result = await _runAnalysis({ provider, tier, task, source: analysisSource, abortSignal, draftText, onRound: async round => {
+      const priorDraft=checkpoint.reviewDrafts?.[task.id]||(task.id==='characters'?checkpoint.characterReviewDraft:null);
+      const draftText = priorDraft?JSON.stringify(priorDraft):checkpoint.rounds[task.id]?.filter(round => round.phase === 'extraction').at(-1)?.text;
+      result = await _runAnalysis({ provider, tier, task, source: analysisSource, abortSignal, draftText, reviewFeedback:options.reviewFeedback, onRound: async round => {
         (checkpoint.rounds[task.id] ||= []).push(round); await persist();
         eventBus.emit({ runId: runIds[index], subagentId: 'sa-import-analyzer', kind: 'running', data: { label: `${task.label}：正在核对完整来源` } });
       } });

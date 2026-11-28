@@ -151,7 +151,7 @@ function BoundDataTabContent({ dataType, novelId, focusTarget }) {
     }
     let cancelled = false;
     setStyleSampleLoading(true); setStyleSampleError('');
-    const options = styleSamplingMode === 'manual' ? { chapterNames: styleChapterNames } : {};
+    const options = styleSamplingMode === 'manual' ? { chapterNames: styleChapterNames } : styleSamplingMode === 'full' ? { coverage:'full' } : {};
     mana.novel.styleSamplePreview(novelId, options).then(sample => {
       if (!cancelled) { setStyleSample(sample); setStyleChapterCatalog(sample.chapters || []); setStyleSampleIdentity(styleSamplingIdentity); }
     }).catch(error => {
@@ -379,7 +379,7 @@ function BoundDataTabContent({ dataType, novelId, focusTarget }) {
     setRegenerating(true); setSaveFeedback(''); setShowStyleSampling(false);
     setStyleProgress({ phase: 'sampling', startedAt: Date.now(), toolCalls: 0 });
     try {
-      const result = await mana.novel.regenerateStyle(novelId, styleSamplingMode === 'manual' ? { chapterNames: styleChapterNames } : {});
+      const result = await mana.novel.regenerateStyle(novelId, styleSamplingMode === 'manual' ? { chapterNames: styleChapterNames } : styleSamplingMode === 'full' ? { coverage:'full' } : {});
       if (mounted.current) setPendingFactReview(result.reviewId);
     } catch (error) {
       if (mounted.current) setSaveFeedback(`文风总结失败：${error.message || String(error)}`);
@@ -927,6 +927,7 @@ function BoundDataTabContent({ dataType, novelId, focusTarget }) {
         {showStyleSampling && !regenerating && !pendingFactReview && <div data-testid="style-sampling" className="border border-vscode-panel-border rounded p-3 mb-4 space-y-3">
           <div className="flex flex-wrap gap-4 text-gray-300">
             <label className="flex items-center gap-2"><input type="radio" name={`style-sampling-${novelId}`} data-testid="style-sampling-auto" checked={styleSamplingMode === 'auto'} onChange={() => setStyleSamplingMode('auto')} />自动分散采集</label>
+            <label className="flex items-center gap-2"><input type="radio" name={`style-sampling-${novelId}`} data-testid="style-sampling-full" checked={styleSamplingMode === 'full'} onChange={() => setStyleSamplingMode('full')} />全量采集</label>
             <label className="flex items-center gap-2"><input type="radio" name={`style-sampling-${novelId}`} data-testid="style-sampling-manual" checked={styleSamplingMode === 'manual'} disabled={!styleChapterCatalog.length} onChange={() => { setStyleChapterNames(styleChapterCatalog.map(chapter => chapter.name)); setStyleSamplingMode('manual'); }} />手动选章</label>
           </div>
           {styleSamplingMode === 'manual' && <div className="max-h-52 overflow-y-auto space-y-1" data-testid="style-chapter-selection">

@@ -50,7 +50,7 @@ function preparationInput(payload, run, history, skillTexts) {
     + '新增见闻使用记忆增量；用户明确要求纠正旧记忆时按绑定范围精确替换，保留未要求改变的条目。历史审查快照不构成禁止纠错；明确 preserveOriginalMemories 时原条目不可覆盖。同批要求下正文和全部必写记忆必须在 changes 一起给出。memoryAppend 只用于已有记忆；不存在的记忆用 content 创建含 characterId 和记忆数组的 JSON。宿主负责版本和新增条目 ID，不输出 hash。\n'
     + '按内容自然完成，不为篇幅不足凑字或机械扩写。实际计数如实记录，不作为自动返修触发条件。提交后由宿主固定执行独立审查、完整旧稿修订与复审。\n'
     + JSON.stringify({ request: payload.text, originalRequest: run.taskRequestText, taskConstraints: run.taskConstraints,
-      editor: run.selectionState || payload.editorContext || null, continuation: payload.continuation || null,
+      editor: run.selectionState ? {...payload.editorContext, ...run.selectionState} : payload.editorContext || null, continuation: payload.continuation || null,
       conversation: history, writingGuidance: skillTexts }) };
 }
 module.exports = { shouldPrepare, preparationInput };

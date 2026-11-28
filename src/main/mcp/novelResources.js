@@ -49,6 +49,10 @@ function parseResourceRef(resourceRef) {
   throw contractError('novel resourceRef is invalid', 'tool_scope_denied');
 }
 
+function assertTimelineRepresentation(refs) {
+  if(refs.includes('timeline:all')&&refs.some(ref=>ref.startsWith('timeline:event:')))throw contractError('同一次补丁应选择时间线整体或单事件表示，不能重叠修改同一集合', 'overlapping_resources');
+}
+
 function normalizeSearchText(value) {
   return String(value || '').normalize('NFKC').toLocaleLowerCase('zh-CN')
     .replace(/[，、]/gu, ',')
@@ -276,6 +280,7 @@ async function searchResources(entry, options = {}) {
 }
 
 module.exports = {
+  assertTimelineRepresentation,
   bodyChineseCharacterCount,
   chineseCharacterCount,
   RESOURCE_KINDS,

@@ -28,7 +28,7 @@ async function waitFor(win, expression, timeout = 45_000) {
   const prefix=`phase-${process.env.MANA_CODEX_UI_PHASE||'1'}-wait-failure`;
   const state=await bounded(win.webContents.executeJavaScript(`({body:document.body.innerText,inputDisabled:document.querySelector('[data-testid="codex-input"]')?.disabled,runState:document.querySelector('[data-testid="codex-chat-panel"]')?.dataset.runState})`)).catch(error=>({error:error.message}));
   await fsp.writeFile(path.join(shots,prefix+'.json'),JSON.stringify({expression,state},null,2));
-  const image=await bounded(win.capturePage()).catch(()=>null);
+  const image=await bounded(win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).catch(()=>null);
   if(image)await fsp.writeFile(path.join(shots,prefix+'.png'),image.toPNG());
   throw new Error(`UI wait timed out: ${expression}`);
 }
@@ -48,12 +48,10 @@ async function sendWithSkill(win, text, skillName) {
 }
 async function screenshot(win, name) {
   await fsp.mkdir(shots, { recursive: true });
-  // Actual visual QA needs a visible, newly painted surface after navigation.
-  require('electron').app.focus({steal:true});
-  win.show(); win.focus(); win.webContents.invalidate();
-  await waitFor(win, `document.visibilityState === 'visible'`);
+  // Paint and capture without showing the test window or taking user focus.
+  win.webContents.invalidate();
   await bounded(win.webContents.executeJavaScript('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))'));
-  const image = await bounded(win.webContents.capturePage(undefined,{stayHidden:false,stayAwake:true}));
+  const image = await bounded(win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true}));
   const file = path.join(shots, name);
   await fsp.writeFile(file, image.toPNG());
   console.log('UI_SCREENSHOT '+name);

@@ -45,9 +45,9 @@ function registerChatHistoryIpc() {
 
   ipcMain.handle('mana:chatHistory:deleteThread', safeIpc(async (_e, { threadId }) => {
     assertThreadMutable(threadId);
-    const thread = await chatHistory.getThread(threadId);
-    if (thread?.codexBinding?.threadId) await getCodexSessionService().archiveThread(thread.codexBinding.threadId);
-    await chatHistory.deleteThread(threadId);
+    await chatHistory.deleteThread(threadId, async thread => {
+      if (thread?.codexBinding?.threadId) await getCodexSessionService().archiveThread(thread.codexBinding.threadId);
+    });
     return { ok: true };
   }));
 

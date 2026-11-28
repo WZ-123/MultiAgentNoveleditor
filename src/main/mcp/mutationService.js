@@ -9,7 +9,7 @@ const { readJson, writeJson } = require('../store/jsonStore');
 const { atomicWriteFile } = require('../store/resourceIdentity');
 const { outlineChapterPath, paths } = require('../store/paths');
 const { hash } = require('../codex-runtime/contracts');
-const { parseResourceRef, readResource, stableJson } = require('./novelResources');
+const { parseResourceRef, readResource, stableJson, assertTimelineRepresentation } = require('./novelResources');
 const { ResourceLockService } = require('./resourceLockService');
 
 const locks = new ResourceLockService();
@@ -65,6 +65,7 @@ async function prepareChanges(entry, request) {
   if (!changes.length || changes.length > MAX_PATCH_RESOURCES) throw new Error('单次变更资源数必须为 1–64');
   const refs = changes.map((change) => String(change?.resourceRef || ''));
   if (refs.some((ref) => !ref) || new Set(refs).size !== refs.length) throw new Error('resourceRef 不能为空或重复');
+  assertTimelineRepresentation(refs);
   const prepared = [];
   for (const change of changes) {
     const snapshot = await current(entry, change.resourceRef);

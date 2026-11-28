@@ -155,7 +155,7 @@ async function main(){
    const constraints=normalizeTaskConstraints({operation:'review',reviewRequired:true,narrativeAuditRequired:true,reviewTargetResourceRefs:[ref],reviewScope:'target_resources',targetResourceRefs:[ref]});
    const make=id=>({runId:id,entry,taskConstraints:constraints,items:[],reviewFindings:previous,memoryBaselines:{},text:'审查'});
    const first=make('unresolved-fixture');const service={activeRuns:new Map([[first.runId,first]]),_emitEvent(){},async _checkpointRun(){},emit(_type,error){throw error},async runOneShot(options){
-    calls++;const view=JSON.parse(options.text.slice(options.text.indexOf('\n')+1));const citationId=view.sources.find(r=>r.resourceRef===ref).lines.find(line=>line.citationId).citationId;
+    calls++;const view=JSON.parse(options.text.slice(options.text.indexOf('{"protocolVersion"')));const citationId=view.sources.find(r=>r.resourceRef===ref).lines.find(line=>line.citationId).citationId;
     const readingAssessment={decision:'ready',rationale:'结构夹具',observations:[{dimension:'continuity',status:'uncertain',evidence:[{citationId}],relationship:'仅核验问题状态传输。',goal:''}]};
     const assessment={issueId:previous[0].issueId,kind:'unresolved',explanation:'状态协议测试',evidence:[{citationId}],changes:[]};
     if(newIssues)return {modelId:'fixture',text:JSON.stringify({readingAssessment,issues:['timeline','viewpoint'].map(category=>({affectedResourceRefs:[ref],category,severity:'suspicion',contradiction:category+'待核实',evidence:[{citationId}]})),resolutions:[],reviews:[{resourceRef:ref,aspects:['timeline','viewpoint'],conclusion:'只测试问题身份。',limitations:[]}]})};

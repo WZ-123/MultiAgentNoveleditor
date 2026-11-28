@@ -3,7 +3,7 @@
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { listResourceDescriptors, parseResourceRef, readResource } = require('../mcp/novelResources');
+const { listResourceDescriptors, parseResourceRef, readResource, assertTimelineRepresentation } = require('../mcp/novelResources');
 
 function workspaceKey(novelId) {
   return crypto.createHash('sha256').update(String(novelId || '')).digest('hex').slice(0, 20);
@@ -68,7 +68,6 @@ async function syncNativeNovelWorkspace(entry, workspacesRoot) {
   const snapshots = new Map();
   const descriptors = await listResourceDescriptors(entry);
   for (const descriptor of descriptors) {
-    if (descriptor.resourceRef.startsWith('timeline:event:')) continue;
     let resource;
     try { resource = await readResource(entry, descriptor.resourceRef); }
     catch (error) {
@@ -82,6 +81,27 @@ async function syncNativeNovelWorkspace(entry, workspacesRoot) {
     snapshots.set(resource.resourceRef, { ...resource, relativePath });
   }
   return { root, snapshots };
+}
+
+async function refreshTimelineMirrors(entry, workspace, changedRefs) {
+  if(!changedRefs.some(ref=>ref==='timeline:all'||ref.startsWith('timeline:event:')))return;
+  const refs=new Set([...workspace.snapshots.keys(),...(await listResourceDescriptors(entry)).map(d=>d.resourceRef)]);
+  for(const ref of refs){
+    if((ref!=='timeline:all'&&!ref.startsWith('timeline:event:'))||changedRefs.includes(ref))continue;
+    const relativePath=resourceRelativePath(ref),target=path.join(workspace.root,relativePath),prior=workspace.snapshots.get(ref);
+    for(let current=target;;current=path.dirname(current)){
+      const stat=await fsp.lstat(current).catch(e=>e.code==='ENOENT'?null:Promise.reject(e));
+      if(stat?.isSymbolicLink())throw new Error('原生小说工作区不允许符号链接');
+      if(current===workspace.root)break;
+    }
+    const mirror=await fsp.readFile(target,'utf8').catch(e=>e.code==='ENOENT'?null:Promise.reject(e));
+    // Preserve unrelated unapproved edits. They retain their old baseline and
+    // will need fresh preparation instead of being silently overwritten.
+    if(mirror!==(prior?.content??null))continue;
+    let resource;try{resource=await readResource(entry,ref);}catch(e){if(e.code!=='ENOENT'&&e.code!=='context_incomplete')throw e;}
+    if(!resource){await fsp.rm(target,{force:true});workspace.snapshots.delete(ref);continue;}
+    await fsp.mkdir(path.dirname(target),{recursive:true,mode:0o700});await fsp.writeFile(target,resource.content,{encoding:'utf8',mode:0o600});workspace.snapshots.set(ref,{...resource,relativePath});
+  }
 }
 
 async function collectNativeNovelChanges(workspace) {
@@ -100,11 +120,13 @@ async function collectNativeNovelChanges(workspace) {
   for (const [resourceRef, before] of workspace.snapshots) {
     if (!currentRefs.has(resourceRef)) changes.push({ resourceRef, baseHash: before.sourceHash, mode: 'delete' });
   }
+  assertTimelineRepresentation(changes.map(c=>c.resourceRef));
   return changes.sort((left, right) => left.resourceRef.localeCompare(right.resourceRef, 'zh-CN'));
 }
 
 module.exports = {
   collectNativeNovelChanges,
+  refreshTimelineMirrors,
   resourceRefFromRelativePath,
   resourceRelativePath,
   syncNativeNovelWorkspace,

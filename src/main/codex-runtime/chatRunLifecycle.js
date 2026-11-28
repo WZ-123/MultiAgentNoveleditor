@@ -160,8 +160,7 @@ module.exports = {
     if (selected && ['failed', 'interrupted'].includes(selected.status) && !selected.retryRequest && selected.requestText
       && (!selected.editScope?.mode || selected.editScope.mode === 'unrestricted')) {
       selected.retryRequest = { conversationId, novelId: history.novelId || null, persistence: 'chat', userMessageId: selected.userMessageId,
-        text: selected.requestText, taskId: selected.taskId, editorContext: { novelId: history.novelId || null }, editScope: { mode: 'unrestricted' },
-        skillName: selected.selectedSkillName || undefined, executionMode:selected.executionMode, taskConstraints: selected.explicitTaskConstraints || {}, explicitTaskConstraints: selected.explicitTaskConstraints || {}, originHistory: !!selected.historyPrepared };
+        text: selected.requestText, taskId: selected.taskId, ...require('./chatTaskContext').contextFromRun(selected), taskConstraints: selected.explicitTaskConstraints || {}, explicitTaskConstraints: selected.explicitTaskConstraints || {}, originHistory: !!selected.historyPrepared };
     }
     return { conversationId, novelId: history.novelId, historyRevision: Number(history.revision || 0), run: selected };
   },

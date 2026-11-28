@@ -50,3 +50,14 @@ test('role pass receives full old prose and only the same permission-filtered wr
  // A completed checkpoint must neither charge the budget nor call models twice.
  await require('../src/main/codex-runtime/roleplayPostwrite').run({service,run:{},s,snap,controller:new AbortController(),live(){},checkpoint:async()=>{},setPhase:async()=>{},write:async()=>assert.fail('duplicate')});assert.equal(s.automaticRevisionCount,1);assert.equal(reviews,2);
 });
+
+test('findings-only postwrite accepts ready prose once and still repairs real findings',async()=>{
+ for(const finding of [null,{severity:'hard',status:'open'},{severity:'soft',status:'open'}]){
+  const state=postwrite.create();let reviews=0,writes=0;
+  await postwrite.run({state,requireRevision:false,assertCurrent(){},checkpoint:async()=>{},review:async()=>{reviews++;return {report:{issues:reviews===1&&finding?[finding]:[],readingAssessment:{decision:'ready'}}};},revise:async()=>{writes++;return {content:'有具体修改的完整稿。'};}});
+  assert.equal(state.phase,'completed');assert.equal(writes,finding?.severity==='hard'?1:0);assert.equal(reviews,finding?.severity==='hard'?2:1);
+  await postwrite.run({state,requireRevision:false,assertCurrent(){},checkpoint:async()=>{},review:async()=>assert.fail('repeat review'),revise:async()=>assert.fail('repeat writer')});
+ }
+});
+
+require('./fixtures/roleplay-author-scope.cjs');

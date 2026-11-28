@@ -69,6 +69,7 @@ function registerCodexIpc() {
     broadcast('mana:modelConfig:changed', { action: 'codex-subscription-models', changedAt: Date.now() });
     return result;
   }));
+  ipcMain.handle('mana:codex:resolveChatContext', safe(require('../codex-runtime/chatTaskContext').resolveChatContext));
   ipcMain.handle('mana:codex:startTurn', safe((payload) => service.startTurn(payload)));
   ipcMain.handle('mana:codex:getConversationState', safe((payload) => service.getConversationState(payload)));
   ipcMain.handle('mana:codex:getRunState', safe((payload) => service.getRunState(payload)));

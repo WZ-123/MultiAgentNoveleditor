@@ -24,6 +24,14 @@ function tomlString(value) {
   return JSON.stringify(String(value));
 }
 
+function tomlValue(value) {
+  if (typeof value === 'string') return tomlString(value);
+  if (typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value)) return String(value);
+  if (Array.isArray(value)) return `[${value.map(tomlValue).join(', ')}]`;
+  if (value && typeof value === 'object') return `{ ${Object.entries(value).map(([key, item]) => `${tomlString(key)} = ${tomlValue(item)}`).join(', ')} }`;
+  throw new TypeError('Unsupported runtime provider configuration value');
+}
+
 function isolatedConfigToml({ modelCatalogPath = '', identityOnly = false } = {}) {
   return [
     'approval_policy = "never"',
@@ -88,6 +96,7 @@ class CodexProcessManager extends EventEmitter {
     this.runtimeRoot = options.runtimeRoot || null;
     this.extraEnv = options.extraEnv || {};
     this.modelCatalog = options.modelCatalog || null;
+    this.providerConfig = options.providerConfig || {};
     this.identityOnly = options.identityOnly === true;
     this.requestHandler = options.requestHandler || null;
     this.handshakeTimeoutMs = options.handshakeTimeoutMs || 15_000;
@@ -154,6 +163,7 @@ class CodexProcessManager extends EventEmitter {
     this.stopping = false;
     this.stderrTail = '';
     this.child = this.spawnImpl(binary, [...(target.appServerArgs || []), '--listen', 'stdio://', '--strict-config',
+      ...Object.entries(this.providerConfig).flatMap(([key, value]) => ['-c', `${key}=${tomlValue(value)}`]),
       ...(this.identityOnly?['-c',`model_catalog_json=${tomlString(this.identityModelCatalogPath)}`,'-c','features.apply_patch_freeform=false','-c','features.multi_agent=false','-c','features.multi_agent_v2=false','-c','features.code_mode=false']:[])], {
       cwd: this.runDirectory,
       env,

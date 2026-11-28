@@ -31,10 +31,12 @@ function SourceEvidence({ source }) {
   </div>;
 }
 
-export function FactReviewDialog({ api, ownerId, reviewId, onComplete, onRetry }) {
+export function FactReviewDialog({ api, ownerId, reviewId, onComplete, onRetry, retryLabel = '重试未完成的分析', retryDomains }) {
   const [review, setReview] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [feedback,setFeedback]=useState('');
+  const [domains,setDomains]=useState(retryDomains||[]);
   useEffect(() => {
     let cancelled = false;
     setReview(null); setError('');
@@ -85,8 +87,14 @@ export function FactReviewDialog({ api, ownerId, reviewId, onComplete, onRetry }
         </section>)}
         <details><summary>查看完整变更及原始基线</summary><pre className="whitespace-pre-wrap break-words p-2">{JSON.stringify(review.plan.changes, null, 2)}</pre></details>
       </div>}
-      <div className="flex justify-end gap-3">
-        {review?.state === 'review' && onRetry && <button disabled={busy} onClick={onRetry}>重试未完成的分析</button>}
+      {review?.state==='review'&&onRetry&&<details>
+        <summary>重新核对的范围与问题</summary>
+        <div className="flex flex-wrap gap-3 py-2">{Object.entries({characters:'角色',factions:'势力',timeline:'时间线',world:'世界观',outline:'大纲',style:'文风'}).map(([id,label])=><label key={id}><input type="checkbox" data-recheck-domain={id} disabled={busy} checked={domains.includes(id)} onChange={e=>setDomains(v=>e.target.checked?[...v,id]:v.filter(x=>x!==id))}/>{label}</label>)}</div>
+        <textarea data-testid="analysis-review-feedback" aria-label="需要重新核对的问题" value={feedback} maxLength={4000} disabled={busy} onChange={e=>setFeedback(e.target.value)} className="w-full bg-vscode-bg border rounded p-2" rows={3}/>
+      </details>}
+      <div className="flex flex-wrap justify-end gap-3">
+        {review?.state==='review'&&review.fields.filter(f=>!(f.id in review.decisions)&&f.candidates.length===1).length>1&&<button disabled={busy} data-testid="review-select-single-candidates" onClick={()=>perform(async()=>setReview(await api.decideReview(ownerId,reviewId,Object.fromEntries(review.fields.filter(f=>!(f.id in review.decisions)&&f.candidates.length===1).map(f=>[f.id,0])))))}>选择全部单一候选</button>}
+        {review?.state === 'review' && onRetry && <button disabled={busy} onClick={()=>onRetry({forceDomains:domains.length?domains:undefined,reviewFeedback:feedback})}>{retryLabel}</button>}
         {review?.state === 'review' ? <><button disabled={busy} onClick={() => finish(false)}>拒绝本次变更</button><button className="bg-blue-700 rounded px-3 py-2 disabled:opacity-40" disabled={busy || unresolved > 0} onClick={() => finish(true)}>确认并保存已审阅内容</button></> : review && <button onClick={() => onComplete(review)}>关闭审阅记录</button>}
       </div>
     </div>

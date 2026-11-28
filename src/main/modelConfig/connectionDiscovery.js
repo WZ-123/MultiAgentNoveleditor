@@ -40,10 +40,10 @@ function normalizeDiscoveredModel(raw) {
   const id = String(raw?.id || raw?.model || raw?.name || '').trim();
   if (!id) return null;
   const supported = list(raw.supported_parameters || raw.supportedParameters);
-  const contextWindow = positiveOrNull(firstDefined(raw.context_window, raw.contextWindow, raw.context_length, raw.max_context_length, raw.input_token_limit));
+  const contextWindow = positiveOrNull(firstDefined(raw.context_window, raw.contextWindow, raw.context_length, raw.max_context_length, raw.input_token_limit, raw.limit?.context));
   const maxOutputTokens = positiveOrNull(firstDefined(raw.max_output_tokens, raw.maxOutputTokens, raw.output_token_limit));
-  const inputModalities = list(firstDefined(raw.input_modalities, raw.inputModalities, raw.architecture?.input_modalities));
-  const reasoningEfforts = list(firstDefined(raw.reasoning_efforts, raw.reasoningEfforts, raw.supported_reasoning_efforts));
+  const inputModalities = list(firstDefined(raw.input_modalities, raw.inputModalities, raw.architecture?.input_modalities, raw.modalities?.input));
+  const reasoningEfforts = list(firstDefined(raw.reasoning_efforts, raw.reasoningEfforts, raw.supported_reasoning_efforts, raw.think_efforts?.valid_efforts, raw.reasoning?.effort?.valid));
   const verbosityLevels = list(firstDefined(raw.verbosity_levels, raw.verbosityLevels, raw.supported_verbosity));
   const supportsTools = boolOrNull(firstDefined(raw.supports_tools, raw.supportsTools, supported.length ? supported.includes('tools') : null));
   const supportsStructuredOutput = boolOrNull(firstDefined(raw.supports_structured_output, raw.supportsStructuredOutput, supported.length ? (supported.includes('response_format') || supported.includes('json_schema')) : null));

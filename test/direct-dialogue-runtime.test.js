@@ -166,6 +166,11 @@ async function main(){
    assert.notEqual(selected.fingerprint,'low-route');
    await service._highestChatRoute();assert.equal(checked.length,2,'verified highest effort is reused');
   });
+  await test('an explicit subscription medium selection survives chat routing and task delegation',async()=>{
+   const route={connection:{id:'codex-subscription',kind:'codexSubscription'},model:{id:'gpt-6.1-sol',capabilities:{reasoningEfforts:['medium','high','max']}},reasoningEffort:'medium',fingerprint:'selected-medium'};
+   modelConfig.activeRoute=async()=>structuredClone(route);const selected=await service._highestChatRoute();assert.equal(selected.reasoningEffort,'medium');assert.equal(selected.fingerprint,'selected-medium');assert.equal((await service._defaultTaskRoute()).reasoningEffort,'medium');
+   const implicit=await service._highestChatRoute({...route,reasoningEffort:null});assert.equal(implicit.reasoningEffort,'max');
+  });
   console.log(`direct-dialogue-runtime: ok (${count} scenarios)`);
  }finally{await service.dispose();await fs.rm(temp,{recursive:true,force:true});}
 }

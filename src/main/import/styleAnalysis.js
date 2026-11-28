@@ -37,8 +37,8 @@ function parseEnvelope(text) {
 // Prefer line boundaries, but a single long physical line must not serialize
 // all observation work. Source offsets and startLine translate local citations
 // without asking the model to guess positions in another document.
-function splitSample(source) {
-  const count = Math.min(3, Math.ceil(Array.from(source).length / STYLE_PROTOCOL.shardCharacters));
+function splitSample(source, full = false) {
+  const count = (full ? Math.max(1,Math.ceil(Array.from(source).length / STYLE_PROTOCOL.shardCharacters)) : Math.min(3, Math.ceil(Array.from(source).length / STYLE_PROTOCOL.shardCharacters)));
   const offsets = [0];
   for (let index = 1; index < count; index++) {
     let end = Math.floor(source.length * index / count);
@@ -81,14 +81,17 @@ function rangesForOriginal(evidence, lineMap, original) {
   return mapped;
 }
 
-async function analyzeStyle({ provider, tier, source: originalSource, instruction = STYLE_INSTRUCTION, abortSignal, onRound, onProgress, sampled = false }) {
+async function analyzeStyle({ provider, tier, source: originalSource, instruction = STYLE_INSTRUCTION, abortSignal, onRound, onProgress, sampled = false, coverage = 'sample' }) {
   assertNotAborted(abortSignal);
+  if(!['sample','full'].includes(coverage))throw new Error('无效的文风采集范围');
   if (typeof originalSource !== 'string' || !originalSource.trim()) throw new Error('缺少文风样本原文');
   // The manual resampling service already binds its sample and source hashes.
   // Imports call this task directly and need the same input cap here.
-  const sample = sampled ? { source: originalSource } : require('./styleSampling').sampleText(originalSource);
+  provider=require('./asyncTasks').boundedProvider(provider,3);
+  const full=coverage==='full';
+  const sample = sampled || full ? { source: originalSource } : require('./styleSampling').sampleText(originalSource);
   const source = sample.source;
-  const shards = splitSample(source);
+  const shards = splitSample(source,full);
   const rounds = [], controller = new AbortController();
   const cancel = () => controller.abort(abortSignal.reason);
   abortSignal?.addEventListener('abort', cancel, { once: true });
@@ -128,7 +131,7 @@ async function analyzeStyle({ provider, tier, source: originalSource, instructio
       const taskId = `extract-${index + 1}`;
       const result = await execute({ phase: 'extraction', taskId,
         documents: [{ name: 'source.txt', text: shard.source }],
-        prompt: `你是并行文风观察任务${index + 1}/${shards.length}。source.txt是约五万字分散样本中的一部分，不代表全书。${VOICE_INSTRUCTION}读完当前片段后交付4—6条简洁的文风观察，附短原文的行范围；观察作者关注的处境、冲突、关系和选择，如何让读者形成认识与感受，以及叙述距离、信息组织、措辞句法、对话/描写分工和节奏。观察详写、概述、省略、留白与过渡如何选择，说明选择的情境、作用及例外；有依据时比较展开与压缩的段落，不用固定比例或逐事件篇幅配额。有局部差异就标明，不追查章节沿革，不凭剧情常识补人物身份。这里只收集观察，不写最终总结、不自审整份文风、不调用工具测字数。发现足够支持这些观察的依据后直接交稿，独立汇总任务负责跨片比较与来源复核。`,
+        prompt: `你是并行文风观察任务${index + 1}/${shards.length}。${full?'source.txt是本次全量来源连续切分的一部分；读完全部当前片段，局部不代表全书。':'source.txt是约五万字分散样本中的一部分，不代表全书。'}${VOICE_INSTRUCTION}读完当前片段后交付4—6条简洁的文风观察，附短原文的行范围；观察作者关注的处境、冲突、关系和选择，如何让读者形成认识与感受，以及叙述距离、信息组织、措辞句法、对话/描写分工和节奏。观察详写、概述、省略、留白与过渡如何选择，说明选择的情境、作用及例外；有依据时比较展开与压缩的段落，不用固定比例或逐事件篇幅配额。有局部差异就标明，不追查章节沿革，不凭剧情常识补人物身份。这里只收集观察，不写最终总结、不自审整份文风、不调用工具测字数。发现足够支持这些观察的依据后直接交稿，独立汇总任务负责跨片比较与来源复核。`,
         format: OBSERVATION_FORMAT,
         validate: value => {
           const issues = constraintIssues(value?.authorConstraints, shard.source);
@@ -153,7 +156,7 @@ async function analyzeStyle({ provider, tier, source: originalSource, instructio
     const observations = settled.map(result => result.value);
     const final = await execute({ phase: 'verification', taskId: 'verify-and-compose',
       documents: [{ name: 'source.txt', text: source }, { name: 'observations.txt', text: JSON.stringify(observations, null, 2) + '\n' }],
-      prompt: `你是独立文风核对与汇总任务。observations.txt是并行任务对不同片段的局部观察，不是待重写的最终文风；其中证据行范围已换算为当前source.txt。\n${instruction}\n读取观察，并对照source.txt检查关键观察、短逐字引文及其位置、局部适用范围和作者明确限制。只保留有依据且可迁移的表达机制，保留实际差异与不确定性；不整理人物别名、剧情、章节编号或稿本先后。将有支持的观察合成一份最终文风，核对到位即交稿。不要先写全文再另做文学评论，不调用工具数篇幅，不为措辞润色反复回查；只有支持关系、引文或必要限定有实质问题时才修正。样本只支持抽样范围内的结论，不能声称已分析全书。`,
+      prompt: `你是独立文风核对与汇总任务。observations.txt是并行任务对不同片段的局部观察，不是待重写的最终文风；其中证据行范围已换算为当前source.txt。\n${instruction}\n读取观察，并对照source.txt检查关键观察、短逐字引文及其位置、局部适用范围和作者明确限制。只保留有依据且可迁移的表达机制，保留实际差异与不确定性；不整理人物别名、剧情、章节编号或稿本先后。将有支持的观察合成一份最终文风，核对到位即交稿。不要先写全文再另做文学评论，不调用工具数篇幅，不为措辞润色反复回查；只有支持关系、引文或必要限定有实质问题时才修正。${full?'本次所有连续分片均已完成观察；核对各分片差异及证据，不能把个别观察当作全书无例外规则。':'样本只支持抽样范围内的结论，不能声称已分析全书。'}`,
       format: FINAL_FORMAT+'\n'+CLAIM_FORMAT+'\n'+require('./styleVoice').format,
       validate: value => {
         const issues = constraintIssues(value?.authorConstraints, source);
@@ -175,7 +178,7 @@ async function analyzeStyle({ provider, tier, source: originalSource, instructio
     const profile={...profiles.createProfile(final.data,final.claims,source,{lineMap:sample.lineMap||null,segments:sample.segments||null},final.authorConstraints),verification:final.verification};
     return { taskId: 'style', chunkIndex: 0, chunkTitle: '文风样本', output: profiles.attachProfile(final.data,profile), styleProfile:profile, verification: final.verification,
       authorConstraints: final.authorConstraints, evidence, rounds,
-      sampling: { sampledCharacters: sample.sampledCharacters || Array.from(source).length, totalCharacters: sample.totalCharacters || Array.from(originalSource).length, limited: !!sample.limited },
+      sampling: { coverage:full?'full':'sample', shards:shards.map(x=>({start:x.sourceStart,end:x.sourceEnd})), sampledCharacters: sample.sampledCharacters || Array.from(source).length, totalCharacters: sample.totalCharacters || Array.from(originalSource).length, limited: !!sample.limited },
     };
   } finally { abortSignal?.removeEventListener('abort', cancel); }
 }

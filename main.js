@@ -31,6 +31,7 @@ const isDeepSeekLiveProviderTest = process.argv.includes('--test-deepseek-live-p
 const isDeepSeekLiveNovelTest = process.argv.includes('--test-deepseek-live-novel');
 if (isAutomatedTest) process.env.MANA_AUTOMATED_TEST = '1';
 if (isAutomatedTest) {
+  if (process.platform === 'darwin') app.setActivationPolicy('accessory');
   app.commandLine.appendSwitch('mute-audio');
   app.on('web-contents-created', (_event, contents) => contents.setAudioMuted(true));
 }
@@ -68,6 +69,7 @@ async function createWindow() {
     width: 1200,
     height: 800,
     show: !isAutomatedTest,
+    skipTaskbar: isAutomatedTest,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: !isAutomatedTest },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

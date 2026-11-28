@@ -14,6 +14,7 @@ async function run() {
   let analysisStarts = 0;
   let analysisFinalizes = 0;
   let capturedSignal = null;
+  const analysisSelections=[],analysisFeedbacks=[];
   let promotionCalls = 0;
   const conflicts = new Map();
   const staging = {
@@ -27,7 +28,7 @@ async function run() {
     promoteToNovel: async (id, target) => { promotionCalls += 1; return { id: `novel-${id}`, title: target.title, dir: target.dir }; },
   };
   const analyzer = {
-    startAnalyses: async (_dir, { abortSignal }) => { analysisStarts += 1; capturedSignal = abortSignal; return { runIds: ['role-1'], taskIds: ['world'] }; },
+    startAnalyses: async (_dir, { abortSignal, forceDomains, reviewFeedback }) => { analysisSelections.push(forceDomains);analysisFeedbacks.push(reviewFeedback); analysisStarts += 1; capturedSignal = abortSignal; return { runIds: ['role-1'], taskIds: ['world'] }; },
     finalizeAnalyses: async () => { analysisFinalizes += 1; return { characters: 1, outline: 'ok' }; },
   };
   const merge = {
@@ -111,6 +112,12 @@ async function run() {
     assert.equal(mergeRun.state, 'completed');
     assert.equal(mergeRun.checkpoints.at(-1).mergeReceipt.written, 2);
     assert.deepEqual(mergeRun.phases.map((item) => item.phase), ['picked', 'parsed', 'staged', 'analyzing', 'review', 'merging', 'promoting', 'completed']);
+
+    let completenessRun=await service.start({filePaths:['/source/completeness.md']});
+    completenessRun=await service.resume(completenessRun.runId);completenessRun=await service.resume(completenessRun.runId);assert.equal(completenessRun.state,'review');
+    const retry=await service.analyzeImport(completenessRun.runId,{forceDomains:['characters'],reviewFeedback:'请回查人物身份，不是新事实。'});assert.equal(analysisFeedbacks.at(-1),'请回查人物身份，不是新事实。');assert.equal(retry.importRun.state,'analyzing');assert.deepEqual(analysisSelections.at(-1),['characters']);
+    completenessRun=await service.resume(completenessRun.runId);assert.equal(completenessRun.state,'review');assert(completenessRun.checkpoints.some(c=>c.explicitAnalysisRestart&&c.forceDomains?.[0]==='characters'&&c.reviewFeedback==='请回查人物身份，不是新事实。'));
+    const revision=completenessRun.revision;await assert.rejects(service.analyzeImport(completenessRun.runId,{reviewFeedback:'x'.repeat(4001)}),{code:'invalid_analysis_feedback'});assert.equal((await service.get(completenessRun.runId)).revision,revision);await assert.rejects(service.analyzeImport(completenessRun.runId,{forceDomains:['unsafe-domain']}),{code:'invalid_analysis_domains'});assert.equal((await service.get(completenessRun.runId)).revision,revision);
 
     const missing = await store.create({ importId: 'missing-staging', state: 'staged' });
     const missingSnapshot = await service.resume(missing.runId);

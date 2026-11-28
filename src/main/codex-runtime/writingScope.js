@@ -4,6 +4,11 @@ const {normalizeTaskConstraints}=require('./taskLedger');
 const {contractError}=require('./contracts');
 const sameSet=(a,b)=>a.length===b.length&&a.every(ref=>b.includes(ref));
 
+function participantCountConstraint(constraints) {
+  const count=constraints.memoryParticipantCount;
+  return count===0&&constraints.memoryUpdateRequired===false?null:count;
+}
+
 function assertWriteScope(constraints,refs) {
   if(refs.length&&['read_only','chat_only'].includes(constraints.savePolicy))throw contractError('本次请求只读或只在聊天作答，不能修改项目资源','task_write_not_requested');
   const allowed=constraints.allowedWriteResourceRefs||[];
@@ -23,10 +28,12 @@ async function bindCandidateScope(entry,constraints,{participantCharacterRefs,re
     const known=new Set((await listResourceDescriptors(entry)).filter(item=>item.kind==='character').map(item=>item.resourceRef));
     for(const ref of participantCharacterRefs)if(parseResourceRef(ref).kind!=='character'||!known.has(ref))throw contractError(`当前小说不存在参与角色：${ref}`,'invalid_participant_scope');
     if((next.participantScopeFixed||next.memoryScopeBound&&next.participantCharacterRefs.length)&&!sameSet(next.participantCharacterRefs,participantCharacterRefs))throw contractError('本任务参与角色范围已经绑定，不能静默更换或缩小；请发起新任务变更范围。','task_scope_changed');
-    if(next.memoryParticipantCount!=null&&participantCharacterRefs.length!==next.memoryParticipantCount)throw contractError(`本次要求 ${next.memoryParticipantCount} 位角色，实际绑定 ${participantCharacterRefs.length} 位`,'participant_count_mismatch');
+    const count=participantCountConstraint(next);
+    if(count!=null&&participantCharacterRefs.length!==count)throw contractError(`本次要求 ${count} 位角色，实际绑定 ${participantCharacterRefs.length} 位`,'participant_count_mismatch');
     next.participantCharacterRefs=[...participantCharacterRefs];
     if(next.memoryUpdateRequired) {
-      const refs=[...new Set([...participantCharacterRefs.map(ref=>'character-memory:'+parseResourceRef(ref).key),...next.targetResourceRefs.filter(ref=>ref.startsWith('character-memory:'))])];
+      const omitted=new Set(next.roleplayImplicitAbsentMemoryRefs||[]);
+      const refs=[...new Set([...participantCharacterRefs.map(ref=>'character-memory:'+parseResourceRef(ref).key).filter(ref=>!omitted.has(ref)),...next.targetResourceRefs.filter(ref=>ref.startsWith('character-memory:'))])];
       if(next.memoryScopeBound&&!next.participantScopeFixed&&!sameSet(next.requiredWriteResourceRefs,refs))throw contractError('明确记忆编辑目标已绑定，不能通过参与者参数扩展或缩小。','task_scope_changed');
       if(next.requiredWriteResourceRefs.some(ref=>!refs.includes(ref)))throw contractError('不能省略本任务已经要求的角色记忆','task_scope_changed');
       next.requiredWriteResourceRefs=refs;
@@ -36,4 +43,4 @@ async function bindCandidateScope(entry,constraints,{participantCharacterRefs,re
   assertWriteScope(next,resourceRefs);
   return next;
 }
-module.exports={assertWriteScope,bindCandidateScope};
+module.exports={assertWriteScope,bindCandidateScope,participantCountConstraint};

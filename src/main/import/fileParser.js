@@ -15,6 +15,7 @@ const chatboxParser = require('./chatboxParser');
 const chatboxDraftExtractor = require('./chatboxDraftExtractor');
 
 const CHAPTER_PATTERNS = [
+  /^第[一二三四五六七八九十百千万零〇\d]+回(?:\s|[:：]|$)/u,
   /^第[一二三四五六七八九十百千万零\d]+章/,
   /^第[一二三四五六七八九十百千万零\d]+话/,
   /^第[一二三四五六七八九十百千万零\d]+节/,

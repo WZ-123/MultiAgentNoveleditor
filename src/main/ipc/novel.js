@@ -435,7 +435,7 @@ function registerNovelIpc() {
   }));
   ipcMain.handle('mana:novel:styleSamplePreview', safeIpc(async (_e, { id, options = {} }) => {
     const np = await novelsStore.pathsFor(id);
-    return require('../import/styleRegeneration').preview(np.root, { chapterNames: options.chapterNames });
+    return require('../import/styleRegeneration').preview(np.root, { chapterNames: options.chapterNames, coverage:options.coverage });
   }));
   ipcMain.handle('mana:novel:regenerateStyle', safeIpc(async (_e, { id, options = {} }) => {
     const np = await novelsStore.pathsFor(id);
@@ -449,7 +449,7 @@ function registerNovelIpc() {
     notify({ state: 'running' });
     try {
       const result = await require('../import/styleRegeneration').prepare(np.root, {
-        chapterNames: options.chapterNames,
+        chapterNames: options.chapterNames, coverage:options.coverage,
         onProgress: notify,
         publishReview: operation => novelsStore.withProjectIdentity(id, async () => {
           if ((await novelsStore.pathsFor(id)).root !== np.root) throw new Error('总结期间项目位置已变化，请重新打开后总结');

@@ -57,6 +57,17 @@ function stableIssue(raw) {
 function observedReadRefs(items) {
   return new Set(successfulReadItems(items).map(item => readResult(item).resourceRef).filter(Boolean));
 }
+// Context reads support a report. They become targets only for an unbound
+// observed-resources review, when there is no named or saved work to inspect.
+function reviewTargets(constraints = {}, commits = [], observed = []) {
+  const targets = new Set(constraints.reviewTargetResourceRefs || []);
+  if (constraints.reviewScope === 'target_resources') {
+    for (const ref of constraints.targetResourceRefs || []) targets.add(ref);
+  }
+  for (const commit of commits) if (commit.mode !== 'delete') targets.add(commit.resourceRef);
+  if (!targets.size && constraints.reviewScope === 'observed_resources') return new Set(observed);
+  return targets;
+}
 async function assessReview(entry, context) {
   const parsed = parseLedgerBlock(context.text);
   const phaseItems = (context.items || []).slice(context.reviewItemOffset || 0);
@@ -67,8 +78,7 @@ async function assessReview(entry, context) {
   for (const ref of new Set([...coverageClaimed, ...observedReadRefs(items), ...declaredIssues.flatMap(issue => (issue.evidence || []).map(item => item.resourceRef)),...(context.reviewFindings||[]).flatMap(issue=>issue.evidence.map(item=>item.resourceRef))])) {
     resources.set(ref, await (context.resourceReader || readResource)(entry, ref).catch(() => null));
   }
-  const auditTargets=new Set([...(context.taskConstraints?.reviewTargetResourceRefs||[]),...(context.committedResources||context.savedResources||[]).map(item=>item.resourceRef),...(context.reusedSavedResources||[]).map(item=>item.resourceRef)]);
-  if(!auditTargets.size && context.taskConstraints?.reviewScope==='observed_resources')for(const ref of observedReadRefs(items))auditTargets.add(ref);
+  const auditTargets=reviewTargets(context.taskConstraints,[...(context.committedResources||context.savedResources||[]),...(context.reusedSavedResources||[])],observedReadRefs(items));
   const auditRequired=context.taskConstraints?.narrativeAuditRequired===true&&[...auditTargets].some(ref=>ref.startsWith('chapter:'));
   const narrativeAudit=auditRequired ? require('./narrativeAudit').assessNarrativeReview(parsed,{
     targets:[...auditTargets],aspects:[...new Set([...(context.taskConstraints?.intentBinding?.reviewAspects||[]), ...(context.taskConstraints?.requiresCompleteEnding ? ['ending'] : [])])],
@@ -204,4 +214,4 @@ async function invalidateForResources(entry, resources) {
   return invalidated;
 }
 
-module.exports = { fileFor, invalidateForResources, observedReadRefs, parseLedgerBlock, assessReview, recordReview, stableIssue, mergeReviewFindings };
+module.exports = { fileFor, invalidateForResources, reviewTargets, observedReadRefs, parseLedgerBlock, assessReview, recordReview, stableIssue, mergeReviewFindings };

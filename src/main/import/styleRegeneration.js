@@ -7,7 +7,7 @@ const inFlight = new Map(), failures = new Map(), progress = new Map(), selectio
 async function preview(root, options = {}) { return (await sampleProject(path.resolve(root), options)).sampling; }
 async function prepare(root, options = {}) {
   root = path.resolve(root);
-  const selection = options.chapterNames === undefined ? 'auto' : JSON.stringify(Array.isArray(options.chapterNames) ? [...options.chapterNames].sort() : options.chapterNames);
+  const selection = JSON.stringify({coverage:options.coverage||'sample',chapters:options.chapterNames===undefined?'auto':Array.isArray(options.chapterNames)?[...options.chapterNames].sort():options.chapterNames});
   if (inFlight.has(root)) {
     if (selections.get(root) !== selection) throw Object.assign(new Error('此项目已有其他采集范围的文风总结正在进行，请等待完成'), { code: 'style_regeneration_busy' });
     return inFlight.get(root);
@@ -37,7 +37,7 @@ async function prepareOnce(root, options) {
   const baseline = await snapshot(root, 'style/memory.md');
   options.update({ phase: 'extraction', sampling, sampledCharacters: sampling.sampledCharacters, sampledChapters: sampling.sampledChapters });
   const result = await (options.extractStyle || require('./styleAnalysis').extractStyle)(source, {
-    sampled: true, abortSignal: options.abortSignal, onProgress: detail => options.update(detail),
+    sampled: true, coverage:options.coverage, abortSignal: options.abortSignal, onProgress: detail => options.update(detail),
   });
   if (!result.output?.trim()) throw new Error('未生成有效文风总结，已保留原文风');
   options.update({ phase: 'publishing' });
