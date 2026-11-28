@@ -33,12 +33,6 @@ const { getAuthorization, revokeAuthorization, setAuthorization, withAuthorizati
 const { getProgress, saveProgress } = require('./writingProgress');
 const { assertSelectionChange, evidenceForNativeChanges, isAuthorizedProseAppend, nativeChangeFingerprint } = require('./nativeChangePolicy');
 
-const BUILTIN_SKILLS = new Set([
-  'mana-novel-workspace', 'mana-fiction-writing', 'mana-de-ai',
-  'mana-consistency-review', 'mana-outline', 'mana-character-roleplay',
-  'mana-import-enrichment',
-]);
-
 function clone(value) { return value == null ? value : JSON.parse(JSON.stringify(value)); }
 function digest(value) { return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
 function requiresNativeFunctionTools(route) {
@@ -74,11 +68,6 @@ function itemArguments(item) {
 function runtimeEntry() {
   const root = path.resolve(__dirname, '..', '..', '..');
   return path.join(root, 'mcp-server-entry.js');
-}
-function builtinSkillRoot() {
-  const packaged = process.resourcesPath && path.join(process.resourcesPath, 'codex-skills');
-  if (packaged && fs.existsSync(packaged)) return packaged;
-  return path.resolve(__dirname, '..', '..', '..', 'resources', 'codex-skills');
 }
 function selectedNovelSkills(payload, constraints=normalizeTaskConstraints(payload.taskConstraints)) {
   return [...new Set(['mana-novel-workspace',payload.skillName,
@@ -371,7 +360,7 @@ class CodexSessionService extends EventEmitter {
     // not the manager object or the on-disk conversation binding.
     this.initializedClient = null;
     this.knownThreads.clear();
-    const roots = [builtinSkillRoot(), path.join(paths().root, 'codex-home', 'skills')];
+    const roots = skillsStore.skillRoots();
     await client.request('skills/extraRoots/set', { extraRoots: roots });
     await this._syncSkillIsolation(client, true);
     if (client.closed || client !== this.processManager.client) throw contractError('Codex App Server stopped during initialization', 'runtime_interrupted');
@@ -863,16 +852,12 @@ class CodexSessionService extends EventEmitter {
     const selectedSkills = selectedNovelSkills(payload,taskConstraints);
     for (const selectedSkill of novelToolTask ? selectedSkills : []) {
       const name = String(selectedSkill);
-      if (!BUILTIN_SKILLS.has(name) && !/^mana-user-[a-z0-9._-]+$/u.test(name)) throw new Error('Skill 不存在或未启用');
-      const skill = await skillsStore.getSkill(name);
-      if (!skill || skill.enabled === false) throw new Error('Skill 不存在或未启用');
-      const roots = [builtinSkillRoot(), path.join(paths().root, 'codex-home', 'skills')];
-      const skillPath = roots.map((root) => path.join(root, name, 'SKILL.md')).find((file) => fs.existsSync(file));
-      if (!skillPath) throw new Error(`Skill 文件不存在：${name}`);
+      if (!skillsStore.BUILTIN_NAMES.includes(name) && !/^mana-user-[a-z0-9._-]+$/u.test(name)) throw new Error('Skill 不存在或未启用');
+      const skillPath = await skillsStore.resolveEnabledSkillPath(name);
       if (run.ordinaryBrief && name === payload.skillName) {
         run.ordinaryBrief.writingGuidance.push({name, text: await fs.promises.readFile(skillPath, 'utf8')});
       }
-      input.push({ type: 'skill', name, path: fs.realpathSync(skillPath) });
+      input.push({ type: 'skill', name, path: skillPath });
     }
     try {
       // Publish the actual run/workspace and memory snapshot before the model
@@ -1266,12 +1251,7 @@ class CodexSessionService extends EventEmitter {
         `宿主只读来源目录：${sourceRoot}\n读取工具的workdir可使用该目录；来源文件：${sourceDocuments.map(doc => path.join(sourceRoot, doc.name)).join('、')}。`,
       ] : [])].join('\n\n') }];
       if (skillName) {
-        const skill = await skillsStore.getSkill(skillName);
-        if (!skill || skill.enabled === false) throw new Error('Skill 不存在或未启用');
-        const roots = [builtinSkillRoot(), path.join(paths().root, 'codex-home', 'skills')];
-        const skillPath = roots.map((rootPath) => path.join(rootPath, skillName, 'SKILL.md')).find((file) => fs.existsSync(file));
-        if (!skillPath) throw new Error(`Skill 文件不存在：${skillName}`);
-        input.push({ type: 'skill', name: skillName, path: fs.realpathSync(skillPath) });
+        input.push({ type: 'skill', name: skillName, path: await skillsStore.resolveEnabledSkillPath(skillName) });
       }
       if (abortSignal?.aborted) throw contractError('Codex one-shot 已取消', 'turn_interrupted');
       let nextInput = input;
@@ -1793,4 +1773,4 @@ class CodexSessionService extends EventEmitter {
 
 Object.assign(CodexSessionService.prototype, require('./chatRunLifecycle'));
 
-module.exports = { BUILTIN_SKILLS, CodexSessionService, additionalContext, inputItem, modelCatalogForRoute, projectNotification, validateNativeFileChanges };
+module.exports = { CodexSessionService, additionalContext, inputItem, modelCatalogForRoute, projectNotification, validateNativeFileChanges };

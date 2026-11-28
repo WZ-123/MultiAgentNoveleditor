@@ -110,6 +110,7 @@ function harness() {
       async save(record) { await h.touch('checkpoint', record); h.savedRecords.push(clone(record)); },
     },
     '../store/skills': {
+      skillRoots: () => [path.resolve(__dirname, '../resources/codex-skills'), path.join('/test-user-data', 'codex-home', 'skills')],
       async listSkills() { await h.touch('skill-store'); return [{ name: 'mana-fiction-writing', enabled: true }]; },
     },
     '../store/novels': { getNovelById: unexpected('getNovelById') },
