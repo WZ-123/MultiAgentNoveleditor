@@ -450,12 +450,13 @@ async function searchTimeline(novelDir, query, maxResults, failures = []) {
   const normalizedQuery = query.normalize('NFKC').toLowerCase();
   const results = [];
 
-  for (const event of events) {
-    if (!event) continue;
+  for (const rawEvent of events) {
+    if (!rawEvent) continue;
+    const { description, participants } = novelData.timelineSearchFields(rawEvent);
     const fields = [
-      { value: event.title || event.description || '', weight: 5, label: 'title' },
-      { value: event.description || '', weight: 3, label: 'description' },
-      ...(Array.isArray(event.participants) ? event.participants.map((p) => ({ value: p || '', weight: 2, label: 'participants' })) : []),
+      { value: rawEvent.title || description || '', weight: 5, label: 'title' },
+      { value: description || '', weight: 3, label: 'description' },
+      ...(Array.isArray(participants) ? participants.map((p) => ({ value: p || '', weight: 2, label: 'participants' })) : []),
     ];
 
     let bestWeight = 0;
@@ -479,7 +480,7 @@ async function searchTimeline(novelDir, query, maxResults, failures = []) {
       results.push({
         type: 'timeline_event',
         relevance: bestWeight,
-        title: event.title || event.description?.slice(0, 80) || '（未命名事件）',
+        title: rawEvent.title || description?.slice(0, 80) || '（未命名事件）',
         snippet: bestSnippet,
         matchField: bestField,
         target: { type: 'timeline' },

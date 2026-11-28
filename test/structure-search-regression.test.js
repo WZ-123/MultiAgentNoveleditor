@@ -157,6 +157,44 @@ async function check(name, fn) { try { await fn(); passed++; console.log('PASS',
       await data.replaceChapterText(dir, file, query, '新句');
       assert.equal(await data.readChapter(dir, file), original.slice(0, start) + '新句' + original.slice(end));
     });
+    await check('searchNovel reads legacy raw timeline aliases without normalizing disk records', async () => {
+      const dir = await fixture('legacy-timeline-search');
+      const records = [
+        { id: 'legacy-event', ts: '2001-02-03T04:05:06.000Z', event: '旧正文中的钟楼暗号', involvedCharacters: ['旧参与者'] },
+        { id: 'legacy-title', ts: '2002-03-04T05:06:07.000Z', title: '旧标题中的渡口' },
+        { id: 'legacy-masked', ts: '2003-04-05T06:07:08.000Z', event: '被遮盖的旧正文', description: '', involvedCharacters: ['被遮盖的旧参与者'], participants: [] },
+        { id: 'legacy-incomplete', ts: '2004-05-06T07:08:09.000Z', event: '仍可读取的旧事件', involvedCharacters: { incomplete: true } },
+      ];
+      const raw = `${records.map(record => JSON.stringify(record)).join('\n')}\n`;
+      const file = path.join(dir, 'timeline/events.jsonl');
+      await fs.writeFile(file, raw, 'utf8');
+
+      const body = await search.searchNovel(dir, '钟楼暗号', { categories: ['timeline'] });
+      assert.equal(body.status, 'complete'); assert.equal(body.failures.length, 0); assert.equal(body.results.length, 1);
+      assert.equal(body.results[0].type, 'timeline_event'); assert.equal(body.results[0].matchField, 'title');
+      assert.equal(body.results[0].snippet, '旧正文中的钟楼暗号'); assert.deepEqual(body.results[0].target, { type: 'timeline' });
+
+      const title = await search.searchNovel(dir, '渡口', { categories: ['timeline'] });
+      assert.equal(title.status, 'complete'); assert.equal(title.results.length, 1); assert.equal(title.results[0].snippet, '旧标题中的渡口');
+
+      const participant = await search.searchNovel(dir, '旧参与者', { categories: ['timeline'] });
+      assert.equal(participant.status, 'complete'); assert.equal(participant.results.length, 1);
+      assert.equal(participant.results[0].matchField, 'participants'); assert.equal(participant.results[0].snippet, '旧参与者');
+
+      for (const query of ['被遮盖的旧正文', '被遮盖的旧参与者']) {
+        const masked = await search.searchNovel(dir, query, { categories: ['timeline'] });
+        assert.equal(masked.status, 'complete'); assert.deepEqual(masked.results, []); assert.deepEqual(masked.failures, []);
+      }
+      const incomplete = await search.searchNovel(dir, '仍可读取', { categories: ['timeline'] });
+      assert.equal(incomplete.status, 'complete'); assert.equal(incomplete.results.length, 1); assert.deepEqual(incomplete.failures, []);
+      assert.equal(await fs.readFile(file, 'utf8'), raw);
+
+      await fs.appendFile(file, `${JSON.stringify({ id: 'legacy-null', ts: '2005-06-07T08:09:10.000Z', event: '空值坏记录', description: null, participants: null })}\n`, 'utf8');
+      const malformed = await search.searchNovel(dir, '钟楼暗号', { categories: ['timeline'] });
+      assert.equal(malformed.status, 'partial'); assert.equal(malformed.results.length, 1);
+      assert.equal(malformed.results[0].snippet, '旧正文中的钟楼暗号');
+      assert.equal(malformed.failures.length, 1); assert.match(JSON.stringify(malformed.failures[0]), /\b5\b/);
+    });
     await check('search distinguishes complete empty, partial unreadable resources and total failure', async () => {
       const originals = { listChapters: data.listChapters, readChapter: data.readChapter, listChapterMetas: data.listChapterMetas, listCharacters: data.listCharacters };
       try {

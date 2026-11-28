@@ -877,14 +877,20 @@ function timelineEventIdKey(id) {
   return id || id === 0 ? String(id) : null;
 }
 
+function timelineSearchFields(event) {
+  return {
+    description: _hasOwn(event, 'description') ? event.description : (event.event ?? event.title ?? ''),
+    participants: _hasOwn(event, 'participants') ? event.participants : (event.involvedCharacters ?? []),
+  };
+}
+
 function normalizeTimelineEvent(event, fallback = {}) {
   if (!_isPlainObject(event) || !_isPlainObject(fallback)) throw new Error('timeline event must be an object');
   if (event.schemaVersion != null && ![1, 2].includes(event.schemaVersion)) throw new Error('unsupported timeline schema version');
   const source = { ...fallback, ...event };
   const own = (key, legacy) => _hasOwn(source, key) ? source[key] : legacy;
-  const participants = own('participants', source.involvedCharacters ?? []);
+  const { participants, description } = timelineSearchFields(source);
   if (!Array.isArray(participants)) throw new Error('timeline participants must be an array');
-  const description = own('description', source.event ?? source.title ?? '');
   if (typeof description !== 'string') throw new Error('timeline description must be text');
   return {
     ...source,
@@ -2550,7 +2556,7 @@ module.exports = {
   // assets
   normalizeAsset, listAssets, readAsset, upsertAsset, deleteAsset, grantAsset, revokeAsset, applyAssetPatch, auditAssets,
   // timeline
-  timelineEventIdKey, normalizeTimelineEvent, listTimeline, readTimelineEvent, appendTimelineEvent, updateTimelineEvent, replaceTimelineEvent, replaceTimeline, dedupeTimeline, queryTimeline, syncTimelineEventsForChapter,
+  timelineEventIdKey, timelineSearchFields, normalizeTimelineEvent, listTimeline, readTimelineEvent, appendTimelineEvent, updateTimelineEvent, replaceTimelineEvent, replaceTimeline, dedupeTimeline, queryTimeline, syncTimelineEventsForChapter,
   // summaries
   appendSummary, readSummary,
   // style

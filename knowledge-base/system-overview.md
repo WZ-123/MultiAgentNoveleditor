@@ -18,7 +18,7 @@
 | 模型接入 | ProviderSettingsPanel；ipc/modelConfig | modelConfig、providerTemplates |
 | 导入与冲突处理 | ImportNovelPanel、ImportMergePanel；ipc/import | importSaga、analyzer、mergeEngine |
 | 角色联网补全 | CharacterEnrichPanel；ipc/import | characterEnricher、import/searchEngine |
-| 本地检索 | SearchPanel | search/searchEngine、contextRetrieval |
+| 本地检索 | SearchPanel | search/searchEngine |
 | 反馈、同步、更新、远程访问 | 对应设置与 IPC | sync、license、updater、lan |
 
 表内路径除 UI 外均相对 `src/main/`。详细语义分别由目录中的领域文档负责。
