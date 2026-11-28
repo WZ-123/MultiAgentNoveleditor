@@ -85,7 +85,7 @@ function duplicateFunctions(directory = projectRoot) {
           || node.body.type !== 'BlockStatement') return;
       const name = node.id?.name || (parent?.type === 'VariableDeclarator' ? parent.id?.name : parent?.key?.name);
       if (!name) return;
-      const key = JSON.stringify([node.async, Boolean(node.generator), node.params, node.body], (field, value) => {
+      const key = JSON.stringify([node.type === 'ArrowFunctionExpression', node.async, Boolean(node.generator), node.params, node.body], (field, value) => {
         if (['start', 'end', 'raw'].includes(field)) return undefined;
         return typeof value === 'bigint' ? value.toString() : value;
       });
