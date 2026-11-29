@@ -1,9 +1,28 @@
+import { publicDiagnosticText } from './chatDiagnostics.mjs';
+import { isVisibleToolItem, publicNativeItem } from './nativeChatItems.mjs';
 import { parseToolResultMeta } from './chatToolResultMeta.mjs';
 
 function truncateText(value, limit = 600) {
   const text = typeof value === 'string' ? value : value == null ? '' : String(value);
   if (!text || text.length <= limit) return text;
   return `${text.slice(0, limit)}...`;
+}
+
+function sanitizeLogEntry(entry) {
+  if (typeof entry === 'string') return publicDiagnosticText(entry);
+  if (isNativeThinkingRecord(entry)) {
+    return publicNativeItem({ ...entry, type: 'reasoning' });
+  }
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !('message' in entry)) return entry;
+  return { ...entry, message: publicDiagnosticText(entry.message) };
+}
+
+function sanitizeLogEntries(entries) {
+  return Array.isArray(entries) ? entries.map(sanitizeLogEntry) : entries;
+}
+
+function isNativeThinkingRecord(item) {
+  return !!item && typeof item === 'object' && (item.role === 'reasoning' || item.type === 'reasoning');
 }
 
 function sanitizeThreadMeta(thread) {
@@ -18,7 +37,7 @@ function sanitizeThreadMeta(thread) {
 
 function buildRecentMessages(messages, limit = 8) {
   return (Array.isArray(messages) ? messages : [])
-    .filter((message) => message && typeof message === 'object' && message.role !== 'tool')
+    .filter((message) => message && typeof message === 'object' && message.role !== 'tool' && message.role !== 'reasoning')
     .slice(-limit)
     .map((message) => ({
       id: message.id || '',
@@ -35,7 +54,7 @@ function buildRecentToolCalls(messages, limit = 5) {
       if (!message || typeof message !== 'object') return [];
       if (message.role === 'tool') return [message];
       return (Array.isArray(message.toolCalls) ? message.toolCalls : [])
-        .filter(item => item && !['userMessage', 'agentMessage', 'reasoning'].includes(item.type))
+        .filter(isVisibleToolItem)
         .map(item => ({ ...item, name: item.name || item.tool || item.type, input: item.input || item.arguments, result: item.result || item.output || item.diff || '' }));
     })
     .slice(-limit)
@@ -107,7 +126,7 @@ export function buildQuickFeedbackPayload({
   const latestChangedFiles = includeLogs ? buildLatestChangedFiles(toolCalls) : [];
   const editor = editorContext && typeof editorContext === 'object' ? editorContext : {};
   const rendererLogs = includeLogs
-    ? (Array.isArray(recentRendererLogs) ? recentRendererLogs.slice(-20) : [])
+    ? sanitizeLogEntries(Array.isArray(recentRendererLogs) ? recentRendererLogs.slice(-20) : [])
     : [];
   const feedbackId = `fb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -168,7 +187,7 @@ export function buildQuickFeedbackPayload({
       renderer: rendererLogs,
     },
     errors: {
-      latestUiError: includeLogs ? truncateText(uiError || '', 800) : '',
+      latestUiError: includeLogs ? truncateText(publicDiagnosticText(uiError || ''), 800) : '',
       latestRendererError: includeLogs
         ? findLatestLog(rendererLogs, (item) => item?.level === 'error' || item?.source === 'window-error' || item?.source === 'window-rejection')
         : null,
@@ -178,4 +197,48 @@ export function buildQuickFeedbackPayload({
     },
     attachments: includeScreenshot ? [{ kind: 'window-screenshot', label: '当前窗口截图', status: 'requested' }] : [],
   };
+}
+
+export function publicFeedbackPayload(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
+  const next = { ...payload };
+
+  const logs = payload.recentLogs;
+  if (logs && typeof logs === 'object' && !Array.isArray(logs)) {
+    next.recentLogs = { ...logs };
+    for (const key of ['renderer', 'mainProcess', 'codex']) {
+      if (Object.prototype.hasOwnProperty.call(logs, key)) {
+        next.recentLogs[key] = sanitizeLogEntries(logs[key]);
+      }
+    }
+  }
+
+  const errors = payload.errors;
+  if (errors && typeof errors === 'object' && !Array.isArray(errors)) {
+    next.errors = Object.fromEntries(Object.entries(errors).map(([key, entry]) => {
+      if (key === 'latestUiError') {
+        return [key, typeof entry === 'string' ? publicDiagnosticText(entry) : entry];
+      }
+      return [key, key.startsWith('latest') ? sanitizeLogEntry(entry) : entry];
+    }));
+  }
+
+  const chat = payload.chatContext;
+  if (chat && typeof chat === 'object' && !Array.isArray(chat)) {
+    next.chatContext = { ...chat };
+    if (Array.isArray(chat.recentMessages)) {
+      next.chatContext.recentMessages = chat.recentMessages
+        .filter((message) => !isNativeThinkingRecord(message))
+        .map((message) => (
+          message && typeof message === 'object' && !Array.isArray(message) && Array.isArray(message.toolCalls)
+            ? { ...message, toolCalls: message.toolCalls.map((item) => publicNativeItem(item)) }
+            : message
+        ));
+    }
+    if (Array.isArray(chat.recentToolCalls)) {
+      next.chatContext.recentToolCalls = chat.recentToolCalls.filter((item) => !isNativeThinkingRecord(item));
+    }
+  }
+
+  return next;
 }

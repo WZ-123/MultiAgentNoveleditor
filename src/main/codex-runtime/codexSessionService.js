@@ -1,6 +1,7 @@
 'use strict';
 
 const { cloneJson: clone } = require('../../domain/json.mjs');
+const { publicNativeItem, publicChatThread, publicRunRecord } = require('../../domain/nativeChatItems.mjs');
 const {MAX_PATCH_RESOURCES}=require('./limits');
 const {writingExecution,executionPrinciplesVersion}=require('./executionPrinciples');
 
@@ -192,8 +193,8 @@ function projectNotification(message, run) {
   if (method === 'turn/started') return { ...base, type: 'turn_started' };
   if (method === 'thread/tokenUsage/updated') return { ...base, type: 'token_usage', usage: clone(params.tokenUsage || null) };
   if (method === 'item/agentMessage/delta') return { ...base, type: 'text_delta', delta: String(params.delta || '') };
-  if (method === 'item/started') return { ...base, type: 'item_started', item: clone(params.item || null) };
-  if (method === 'item/completed') return { ...base, type: 'item_completed', item: clone(params.item || null) };
+  if (method === 'item/started') return { ...base, type: 'item_started', item: publicNativeItem(clone(params.item || null)) };
+  if (method === 'item/completed') return { ...base, type: 'item_completed', item: publicNativeItem(clone(params.item || null)) };
   if (method === 'turn/completed' || method === 'turn/failed') {
     const status = String(params.turn?.status || params.status || (method === 'turn/failed' ? 'failed' : 'completed'));
     if (status === 'interrupted' || status === 'cancelled') return { ...base, type: 'turn_interrupted' };
@@ -237,7 +238,7 @@ class CodexSessionService extends EventEmitter {
 
   async setExecutionMode({conversationId,novelId,executionMode}) {
     if(this.threadRuns.has(conversationId))throw contractError('请先停止当前任务再切换模式','chat_turn_active');
-    return chatHistory.setExecutionMode(conversationId,novelId,executionMode);
+    return publicChatThread(await chatHistory.setExecutionMode(conversationId,novelId,executionMode));
   }
 
   async getRoleplayRecord({runId,novelId,conversationId,offset=0}={}) {
@@ -582,7 +583,7 @@ class CodexSessionService extends EventEmitter {
     const known = this.runRecords.get(runId);
     if (known) {
       if (known.fingerprint !== fingerprint) return Promise.reject(contractError('相同运行 ID 的请求内容不同', 'run_identity_conflict'));
-      return this.startPromises.get(runId) || Promise.resolve(clone(known));
+      return this.startPromises.get(runId) || Promise.resolve(publicRunRecord(known));
     }
     const conversationId = String(request.conversationId || '');
     if (conversationId && (this.threadRuns.has(conversationId) || chatHistory.isBranchMutationPending(conversationId))) {
@@ -611,7 +612,7 @@ class CodexSessionService extends EventEmitter {
         if (durable.fingerprint !== record.fingerprint) throw contractError('相同运行 ID 的请求内容不同', 'run_identity_conflict');
         this.runRecords.set(runId, durable);
         if (this.threadRuns.get(conversationId) === runId) this.threadRuns.delete(conversationId);
-        return clone(durable);
+        return publicRunRecord(durable);
       }
       if (!String(payload.text || '').trim()) throw new Error('消息不能为空');
       if (payload.persistence === 'chat') {

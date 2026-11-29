@@ -2,6 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bot, Check, ChevronLeft, ChevronRight, Copy, MoreHorizontal, RotateCcw, MessageSquare, Pencil, Plus, Send, ShieldCheck, Square, Trash2, X } from 'lucide-react';
 import { ChatMarkdown } from '@/components/ChatMarkdown.jsx';
 import { mergeRunState, terminalRun, executionValidationDisplay } from '@/components/chatRunState.mjs';
+import { isVisibleToolItem } from '@/domain/nativeChatItems.mjs';
+
+function ToolRecordDetails({ items, className, limit }) {
+  const visibleItems = (Array.isArray(items) ? items : [])
+    .filter(isVisibleToolItem);
+  const displayedItems = limit ? visibleItems.slice(-limit) : visibleItems;
+  if (!displayedItems.length) return null;
+  return <details className={className}><summary>工具记录</summary>{displayedItems.map((item, i) => <div key={item.id || i}>{item.name || item.tool || item.type} · {displayItemStatus(item.status, item)}</div>)}</details>;
+}
 
 function TaskIntentDetails({ constraints }) {
   if(!constraints?.intentBinding||constraints.intentBinding.status!=='bound')return null;
@@ -637,7 +646,7 @@ export function AiChatPanel({ editorContext, onBeforeSendMessage, onOpenModelSet
                 {message.role === 'user' && <button data-testid="chat-message-edit-send" disabled={editBusy || preparing || !status.ready || !messageEdit.text.trim()} onClick={() => generateFrom(message, messageEdit.text)}>{preparing ? '发送中…' : '保存并发送'}</button>}
                 <button disabled={editBusy || preparing} onClick={() => changeMessageEdit(null)}>取消</button></div>
             </div> : message.role === 'assistant' ? <>{message.execution?.resultOrigin==='host_commit_receipt'&&<div data-testid="host-commit-receipt" className="mb-1 text-xs text-emerald-300">保存回执</div>}<ChatMarkdown content={message.text || ''} /><RoleplayProgress execution={{...message.execution,runId:message.runtimeTaskRunId}} novelId={novelId} conversationId={activeId}/><ExecutionResult execution={message.execution} />
-              {message.toolCalls?.some(item => !['userMessage', 'agentMessage', 'reasoning'].includes(item.type)) && <details className="mt-2 text-xs text-gray-400"><summary>工具记录</summary>{message.toolCalls.filter(item => !['userMessage', 'agentMessage', 'reasoning'].includes(item.type)).map((item, i) => <div key={item.id || i}>{item.name || item.tool || item.type} · {displayItemStatus(item.status, item)}</div>)}</details>}
+              <ToolRecordDetails items={message.toolCalls} className="mt-2 text-xs text-gray-400" />
             </> : <span className="whitespace-pre-wrap">{message.text}</span>}
             {messageEdit?.id !== message.id && <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-gray-300">
               {message.edited && <span>已编辑</span>}
@@ -654,7 +663,7 @@ export function AiChatPanel({ editorContext, onBeforeSendMessage, onOpenModelSet
             </div>}
           </div>
         </div>)}
-        {run?.items?.length > 0 && <details className="rounded border border-white/10 p-2 text-xs text-gray-400"><summary>工具记录</summary>{run.items.filter(item => !['userMessage', 'agentMessage'].includes(item.type)).slice(-8).map((item, i) => <div key={item.id || i}>{item.name || item.tool || item.type} · {displayItemStatus(item.status, item)}</div>)}</details>}
+        <ToolRecordDetails items={run?.items} className="rounded border border-white/10 p-2 text-xs text-gray-400" limit={8} />
         <RoleplayProgress execution={run} novelId={novelId} conversationId={activeId}/>
         {!confirmation && run?.candidateReview && <CandidateReview review={run.candidateReview} />}
         {run?.text && <div data-testid="codex-streaming-message" className="rounded-2xl bg-white/[0.06] p-3 text-sm"><ChatMarkdown content={run.text} /></div>}

@@ -42,7 +42,18 @@ async function main() {
   assert.equal(await restart, secondClient); assert.notEqual(secondClient, firstClient);
   children[0].emit('error', new Error('late old child error'));
   assert.equal(manager.client, secondClient, 'late child events cannot invalidate replacement');
+  const stderrMarker = 'PRIVATE_RUNTIME_STDERR_MARKER';
+  const pendingRequest = secondClient.request('fixture/pending', {});
+  children[1].stderr.write(stderrMarker + '\n');
   children[1].emit('close', 1, null);
+  await assert.rejects(pendingRequest, error => {
+    assert.equal(error.code, 'runtime_interrupted');
+    assert.ok(!String(error.message).includes(stderrMarker), 'public interruption error must not expose raw stderr');
+    const serializedDetails = JSON.stringify(error.details ?? {});
+    assert.ok(!serializedDetails.includes(stderrMarker), 'serialized interruption details must not expose raw stderr');
+    return true;
+  });
+  assert.equal(children[1].stderr.readableFlowing, true, 'child stderr must remain drained after runtime failure');
 
   let release;
   const readable = new PassThrough(), writable = new PassThrough(); let writes = '';

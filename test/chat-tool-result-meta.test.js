@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { parseToolResultMeta } from '../src/components/chatToolResultMeta.mjs';
+import { parseToolResultMeta } from '../src/domain/chatToolResultMeta.mjs';
 
 function test(name, fn) {
   try {

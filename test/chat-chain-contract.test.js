@@ -59,6 +59,20 @@ async function main() {
   service._startNativeTurn = nativeStart;
   const retry = await service.startTurn({ ...payload, runId: 'retry', userMessageId: 'retry-user' });
   assert.equal((await history.getThread(t.id)).messages.filter(m => m.id === 'retry-user').length, 1);
+  const projectedEvents = [];
+  const recordProjectedEvent = event => projectedEvents.push(event);
+  service.on('event', recordProjectedEvent);
+  const nativeReasoning = { id: 'reasoning-active', type: 'reasoning', summary: ['PRIVATE_FIXTURE'], content: ['PRIVATE_FIXTURE'] };
+  await service._onNotification({ method: 'item/completed', params: { threadId: 'native-thread', turnId: retry.turnId, item: nativeReasoning } });
+  await service._onNotification({ method: 'item/agentMessage/delta', params: { threadId: 'native-thread', turnId: retry.turnId, delta: '公开回复' } });
+  const activeState = await service.getRunState({ runId: retry.runId });
+  const activeConversation = await service.getConversationState({ conversationId: t.id });
+  for (const projection of [activeState, activeConversation, projectedEvents]) {
+    assert.equal(JSON.stringify(projection).includes('PRIVATE_FIXTURE'), false);
+  }
+  assert.ok(activeState.text.includes('公开回复'), 'visible agent commentary remains a positive control');
+  assert.ok(JSON.stringify(projectedEvents).includes('公开回复'));
+  service.off('event', recordProjectedEvent);
   const storeRun = history.saveRunMessage;
   let failTerminalOnce = true;
   history.saveRunMessage = async (...args) => {
@@ -109,10 +123,36 @@ async function main() {
   assert.deepEqual(editedThread.messages.find(m => m.id === editedHistoryMessage.id).execution, editedHistoryMessage.execution, 'editing text must preserve host execution evidence');
   await service.dispose();
   const journal = require('../src/main/store/chatRuns');
+  const finishedPlain = await journal.get('plain');
+  await journal.save({ ...finishedPlain, items: [
+    { id: 'old-reason', type: 'reasoning', summary: ['PRIVATE_LEGACY_RETRY'], content: ['PRIVATE_LEGACY_RETRY'] },
+    { id: 'old-tool', type: 'mcpToolCall', server: 'mana', tool: 'read_resource', status: 'completed', arguments: { resourceRef: 'character:a' } }
+  ] });
+  const replay = new CodexSessionService();
+  let replayNativeStarts = 0;
+  replay._startNativeTurn = async () => { replayNativeStarts++; return { turn: { id: 'unexpected-native-turn' } }; };
+  const plainRequest = { ...payload, runId: 'plain', userMessageId: 'plain-user' };
+  const coldReplay = await replay.startTurn(plainRequest);
+  const warmReplay = await replay.startTurn(plainRequest);
+  assert.equal(coldReplay.runId, 'plain');
+  assert.equal(warmReplay.runId, coldReplay.runId);
+  for (const result of [coldReplay, warmReplay]) {
+    assert.ok(!JSON.stringify(result).includes('PRIVATE_LEGACY_RETRY'));
+    assert.ok(result.items.some(item => item.id === 'old-tool'), 'idempotent replies must preserve visible tools');
+  }
+  assert.equal(replayNativeStarts, 0);
+  await assert.rejects(replay.startTurn({ ...plainRequest, text: '不同内容' }), e => e.code === 'run_identity_conflict');
+  await replay.dispose();
   await journal.save({ schemaVersion: 1, runId: 'crashed', conversationId: t.id, novelId: a.id, persistence: 'chat',
     userMessageId: 'plain-user', messageStored: true, status: 'waiting-approval', version: 5,
     startedAt: new Date().toISOString(), text: '崩溃前检查点', items: [], savedResources: [], confirmation: { confirmationId: 'expired' } });
+  await journal.save({ schemaVersion: 1, runId: 'archived-reasoning', conversationId: t.id, novelId: a.id, persistence: 'chat',
+    userMessageId: 'plain-user', messageStored: true, status: 'completed', version: 1,
+    startedAt: new Date().toISOString(), text: '历史公开回复', items: [{ ...nativeReasoning, id: 'reasoning-archived' }], savedResources: [] });
   const recovered = new CodexSessionService();
+  const archivedState = await recovered.getRunState({ runId: 'archived-reasoning' });
+  assert.equal(archivedState.text, '历史公开回复');
+  assert.equal(JSON.stringify(archivedState).includes('PRIVATE_FIXTURE'), false);
   const crashState = await recovered.getRunState({ runId: 'crashed' });
   assert.equal(crashState.status, 'interrupted');
   assert.equal(crashState.confirmation, null);
@@ -121,6 +161,29 @@ async function main() {
   assert.equal((await history.getThread(t.id)).messages.find(m => m.runtimeTaskRunId === 'crashed').text, '崩溃前检查点');
   await assert.rejects(recovered.resolveConfirmation({ runId: 'crashed', confirmationId: 'expired', accept: true }), /过期|不存在|失效/u);
   await recovered.dispose();
+  const oldThread = await history.createThread({ title: '旧版对话', novelId: a.id });
+  const oldPath = path.join(process.env.MANA_USER_DATA_ROOT, 'chat-threads', `${oldThread.id}.json`);
+  const {publicChatThread} = require('../src/domain/nativeChatItems.mjs');
+  const genuineTool = {type: 'mcpToolCall', id: 'synthetic-tool-1', name: 'synthetic_echo'};
+  const oldUser = history.createMessage({
+    role: 'user', text: '旧问题', parentId: oldThread.currentNodeId,
+  });
+  const oldAssistant = history.createMessage({
+    role: 'assistant', text: '旧回答', parentId: oldUser.id, toolCalls: [nativeReasoning, genuineTool],
+  });
+  const oldRaw = { ...oldThread, currentNodeId: oldAssistant.id, messages: [oldUser, oldAssistant] };
+  await fs.writeFile(oldPath, JSON.stringify(oldRaw));
+  const oldBytes = await fs.readFile(oldPath, 'utf8');
+  const oldView = publicChatThread(await history.getThreadView(await history.getThread(oldThread.id)));
+  assert.deepEqual(oldView.messages.map(message => message.text), ['旧问题', '旧回答']);
+  assert.deepEqual(oldView.branch.map(message => message.text), ['旧问题', '旧回答']);
+  for (const viewMessages of [oldView.messages, oldView.branch]) {
+    const assistant = viewMessages.find(message => message.id === oldAssistant.id);
+    assert.equal(assistant?.text, '旧回答');
+    assert.equal(assistant?.toolCalls?.some(toolCall => toolCall.id === genuineTool.id), true);
+    assert.equal(JSON.stringify(viewMessages).includes('PRIVATE_FIXTURE'), false);
+  }
+  assert.equal(await fs.readFile(oldPath, 'utf8'), oldBytes, 'old chat reads must not rewrite raw history');
 
   for (const thread of await history.listThreads()) await history.deleteThread(thread.id);
   const quotaThreads = [];

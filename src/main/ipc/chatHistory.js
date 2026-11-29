@@ -4,6 +4,7 @@ const { ipcMain } = require('electron');
 const chatHistory = require('../store/chatHistory');
 const appConfig = require('../store/appConfig');
 const { getCodexSessionService } = require('../codex-runtime');
+const { publicChatThread } = require('../../domain/nativeChatItems.mjs');
 
 function assertThreadMutable(threadId) {
   const service = getCodexSessionService();
@@ -16,7 +17,7 @@ function assertThreadMutable(threadId) {
 function safeIpc(handler) {
   return async (event, ...args) => {
     try {
-      return { ok: true, value: await handler(event, ...args) };
+      return { ok: true, value: publicChatThread(await handler(event, ...args)) };
     } catch (err) {
       console.error('[chatHistory ipc]', err);
       return { ok: false, error: err.message || String(err) };

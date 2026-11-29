@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { buildQuickFeedbackPayload } from '../src/components/chatFeedbackPayload.mjs';
+import { buildQuickFeedbackPayload } from '../src/domain/chatFeedbackPayload.mjs';
 
 function test(name, fn) {
   try {
@@ -126,4 +126,76 @@ test('CFP4_context_mode_bounds_messages_and_includes_native_tool_records', () =>
   assert.equal(payload.chatContext.recentToolCalls.length, 6);
   assert.equal(payload.chatContext.recentToolCalls[5].name, 'fileChange');
   assert.ok(payload.chatContext.recentMessages.every(message => message.text.length <= 503));
+});
+
+test('CFP6_native_reasoning_and_structured_diagnostics_never_leak', () => {
+  const secret = 'CFP5_PRIVATE_NATIVE_REASONING_9f3a';
+  const item = {id:'reasoning-1', type:'reasoning', summary:[{type:'summary_text', text:secret}]};
+  const error = new Error(JSON.stringify(item));
+  error.stack = 'Error: '+JSON.stringify(item)+'\n    at runtime';
+  const safeDelta = 'CFP5_SAFE_AGENT_DELTA';
+  const plainText = 'CFP5_SAFE_PLAIN_TEXT';
+  const publicStack = 'Error: '+JSON.stringify({error:'public-stack-fixture'})+'\n    at synthetic.js:1:1';
+  const publicWarning = 'CFP6_PUBLIC_WARNING';
+  const nativeWarning = 'CFP6_NATIVE_WARNING';
+  const values = [
+    item, {item}, [item],
+    {method:'turn/completed', params:{turn:{items:[item]}}},
+    {method:'item/reasoning/summaryTextDelta', params:{itemId:item.id, delta:secret}},
+    {type:'response.reasoning_text.done', item_id:item.id, text:secret},
+    'native event '+JSON.stringify(item)+' more',
+    '[codex] '+JSON.stringify({item}).slice(0,-1),
+    error.stack,
+    publicStack,
+    {method:'item/agentMessage/delta', params:{itemId:'message-1', delta:safeDelta}},
+    plainText,
+  ];
+  const logs = values.map(v => ({source:'renderer-console', level:'error', message:typeof v==='string'?v:JSON.stringify(v)}));
+  logs.push(
+    {source:'renderer-console', level:'warn', message:publicWarning},
+    {source:'native', level:'warn', message:nativeWarning},
+  );
+  const payload = buildQuickFeedbackPayload({includeLogs:true, recentRendererLogs:logs, uiError:JSON.stringify({item})});
+  const serialized = JSON.stringify(payload);
+  assert.ok(!serialized.includes(secret), 'private reasoning must not leak anywhere');
+  assert.ok(serialized.includes(safeDelta), 'safe agent deltas must survive');
+  assert.ok(serialized.includes(plainText), 'ordinary diagnostics must survive');
+  assert.ok(serialized.includes('public-stack-fixture'), 'ordinary structured error stacks must survive');
+  assert.ok(serialized.includes('at synthetic.js:1:1'), 'ordinary error stack frames must survive');
+  assert.ok(serialized.includes(publicWarning), 'public warnings must survive');
+  assert.ok(serialized.includes(nativeWarning), 'native warnings must survive');
+});
+
+test('CFP5_native_reasoning_and_structured_diagnostics_never_leak', () => {
+  const marker = 'PRIVATE_REASONING_MARKER';
+  const item = {
+    type: 'reasoning', id: 'p', content: [{ type: 'text', text: marker }],
+    summary: [{ type: 'summary_text', text: marker }], encrypted_content: marker,
+  };
+  const prose = '作者原文里的 reasoning 一词必须按普通正文保留。';
+  const commentary = '我会先读取章节，再说明可修改的位置。';
+  const tool = { type: 'toolCall', id: 'native-tool-1', name: 'read_chapter', input: { chapterName: 'chapter-001.md' } };
+  const log = (timestamp, message, level = 'error') => ({ timestamp, level, source: 'renderer-console', message });
+  const input = {
+    issueTitle: '原生诊断信息脱敏', status: 'idle',
+    messages: [
+      { id: 'author-1', role: 'user', text: prose, timestamp: 1 },
+      { id: 'assistant-1', role: 'assistant', text: commentary, timestamp: 2, toolCalls: [item, tool] },
+    ],
+    recentRendererLogs: [
+      log('2026-05-15T00:00:01.000Z', 'renderer warning retained', 'warn'),
+      log('2026-05-15T00:00:02.000Z', JSON.stringify(item)),
+      log('2026-05-15T00:00:03.000Z', JSON.stringify({ method: 'item/completed', params: { item } })),
+    ],
+  };
+  const withLogs = buildQuickFeedbackPayload({ ...input, includeLogs: true });
+  assert.ok(!JSON.stringify(withLogs).includes(marker));
+  assert.ok(withLogs.errors.latestRendererError?.message);
+  assert.ok(!withLogs.errors.latestRendererError.message.includes(marker));
+  assert.ok(withLogs.chatContext.recentMessages.some(message => message.text === prose));
+  assert.ok(withLogs.chatContext.recentMessages.some(message => message.text === commentary));
+  assert.ok(withLogs.chatContext.recentToolCalls.some(call => call.name === 'read_chapter'));
+  assert.ok(withLogs.recentLogs.renderer.some(entry => entry.message === 'renderer warning retained'));
+  const withoutLogs = buildQuickFeedbackPayload({ ...input, includeLogs: false });
+  assert.ok(!JSON.stringify(withoutLogs).includes(marker) && withoutLogs.recentLogs.renderer.length === 0);
 });

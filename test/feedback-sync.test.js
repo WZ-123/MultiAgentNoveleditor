@@ -263,6 +263,50 @@ test('FS11_manualRetry_countsConnectionFailureFromResetCount', async () => {
   assert.equal(offline.connectionAttempts, 1);
 });
 
+test('FS17_rendererLogPolicy_preservesPayloadAcrossRetryAndScheduledSync', async () => {
+  const { RelayClient } = require('../src/main/sync/relayClient');
+  const privateMarker = 'PRIVATE_STRUCTURED_RENDERER_REASONING_FS17', publicMarker = 'PUBLIC_ORDINARY_RENDERER_LOG_FS17';
+  const serializedReasoning = JSON.stringify({ type: 'reasoning', text: privateMarker });
+  const cases = ['retry', 'scheduled'].map((mode) => ({ id: `fb-test-sync-17-${mode}`, mode }));
+  const captured = new Map();
+  const originalCreateRecord = RelayClient.prototype.createRecord;
+  RelayClient.prototype.createRecord = async (feedbackId, fields) => {
+    captured.set(feedbackId, { fields });
+    return { recordId: `remote-${feedbackId}` };
+  };
+  try {
+    for (const testCase of cases) {
+      await feedbackOutbox.submitFeedback({
+        feedbackId: testCase.id,
+        userInput: { issueTitle: 'sample', feedbackMode: 'context-with-logs' },
+        recentLogs: { renderer: [] },
+      });
+      const recordPath = feedbackOutbox.feedbackPath(testCase.id);
+      const seeded = JSON.parse(await fs.readFile(recordPath, 'utf8'));
+      seeded.payload.recentLogs.renderer = [
+        { level: 'info', source: 'renderer', message: serializedReasoning },
+        { level: 'info', source: 'renderer', message: publicMarker },
+      ];
+      await fs.writeFile(recordPath, JSON.stringify(seeded, null, 2));
+      const sessionManager = {
+        async getRelayBaseUrl() { return 'http://127.0.0.1:1'; },
+        async getAccessToken() { throw Error('disabled'); },
+      };
+      const worker = new FeedbackSyncWorker({ sessionManager });
+      if (testCase.mode === 'retry') await worker.retryRecord(testCase.id);
+      else await worker._processRecord(await feedbackOutbox.getRecord(testCase.id));
+      const { fields } = captured.get(testCase.id);
+      assert.equal(String(fields.payloadJson).includes(privateMarker), false);
+      assert.ok(String(fields.payloadJson).includes(publicMarker));
+      const persisted = JSON.parse(await fs.readFile(recordPath, 'utf8'));
+      assert.deepEqual(persisted.payload, seeded.payload);
+      assert.equal((await feedbackOutbox.getRecord(testCase.id)).syncStatus, 'sent');
+    }
+  } finally {
+    RelayClient.prototype.createRecord = originalCreateRecord;
+  }
+});
+
 test('FS12_staleScanRecord_doesNotOverwriteSentRecordOnConfigFailure', async () => {
   const feedbackId = 'fb-test-sync-12';
   await feedbackOutbox.submitFeedback({

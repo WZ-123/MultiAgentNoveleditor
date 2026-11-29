@@ -1,3 +1,5 @@
+import { publicDiagnosticText } from '../domain/chatDiagnostics.mjs';
+
 const MAX_RENDERER_LOGS = 80;
 const STORE_KEY = '__manaRecentRendererLogs';
 const INSTALL_KEY = '__manaRecentRendererLogsInstalled';
@@ -6,16 +8,6 @@ function truncateText(value, limit = 1800) {
   const text = typeof value === 'string' ? value : value == null ? '' : String(value);
   if (!text || text.length <= limit) return text;
   return `${text.slice(0, limit)}...`;
-}
-
-function serializeValue(value) {
-  if (typeof value === 'string') return value;
-  if (value instanceof Error) return truncateText(value.stack || value.message || String(value));
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
 }
 
 function getStore() {
@@ -33,7 +25,7 @@ function appendEntry(level, message, source = 'renderer') {
     timestamp: new Date().toISOString(),
     level,
     source,
-    message: truncateText(message),
+    message: truncateText(publicDiagnosticText(message)),
   });
   if (entries.length > MAX_RENDERER_LOGS) {
     entries.splice(0, entries.length - MAX_RENDERER_LOGS);
@@ -48,7 +40,7 @@ export function installRecentRendererLogCapture() {
     const original = console[level];
     console[level] = (...args) => {
       try {
-        appendEntry(level, args.map((arg) => serializeValue(arg)).join(' '), 'renderer-console');
+        appendEntry(level, args.map((arg) => publicDiagnosticText(arg)).join(' '), 'renderer-console');
       } catch {}
       return original.apply(console, args);
     };
@@ -59,7 +51,7 @@ export function installRecentRendererLogCapture() {
   });
 
   window.addEventListener('unhandledrejection', (event) => {
-    appendEntry('error', `UnhandledRejection: ${serializeValue(event.reason)}`, 'window-rejection');
+    appendEntry('error', `UnhandledRejection: ${publicDiagnosticText(event.reason)}`, 'window-rejection');
   });
 }
 

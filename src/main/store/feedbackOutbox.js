@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const { paths, generateId } = require('./paths');
 const { writeJson } = require('./jsonStore');
+const { publicFeedbackPayload } = require('../../domain/chatFeedbackPayload.mjs');
 
 const mutationQueue = createSerialQueue();
 function securityError(message, code = 'feedback_path_invalid') {
@@ -145,7 +146,7 @@ async function writeAttachments(feedbackId, attachments, createdFiles) {
 }
 
 async function submitFeedbackRecorded(payload, options = {}) {
-  const enriched = enrichPayload(payload);
+  const enriched = enrichPayload(publicFeedbackPayload(payload));
   const feedbackId = enriched.feedbackId == null || enriched.feedbackId === '' ? generateId('fb') : validateFeedbackId(enriched.feedbackId);
   const file = feedbackPath(feedbackId);
   const index = await readIndex();
@@ -226,10 +227,15 @@ async function readRecord(feedbackId) {
   return record;
 }
 
+function publicRecord(record) {
+  if (!record || !Object.prototype.hasOwnProperty.call(record, 'payload')) return record;
+  return { ...record, payload: publicFeedbackPayload(record.payload) };
+}
+
 async function getRecord(feedbackId) {
   validateFeedbackId(feedbackId);
   await mutationQueue.settled();
-  return readRecord(feedbackId);
+  return publicRecord(await readRecord(feedbackId));
 }
 
 async function updateSyncMetaRecorded(feedbackId, patch) {
@@ -273,7 +279,7 @@ async function updateSyncMetaRecorded(feedbackId, patch) {
     }
   }
 
-  return next;
+  return publicRecord(next);
 }
 
 function updateSyncMeta(feedbackId, patch) {

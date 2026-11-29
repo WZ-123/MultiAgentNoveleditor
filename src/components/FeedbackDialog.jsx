@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { buildQuickFeedbackPayload } from './chatFeedbackPayload.mjs';
+import { buildQuickFeedbackPayload } from '../domain/chatFeedbackPayload.mjs';
 import { getRecentRendererLogs } from './recentRendererLogs.mjs';
 
 const buttonClass = 'rounded border border-white/20 px-3 py-2 text-sm disabled:opacity-50';

@@ -1,5 +1,7 @@
 'use strict';
 
+const { publicDiagnosticText } = require('../../domain/chatDiagnostics.mjs');
+
 const MAX_ENTRIES = 200;
 const MAX_MESSAGE_LENGTH = 2400;
 
@@ -10,18 +12,6 @@ function truncateText(value, limit = MAX_MESSAGE_LENGTH) {
   const text = typeof value === 'string' ? value : value == null ? '' : String(value);
   if (!text || text.length <= limit) return text;
   return `${text.slice(0, limit)}...`;
-}
-
-function serializeValue(value) {
-  if (typeof value === 'string') return value;
-  if (value instanceof Error) {
-    return truncateText(value.stack || value.message || String(value));
-  }
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
 }
 
 function inferSource(message) {
@@ -36,7 +26,7 @@ function appendEntry({ level = 'info', source = 'main', message = '' }) {
     timestamp: new Date().toISOString(),
     level,
     source,
-    message: truncateText(message),
+    message: truncateText(publicDiagnosticText(message)),
   };
   entries.push(entry);
   if (entries.length > MAX_ENTRIES) {
@@ -46,7 +36,7 @@ function appendEntry({ level = 'info', source = 'main', message = '' }) {
 }
 
 function captureConsole(level, args) {
-  const message = truncateText((args || []).map((arg) => serializeValue(arg)).join(' '));
+  const message = truncateText((args || []).map((arg) => publicDiagnosticText(arg)).join(' '));
   appendEntry({
     level,
     source: inferSource(message),
@@ -83,7 +73,7 @@ function installConsoleCapture() {
       appendEntry({
         level: 'error',
         source: 'main',
-        message: truncateText(`UnhandledRejection: ${serializeValue(reason)}`),
+        message: truncateText(`UnhandledRejection: ${publicDiagnosticText(reason)}`),
       });
     } catch {}
   });

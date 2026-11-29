@@ -1,13 +1,14 @@
 'use strict';
 
 const { cloneJson: clone } = require('../../domain/json.mjs');
+const { publicRunRecord } = require('../../domain/nativeChatItems.mjs');
 const chatRuns = require('../store/chatRuns');
 const chatHistory = require('../store/chatHistory');
 const novels = require('../store/novels');
 const { saveProgress } = require('./writingProgress');
 const TERMINAL = new Set(['completed', 'failed', 'interrupted']);
 function presentRecord(service, record) {
-  const snapshot = clone(record || null);
+  const snapshot = publicRunRecord(record);
   // A terminal journal write precedes releasing the host reservation. During
   // that interval clients must keep controls locked, even after a history event.
   if (snapshot && TERMINAL.has(snapshot.status) && service.threadRuns.get(String(snapshot.conversationId)) === snapshot.runId) snapshot.status = 'finalizing';
@@ -89,7 +90,7 @@ module.exports = {
       if (event.type === 'confirmation_requested') {
         record.status = 'waiting-approval'; record.confirmation = clone(event);
       } else if (event.type === 'turn_started' && record.status === 'starting') record.status = 'running';
-      event = { ...event, novelId: record.novelId, version: record.version, runState: clone(record) };
+      event = { ...event, novelId: record.novelId, version: record.version, runState: publicRunRecord(record) };
     }
     return this.emit('event', event);
   },

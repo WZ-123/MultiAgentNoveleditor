@@ -107,7 +107,6 @@ class CodexProcessManager extends EventEmitter {
     this.codexHome = null;
     this.runDirectory = null;
     this.workspacesDirectory = null;
-    this.stderrTail = '';
     this.handledChildren = new WeakSet();
     this.childSessions = new WeakMap();
   }
@@ -161,7 +160,6 @@ class CodexProcessManager extends EventEmitter {
       XDG_DATA_HOME: path.join(this.codexHome, 'xdg-data'),
     });
     this.stopping = false;
-    this.stderrTail = '';
     this.child = this.spawnImpl(binary, [...(target.appServerArgs || []), '--listen', 'stdio://', '--strict-config',
       ...Object.entries(this.providerConfig).flatMap(([key, value]) => ['-c', `${key}=${tomlValue(value)}`]),
       ...(this.identityOnly?['-c',`model_catalog_json=${tomlString(this.identityModelCatalogPath)}`,'-c','features.apply_patch_freeform=false','-c','features.multi_agent=false','-c','features.multi_agent_v2=false','-c','features.code_mode=false']:[])], {
@@ -171,8 +169,7 @@ class CodexProcessManager extends EventEmitter {
       windowsHide: true,
       detached: process.platform !== 'win32',
     });
-    this.child.stderr?.setEncoding?.('utf8');
-    this.child.stderr?.on('data', (chunk) => { this.stderrTail = `${this.stderrTail}${String(chunk || '')}`.slice(-16_384); });
+    this.child.stderr?.resume?.();
     this.client = new JsonRpcClient({
       readable: this.child.stdout,
       writable: this.child.stdin,
@@ -196,7 +193,7 @@ class CodexProcessManager extends EventEmitter {
     this.client.on('protocolError', (error) => this.emit('protocolError', error));
     this.client.on('serverRequestRejected', (event) => this.emit('serverRequestRejected', event));
     child.once('error', (error) => this._handleExit(child, error));
-    child.once('close', (code, signal) => this._handleExit(child, contractError(`Codex App Server exited (code=${code ?? 'null'}, signal=${signal || 'none'})`, 'runtime_interrupted', { stderr: this.stderrTail })));
+    child.once('close', (code, signal) => this._handleExit(child, contractError(`Codex App Server exited (code=${code ?? 'null'}, signal=${signal || 'none'})`, 'runtime_interrupted')));
     let initialized;
     try {
       initialized = await client.request('initialize', {
