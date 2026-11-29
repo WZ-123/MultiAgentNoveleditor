@@ -177,10 +177,11 @@ async function main() {
   assert.ok(partialLimit < beforePartial.totalBytes, 'partial-write fixture must really overflow the cap');
   const quotaIndexPath = path.join(quotaDir, 'index.json');
   await fs.stat(quotaIndexPath);
+  const canonicalQuotaIndexPath = await fs.realpath(quotaIndexPath);
   const originalRename = fs.rename;
   let injectedIndexFailure = false;
   fs.rename = async (source, destination) => {
-    if (!injectedIndexFailure && path.resolve(destination) === quotaIndexPath) {
+    if (!injectedIndexFailure && path.resolve(destination) === canonicalQuotaIndexPath) {
       injectedIndexFailure = true;
       const error = new Error('injected partial index write');
       error.code = 'EIO';
@@ -232,7 +233,17 @@ async function main() {
   let overlapQuota;
   try {
     overlapQuota = history.enforceQuota(overlapLimit);
-    await overlapGuardEntered;
+    let overlapGuardTimeout;
+    await Promise.race([
+      overlapGuardEntered,
+      overlapQuota.then(
+        () => assert.fail('enforceQuota resolved before entering the overlap guard'),
+        error => assert.fail(`enforceQuota rejected before entering the overlap guard: ${error}`)
+      ),
+      new Promise((_, reject) => {
+        overlapGuardTimeout = setTimeout(() => reject(new Error('timed out waiting for the overlap guard')), 1000);
+      }),
+    ]).finally(() => clearTimeout(overlapGuardTimeout));
     await history.deleteThread(overlapB.id);
     const duringOverlap = await history.getStorageStats();
     assert.ok(duringOverlap.totalBytes <= overlapTarget, 'the explicit deletion must make another deletion unnecessary');
@@ -244,7 +255,7 @@ async function main() {
   } finally {
     releaseOverlapGuard();
     history.setBranchMutationGuard(null);
-    if (overlapQuota) await overlapQuota;
+    if (overlapQuota) overlapQuota.catch(() => {});
     for (const thread of await history.listThreads()) await history.deleteThread(thread.id);
   }
 
