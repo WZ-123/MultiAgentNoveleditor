@@ -7,6 +7,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { parseArgs } = require('./prepare-codex-runtime');
 const { verify } = require('./verify-codex-runtime-package');
+const { verifyAsar } = require('./verify-package');
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -84,6 +85,7 @@ async function run(options = {}) {
   for (const runtimeRoot of runtimeRoots) {
     const receipt = JSON.parse(fs.readFileSync(path.join(runtimeRoot, 'install-receipt.json'), 'utf8'));
     if (receipt.target !== expectedTarget) continue;
+    verifyAsar(path.dirname(runtimeRoot));
     const result = await verify({
       root: runtimeRoot,
       launch: options.launch === 'false' ? 'false' : 'true',

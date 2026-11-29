@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const { assessMacSignature } = require('../scripts/verify-packaged-codex-runtime');
 const { assessDeepSignature } = require('../scripts/verify-release-package');
+const { verifyAsarFileList } = require('../scripts/verify-package');
 
 function info({ ok = true, teamId = '', authority = '' } = {}) {
   return { ok, teamId, authority, output: `TeamIdentifier=${teamId}` };
@@ -33,6 +34,30 @@ function run() {
   );
   assert.equal(release.signed, true);
   assert.equal(release.teamId, 'MANA_TEAM');
+
+  const rendererOnly = [
+    '/main.js',
+    '/preload.js',
+    '/dist/index.html',
+    '/dist/assets',
+    '/dist/assets/nested/renderer.js',
+    '/mcp-server-entry.js',
+    '/src/main/codex-runtime/codexSessionService.js',
+    '/src/main/mcp/mutationService.js',
+    '/node_modules/json5/package.json',
+  ];
+  assert.equal(verifyAsarFileList(rendererOnly).fileCount, rendererOnly.length, 'nested Vite renderer assets must be accepted');
+  for (const nestedOutput of [
+    '/dist/mac-arm64/Electron.app/Contents/Resources/app.asar',
+    '/dist/linux-unpacked/resources/app.asar',
+    '/dist/win-unpacked/resources/app.asar',
+  ]) {
+    assert.throws(
+      () => verifyAsarFileList([...rendererOnly, nestedOutput]),
+      /outside the renderer allowlist/u,
+      `nested builder output must be rejected: ${nestedOutput}`
+    );
+  }
   console.log('TEST_PASS codex-package-signature-regression');
 }
 

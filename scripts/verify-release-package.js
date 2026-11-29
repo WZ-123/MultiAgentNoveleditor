@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const asar = require('@electron/asar');
+const { verifyAsar } = require('./verify-package');
 const { validateReleasePublicConfig } = require('../src/main/release/publicConfig');
 const { detectArchitecture } = require('./verify-codex-runtime-package');
 const { containingApp, findRuntimeRoots, signatureInfo, verifyMacSignature } = require('./verify-packaged-codex-runtime');
@@ -85,35 +85,6 @@ function verifyPublicConfig(resourcesRoot) {
   assert.ok(config.jwks.keys.length >= 2, 'release JWKS must carry active and next public keys');
   assert.equal(config.jwks.keys.some((key) => key.d), false, 'release JWKS contains a private key');
   return { relayOrigin: new URL(config.relayBaseUrl).origin, keyIds: config.jwks.keys.map((key) => key.kid).sort() };
-}
-
-function verifyAsar(resourcesRoot) {
-  const appAsar = path.join(resourcesRoot, 'app.asar');
-  assert.ok(fs.existsSync(appAsar), 'app.asar is missing');
-  const files = asar.listPackage(appAsar).map((file) => file.replaceAll('\\', '/'));
-  const required = [
-    '/main.js',
-    '/preload.js',
-    '/dist/index.html',
-    '/mcp-server-entry.js',
-    '/src/main/codex-runtime/codexSessionService.js',
-    '/src/main/mcp/mutationService.js',
-  ];
-  for (const file of required) assert.ok(files.includes(file), `ASAR is missing ${file}`);
-  const forbidden = files.filter((file) => (
-    file.startsWith('/test/')
-    || file.startsWith('/scripts/')
-    || file.startsWith('/knowledge-base/')
-    || file.startsWith('/qa-screenshots/')
-    || file.includes('/.dev.vars')
-    || file.includes('/src/main/runtime/')
-    || file.includes('/src/main/harness-v3/')
-    || file.includes('/src/main/responses-gateway/')
-    || file.includes('/src/main/domain-runtime/')
-    || /fault[-_]?injection/iu.test(file)
-  ));
-  assert.deepEqual(forbidden, [], `ASAR contains development-only files: ${forbidden.join(', ')}`);
-  return { appAsar, fileCount: files.length };
 }
 
 function appExecutable(resourcesRoot, platform, arch) {
