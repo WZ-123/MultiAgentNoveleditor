@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { finished } = require('node:stream/promises');
 const asar = require('@electron/asar');
 const { assessMacSignature } = require('../scripts/verify-packaged-codex-runtime');
 const { assessDeepSignature } = require('../scripts/verify-release-package');
@@ -142,7 +143,7 @@ async function createArchive(temporaryRoot, caseName, omit = []) {
   for (const relativePath of omit) {
     fs.rmSync(path.join(source, ...relativePath.split('/')), { recursive: true, force: true });
   }
-  await asar.createPackage(source, appAsar);
+  await finished(await asar.createPackage(source, appAsar));
   return { appAsar, resourcesRoot };
 }
 
