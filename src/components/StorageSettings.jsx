@@ -87,7 +87,7 @@ export function StorageSettings() {
   return (
     <div className="text-xs space-y-4 max-w-xl">
       <p className="text-gray-500">
-        配置对话历史与离线操作日志的存储上限。超出上限时，最久远的记录会被自动删除，直到实际占用低于设定值的 90%。
+        配置对话历史与离线操作日志的存储上限。超出上限时，最久远的记录会被自动删除，直到实际占用不高于设定值的 90%。
       </p>
 
       {/* Chat History Quota */}

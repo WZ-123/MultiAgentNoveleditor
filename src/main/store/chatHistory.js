@@ -24,6 +24,7 @@ const { readJson, writeJson } = require('./jsonStore');
 const clientEvents = require('../events/clientEvents');
 const tree = require('./chatTree');
 const lockfile = require('proper-lockfile');
+const { getQuotaTarget } = require('./storageQuota');
 
 const THREADS_DIR = 'chat-threads';
 const INDEX_FILE = 'index.json';
@@ -238,17 +239,21 @@ async function deleteThread(threadId, beforeDelete) {
   });
 }
 
-async function deleteThreadFile(threadId) {
-  const novelId = await withIndexLock(async index => {
+async function deleteThreadFile(threadId, chooseDelete) {
+  const result = await withIndexLock(async index => {
     const entry = index.threads.find(item => item.id === threadId);
+    const decision = chooseDelete ? await chooseDelete() : 'delete';
+    if (decision !== 'delete') return { decision };
     try { await fs.unlink(threadPath(threadId)); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
     index.threads = index.threads.filter(item => item.id !== threadId);
     await _writeIndex(index);
-    return entry?.novelId;
+    return { decision, novelId: entry?.novelId };
   });
-  _emitChange({ type: 'delete', threadId, novelId });
-
+  if (result.decision === 'delete') {
+    _emitChange({ type: 'delete', threadId, novelId: result.novelId });
+  }
+  return result.decision;
 }
 
 async function renameThread(threadId, title) {
@@ -645,7 +650,7 @@ async function updateCodexBinding(threadId, binding) {
 
 // ---------- storage quota management ----------
 
-async function getStorageStats() {
+async function _getStorageTotalBytes() {
   const dir = threadsDir();
   let totalBytes = 0;
   try {
@@ -658,32 +663,60 @@ async function getStorageStats() {
   } catch {
     // dir may not exist yet
   }
-  return { totalBytes, threadCount: (await listThreads()).length };
+  return totalBytes;
+}
+
+async function getStorageStats() {
+  const threads = await listThreads();
+  return { totalBytes: await _getStorageTotalBytes(), threadCount: threads.length };
 }
 
 async function enforceQuota(maxBytes) {
   if (!maxBytes || maxBytes <= 0) return { deleted: 0 };
-  const targetBytes = Math.floor(maxBytes * 0.9);
   return withFileLock(path.join(threadsDir(), 'quota'), async () => {
-    const stats = await getStorageStats();
-    if (stats.totalBytes <= targetBytes) return { deleted: 0 };
+    // Reconcile the index before measuring: reconstruction can change its size.
+    const threads = await listThreads();
+    const targetBytes = getQuotaTarget(maxBytes, await _getStorageTotalBytes());
+    if (targetBytes === null) return { deleted: 0 };
 
     let deleted = 0;
-    const threads = await listThreads();
     // Oldest first (listThreads returns newest first, so reverse)
-    const oldestFirst = [...threads].reverse();
-
-    for (const t of oldestFirst) {
-      if (stats.totalBytes <= targetBytes) break;
-      try {
-        await enqueueBranchMutation(t.id, 'quota', async () => {
-          const p = threadPath(t.id);
-          const stat = await fs.stat(p);
-          await deleteThreadFile(t.id);
-          stats.totalBytes -= stat.size;
-          deleted += 1;
-        });
-      } catch { /* ignore */ }
+    for (const t of [...threads].reverse()) {
+      let mutationStarted = false;
+      const continueDeleting = await enqueueBranchMutation(t.id, 'quota', async () => {
+        mutationStarted = true;
+        const p = threadPath(t.id);
+        let decision;
+        try {
+          decision = await deleteThreadFile(t.id, async () => {
+            try { await fs.stat(p); }
+            catch { return 'skip'; }
+            // Measure while holding the index lock so completed creates, deletes,
+            // and other index-committed mutations are included in this decision.
+            return await _getStorageTotalBytes() > targetBytes ? 'delete' : 'stop';
+          });
+        } catch (error) {
+          try {
+            await fs.stat(p);
+          } catch (statError) {
+            if (statError.code !== 'ENOENT') throw statError;
+            // The unlink committed even though the index write failed. Count it
+            // once, repair the public index, and stop.
+            deleted += 1;
+            await listThreads();
+            return false;
+          }
+          // The unlink failed and the thread still exists, so skip it.
+          return true;
+        }
+        if (decision === 'delete') deleted += 1;
+        return decision !== 'stop';
+      }).catch((error) => {
+        if (mutationStarted) throw error;
+        // Guard rejections skip this candidate without stopping quota cleanup.
+        return true;
+      });
+      if (!continueDeleting) break;
     }
     return { deleted };
   });

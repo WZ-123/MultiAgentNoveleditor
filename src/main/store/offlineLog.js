@@ -23,6 +23,7 @@ const path = require('node:path');
 const { paths, generateId } = require('./paths');
 const { contentHashExact } = require('./resourceIdentity');
 const { readJson, writeJson } = require('./jsonStore');
+const { getQuotaTarget } = require('./storageQuota');
 
 const LOGS_DIR = 'offline-logs';
 const INDEX_FILE = 'index.json';
@@ -189,9 +190,9 @@ async function getStorageStats() {
 
 async function enforceQuota(maxBytes) {
   if (!maxBytes || maxBytes <= 0) return { deleted: 0 };
-  const targetBytes = Math.floor(maxBytes * 0.9);
   let stats = await getStorageStats();
-  if (stats.totalBytes <= targetBytes) return { deleted: 0 };
+  const targetBytes = getQuotaTarget(maxBytes, stats.totalBytes);
+  if (targetBytes === null) return { deleted: 0 };
 
   let deleted = 0;
   // Get all jsonl files sorted by date (oldest first)

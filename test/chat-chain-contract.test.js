@@ -8,6 +8,7 @@ async function main() {
   process.env.MANA_USER_DATA_ROOT = path.join(tmp, 'data');
   const novels = require('../src/main/store/novels');
   const history = require('../src/main/store/chatHistory');
+  const offline = require('../src/main/store/offlineLog');
   const modelConfig = require('../src/main/modelConfig');
   const { CodexSessionService } = require('../src/main/codex-runtime/codexSessionService');
   const a = await novels.createNovel({ title: '甲', dir: path.join(tmp, 'a') });
@@ -132,17 +133,23 @@ async function main() {
   }
   const quotaDir = path.join(process.env.MANA_USER_DATA_ROOT, 'chat-threads');
   const beforeQuota = await history.getStorageStats();
+  for (const cap of [beforeQuota.totalBytes + 1, beforeQuota.totalBytes]) {
+    assert.deepEqual(await history.enforceQuota(cap), { deleted: 0 });
+  }
+  assert.equal((await history.listThreads()).length, quotaThreads.length);
   const oldestBytes = (await fs.stat(path.join(quotaDir, `${quotaThreads[0].id}.json`))).size;
-  const limit = Math.floor((beforeQuota.totalBytes - oldestBytes) / 0.9) + 1;
-  const targetBytes = Math.floor(limit * 0.9);
-  assert.ok(targetBytes < beforeQuota.totalBytes, 'quota fixture must require deletion');
-  assert.ok(targetBytes >= beforeQuota.totalBytes - oldestBytes, 'quota fixture must require only one deletion');
+  // Ignoring the index shrink would leave one byte above target and delete again.
+  const targetBytes = beforeQuota.totalBytes - oldestBytes - 1;
+  const limit = Math.floor(targetBytes / 0.9) + 1;
+  assert.equal(Math.floor(limit * 0.9), targetBytes);
+  assert.ok(limit < beforeQuota.totalBytes, 'quota fixture must really overflow the cap');
   const receipts = await Promise.all([
     history.enforceQuota(limit),
     history.enforceQuota(limit),
     history.enforceQuota(limit),
   ]);
   assert.deepEqual(receipts.map(receipt => receipt.deleted).sort((x, y) => x - y), [0, 0, 1]);
+  assert.ok((await history.getStorageStats()).totalBytes <= targetBytes, 'actual index shrink must be included');
   assert.equal(await history.getThread(quotaThreads[0].id), null);
   const survivors = quotaThreads.slice(1);
   assert.deepEqual((await history.listThreads()).map(thread => thread.id), survivors.map(thread => thread.id).reverse());
@@ -153,6 +160,140 @@ async function main() {
   }
   const quotaIndex = JSON.parse(await fs.readFile(path.join(quotaDir, 'index.json'), 'utf8'));
   assert.deepEqual(quotaIndex.threads.map(thread => thread.id), survivors.map(thread => thread.id));
+
+  for (const thread of await history.listThreads()) await history.deleteThread(thread.id);
+  const partialThreads = [];
+  for (const [index, marker] of ['一', '二'].entries()) {
+    const thread = await history.createThread({ title: `部分索引写入${marker}`, novelId: a.id });
+    await history.appendMessage(thread.id, history.createMessage({ role: 'user', text: `${marker}${'部分写入正文'.repeat(256)}` }));
+    partialThreads.push(thread);
+    if (index === 0) await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  const beforePartial = await history.getStorageStats();
+  const partialOldestBytes = (await fs.stat(path.join(quotaDir, `${partialThreads[0].id}.json`))).size;
+  const partialTarget = beforePartial.totalBytes - partialOldestBytes - 1;
+  const partialLimit = Math.floor(partialTarget / 0.9) + 1;
+  assert.equal(Math.floor(partialLimit * 0.9), partialTarget);
+  assert.ok(partialLimit < beforePartial.totalBytes, 'partial-write fixture must really overflow the cap');
+  const quotaIndexPath = path.join(quotaDir, 'index.json');
+  await fs.stat(quotaIndexPath);
+  const originalRename = fs.rename;
+  let injectedIndexFailure = false;
+  fs.rename = async (source, destination) => {
+    if (!injectedIndexFailure && path.resolve(destination) === quotaIndexPath) {
+      injectedIndexFailure = true;
+      const error = new Error('injected partial index write');
+      error.code = 'EIO';
+      throw error;
+    }
+    return originalRename(source, destination);
+  };
+  let partialReceipt;
+  try {
+    partialReceipt = await history.enforceQuota(partialLimit);
+  } finally {
+    fs.rename = originalRename;
+  }
+  assert.ok(injectedIndexFailure, 'the existing index rename must fail exactly once');
+  assert.deepEqual(partialReceipt, { deleted: 1 }, 'the physically committed deletion must be receipted');
+  await assert.rejects(fs.stat(path.join(quotaDir, `${partialThreads[0].id}.json`)), { code: 'ENOENT' });
+  await fs.stat(path.join(quotaDir, `${partialThreads[1].id}.json`));
+  assert.deepEqual((await history.listThreads()).map(thread => thread.id), [partialThreads[1].id]);
+  const repairedPartialIndex = JSON.parse(await fs.readFile(quotaIndexPath, 'utf8'));
+  assert.deepEqual(repairedPartialIndex.threads.map(thread => thread.id), [partialThreads[1].id]);
+  const partialStats = await history.getStorageStats();
+  assert.equal(partialStats.threadCount, 1);
+  assert.ok(partialStats.totalBytes <= partialTarget, 'the first deletion alone must reach the target');
+  let partialDiskTotal = 0;
+  for (const name of await fs.readdir(quotaDir)) {
+    if (name.endsWith('.json')) partialDiskTotal += (await fs.stat(path.join(quotaDir, name))).size;
+  }
+  assert.equal(partialStats.totalBytes, partialDiskTotal, 'public stats must be measured after index repair');
+
+  for (const thread of await history.listThreads()) await history.deleteThread(thread.id);
+  const overlapA = await history.createThread({ title: '配额并发旧对话', novelId: a.id });
+  await history.appendMessage(overlapA.id, history.createMessage({ role: 'user', text: 'A'.repeat(1200) }));
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const overlapB = await history.createThread({ title: '配额并发新对话', novelId: a.id });
+  await history.appendMessage(overlapB.id, history.createMessage({ role: 'user', text: 'B'.repeat(9000) }));
+  const beforeOverlap = await history.getStorageStats();
+  const overlapLimit = beforeOverlap.totalBytes - 1;
+  const overlapTarget = Math.floor(overlapLimit * 0.9);
+  let releaseOverlapGuard;
+  let markOverlapGuardEntered;
+  const overlapBarrier = new Promise(resolve => { releaseOverlapGuard = resolve; });
+  const overlapGuardEntered = new Promise(resolve => { markOverlapGuardEntered = resolve; });
+  history.setBranchMutationGuard(async ({ threadId, kind }) => {
+    if (kind === 'quota' && threadId === overlapA.id) {
+      markOverlapGuardEntered();
+      await overlapBarrier;
+    }
+  });
+  let overlapQuota;
+  try {
+    overlapQuota = history.enforceQuota(overlapLimit);
+    await overlapGuardEntered;
+    await history.deleteThread(overlapB.id);
+    const duringOverlap = await history.getStorageStats();
+    assert.ok(duringOverlap.totalBytes <= overlapTarget, 'the explicit deletion must make another deletion unnecessary');
+    releaseOverlapGuard();
+    assert.deepEqual(await overlapQuota, { deleted: 0 });
+    const preservedA = await history.getThread(overlapA.id);
+    assert.equal(preservedA.messages[0].text, 'A'.repeat(1200));
+    assert.equal(await history.getThread(overlapB.id), null);
+  } finally {
+    releaseOverlapGuard();
+    history.setBranchMutationGuard(null);
+    if (overlapQuota) await overlapQuota;
+    for (const thread of await history.listThreads()) await history.deleteThread(thread.id);
+  }
+
+  const offlineIds = {
+    oldest: 'offline_quota_oldest',
+    newer: 'offline_quota_newer',
+    pending: 'offline_quota_pending',
+  };
+  const offlineEntries = {};
+  for (const [key, novelId] of Object.entries(offlineIds)) {
+    const entry = await offline.appendEntry({
+      novelId,
+      persistence: 'local_committed',
+      payload: { marker: key, text: key === 'oldest' ? '已确认日志'.repeat(2048) : key },
+    });
+    offlineEntries[key] = entry;
+    if (key !== 'pending') await offline.syncEntry(novelId, entry.id);
+  }
+  const offlineDir = path.join(process.env.MANA_USER_DATA_ROOT, 'offline-logs');
+  const offlineIndexPath = path.join(offlineDir, 'index.json');
+  const offlineIndex = JSON.parse(await fs.readFile(offlineIndexPath, 'utf8'));
+  const offlinePaths = {};
+  for (const [key, entry] of Object.entries(offlineEntries)) {
+    const indexed = offlineIndex.entries.find(item => item.id === entry.id);
+    offlinePaths[key] = path.join(offlineDir, `${indexed.novelId}-${indexed.date}.jsonl`);
+  }
+  for (const [index, key] of ['oldest', 'newer', 'pending'].entries()) {
+    const mtime = new Date(Date.now() - (3 - index) * 10000);
+    await fs.utimes(offlinePaths[key], mtime, mtime);
+  }
+  const beforeOffline = await offline.getStorageStats();
+  for (const cap of [beforeOffline.totalBytes + 1, beforeOffline.totalBytes]) {
+    assert.deepEqual(await offline.enforceQuota(cap), { deleted: 0 });
+  }
+  const oldestOfflineBytes = (await fs.stat(offlinePaths.oldest)).size;
+  const offlineTarget = beforeOffline.totalBytes - oldestOfflineBytes;
+  const offlineLimit = Math.floor(offlineTarget / 0.9) + 1;
+  assert.equal(Math.floor(offlineLimit * 0.9), offlineTarget);
+  assert.ok(offlineLimit < beforeOffline.totalBytes, 'offline fixture must really overflow the cap');
+  assert.deepEqual(await offline.enforceQuota(offlineLimit), { deleted: 1 });
+  assert.equal((await offline.getStorageStats()).totalBytes, offlineTarget, 'overflow must stop exactly at 90%');
+  await assert.rejects(fs.stat(offlinePaths.oldest), { code: 'ENOENT' });
+  await fs.stat(offlinePaths.newer);
+  await fs.stat(offlinePaths.pending);
+  assert.deepEqual(await offline.enforceQuota(1), { deleted: 1 });
+  await assert.rejects(fs.stat(offlinePaths.newer), { code: 'ENOENT' });
+  await fs.stat(offlinePaths.pending);
+  const finalOfflineIndex = JSON.parse(await fs.readFile(offlineIndexPath, 'utf8'));
+  assert.equal(finalOfflineIndex.entries.find(entry => entry.id === offlineEntries.pending.id).synced, false);
   console.log('chat-chain-contract: ok');
 }
 main().catch(e => { console.error(e); process.exitCode = 1; });
