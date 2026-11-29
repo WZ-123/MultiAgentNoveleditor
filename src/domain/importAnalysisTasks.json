@@ -1,8 +1,8 @@
 [
-  {"id": "characters", "label": "提取角色信息"},
-  {"id": "factions", "label": "提取势力派系"},
-  {"id": "timeline", "label": "提取时间线事件"},
-  {"id": "world", "label": "提取世界观设定"},
-  {"id": "outline", "label": "提取剧情大纲"},
-  {"id": "style", "label": "分析文风特征"}
+  {"id": "characters", "label": "提取角色信息", "shortLabel": "角色"},
+  {"id": "factions", "label": "提取势力派系", "shortLabel": "势力"},
+  {"id": "timeline", "label": "提取时间线事件", "shortLabel": "时间线"},
+  {"id": "world", "label": "提取世界观设定", "shortLabel": "世界观"},
+  {"id": "outline", "label": "提取剧情大纲", "shortLabel": "大纲"},
+  {"id": "style", "label": "分析文风特征", "shortLabel": "文风"}
 ]

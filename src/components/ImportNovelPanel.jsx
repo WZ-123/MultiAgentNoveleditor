@@ -779,7 +779,7 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
                   {analysisResult.domains?.some(d => d.status !== 'complete') && <button type="button" disabled={analyzing} className="block underline" onClick={() => handleStartAnalysis(importRun.runId, true)}>重试未完成的分析</button>}
                   {analysisResult.reviewState === 'review' && <button type="button" className="underline" onClick={() => setFactReviewId(analysisResult.reviewId)}>继续逐项审阅候选事实</button>}
                   {(analysisResult.domains || []).filter((d) => d.status !== 'complete').map((d) => (
-                    <div key={d.taskId}>{{ characters: '角色', factions: '势力', timeline: '时间线', world: '世界观', outline: '大纲', style: '文风' }[d.taskId] || d.taskId}: {d.status === 'failed' ? '失败' : '部分结果'} {(d.errors || []).map((e) => e.error).join('；')}</div>
+                    <div key={d.taskId}>{analysisTaskDefinitions.find((task) => task.id === d.taskId)?.shortLabel || d.taskId}: {d.status === 'failed' ? '失败' : '部分结果'} {(d.errors || []).map((e) => e.error).join('；')}</div>
                   ))}
                 </div>
               )}
@@ -789,19 +789,20 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
                 </div>
               )}
               <div className="bg-vscode-sidebar rounded p-3 border border-vscode-panel-border space-y-1">
-                {[
-                  ['characters', '角色', `${analysisResult?.characters || 0} 个`],
-                  ['factions', '势力', `${analysisResult?.factions || 0} 个`],
-                  ['timeline', '时间线', `${analysisResult?.timeline || 0} 条事件`],
-                  ['world', '世界观', `${analysisResult?.lore || 0} 字符`],
-                  ['outline', '大纲', `${analysisResult?.outline || 0} 字符`],
-                  ['style', '文风', `${analysisResult?.style || 0} 字符`],
-                ].map(([id, label, count]) => {
+                {analysisTaskDefinitions.map(({ id, shortLabel }) => {
+                  const count = {
+                    characters: `${analysisResult?.characters || 0} 个`,
+                    factions: `${analysisResult?.factions || 0} 个`,
+                    timeline: `${analysisResult?.timeline || 0} 条事件`,
+                    world: `${analysisResult?.lore || 0} 字符`,
+                    outline: `${analysisResult?.outline || 0} 字符`,
+                    style: `${analysisResult?.style || 0} 字符`,
+                  }[id];
                   const status = analysisResult?.domains?.find((domain) => domain.taskId === id)?.status;
                   const failed = status === 'failed', partial = status === 'partial';
                   const Icon = failed || partial ? AlertTriangle : Check;
                   return <div key={id} className={`${failed ? 'text-rose-300' : partial ? 'text-amber-300' : 'text-gray-300'} flex items-center gap-2 text-xs`}>
-                    <Icon size={12} /> {label}: {failed ? '分析失败，保留原资料' : partial ? '部分结果，保留原资料' : count}
+                    <Icon size={12} /> {shortLabel}: {failed ? '分析失败，保留原资料' : partial ? '部分结果，保留原资料' : count}
                   </div>;
                 })}
               </div>

@@ -1,5 +1,6 @@
 import { styleBody } from '../domain/styleEnvelope.mjs';
 import { useEffect, useState } from 'react';
+import analysisTaskDefinitions from '../domain/importAnalysisTasks.json';
 
 function SourceOpinion({ opinion, label }) {
   if (!opinion) return null;
@@ -57,7 +58,7 @@ export function FactReviewDialog({ api, ownerId, reviewId, onComplete, onRetry, 
     <div className="bg-vscode-panel-bg border border-vscode-panel-border rounded-lg w-[860px] max-w-full max-h-[90vh] flex flex-col p-4 gap-3 text-xs text-gray-300">
       <h2 className="text-base font-semibold">候选事实审阅</h2>
       <p>请核对候选值、引文和来源。选择会自动保存；重新打开项目后可继续。未决定 {unresolved} 项。</p>
-      {review?.sourceAssessments?.length > 0 && <details><summary>来源核对意见与未决事项（模型意见）</summary><div className="max-h-40 overflow-y-auto whitespace-pre-wrap">{review.sourceAssessments.map(item => <p key={item.domain} className="my-2">{({characters:'角色',factions:'势力',timeline:'时间线',world:'世界观',outline:'大纲',style:'文风'})[item.domain] || item.domain} · {item.status === 'unresolved' ? '保留未决意见' : '已核对'}：{item.notes}</p>)}</div></details>}
+      {review?.sourceAssessments?.length > 0 && <details><summary>来源核对意见与未决事项（模型意见）</summary><div className="max-h-40 overflow-y-auto whitespace-pre-wrap">{review.sourceAssessments.map(item => <p key={item.domain} className="my-2">{analysisTaskDefinitions.find((task) => task.id === item.domain)?.shortLabel || item.domain} · {item.status === 'unresolved' ? '保留未决意见' : '已核对'}：{item.notes}</p>)}</div></details>}
       {review?.kind === 'regeneration' && <p className="text-amber-300">本次包含 {review.candidates?.length || 0} 个角色候选。仅相同 ID 更新原卡；其余作为独立角色，未提及的原卡和记忆保留。完整变更可在下方查看。</p>}
       {error && <p role="alert" className="text-rose-300">{error}</p>}
       {!review && !error && <p>正在读取审阅记录…</p>}
@@ -89,7 +90,7 @@ export function FactReviewDialog({ api, ownerId, reviewId, onComplete, onRetry, 
       </div>}
       {review?.state==='review'&&onRetry&&<details>
         <summary>重新核对的范围与问题</summary>
-        <div className="flex flex-wrap gap-3 py-2">{Object.entries({characters:'角色',factions:'势力',timeline:'时间线',world:'世界观',outline:'大纲',style:'文风'}).map(([id,label])=><label key={id}><input type="checkbox" data-recheck-domain={id} disabled={busy} checked={domains.includes(id)} onChange={e=>setDomains(v=>e.target.checked?[...v,id]:v.filter(x=>x!==id))}/>{label}</label>)}</div>
+        <div className="flex flex-wrap gap-3 py-2">{analysisTaskDefinitions.map(({id,shortLabel:label})=><label key={id}><input type="checkbox" data-recheck-domain={id} disabled={busy} checked={domains.includes(id)} onChange={e=>setDomains(v=>e.target.checked?[...v,id]:v.filter(x=>x!==id))}/>{label}</label>)}</div>
         <textarea data-testid="analysis-review-feedback" aria-label="需要重新核对的问题" value={feedback} maxLength={4000} disabled={busy} onChange={e=>setFeedback(e.target.value)} className="w-full bg-vscode-bg border rounded p-2" rows={3}/>
       </details>}
       <div className="flex flex-wrap justify-end gap-3">

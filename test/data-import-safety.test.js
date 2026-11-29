@@ -440,6 +440,28 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     }
     assert.deepEqual(await data.listTimeline(novel.dir), unnamed);
   });
+  await test('character-only extraction selects characters by id after catalog reorder', async () => {
+    const analysisTasks = require('../src/domain/importAnalysisTasks.json');
+    const analysisJobs = require('../src/main/import/analysisJobs');
+    const nativeAnalysis = require('../src/main/import/nativeAnalysis');
+    const originalTasks = analysisTasks.slice();
+    const originalAnalyze = nativeAnalysis.analyze;
+    const sentinel = new Error('character extraction task observed');
+    let observedTaskId;
+    try {
+      analysisTasks.splice(0, analysisTasks.length, ...originalTasks.filter(task => task.id === 'style'), ...originalTasks.filter(task => task.id !== 'style'));
+      assert.equal(analysisTasks[0].id, 'style');
+      nativeAnalysis.analyze = async ({ task }) => {
+        observedTaskId = task.id;
+        throw sentinel;
+      };
+      await assert.rejects(analysisJobs.extractCharacters('正文'.repeat(30)), error => error === sentinel);
+      assert.equal(observedTaskId, 'characters');
+    } finally {
+      nativeAnalysis.analyze = originalAnalyze;
+      analysisTasks.splice(0, analysisTasks.length, ...originalTasks);
+    }
+  });
   await test('regeneration failure/empty/invalid retains cards, index and memory; approval binds version', async () => {
     const target = await novels.createNovel({ dir: path.join(root, 'regenerate'), title: '重建' });
     await data.writeCharacter(target.dir, { id: 'old', name: '甲', personality: '原值' });

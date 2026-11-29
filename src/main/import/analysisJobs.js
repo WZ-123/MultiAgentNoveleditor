@@ -322,7 +322,7 @@ async function extractCharacters(text, { existingCharacters = [] } = {}) {
   if (!text || text.length < 50) throw new Error('小说正文不足，无法安全重新生成角色');
   const { provider, tier } = await createNativeCodexProvider();
   const source = existingCharacters.length ? `${text}\n\n【当前已保存角色资料；用于身份对应，保留作者限制、有效资料及原有依据】\n${JSON.stringify(existingCharacters, null, 2)}` : text;
-  const response = await _runAnalysis({ provider, tier, task: TASK_DEFS[0], source });
+  const response = await _runAnalysis({ provider, tier, task: TASK_DEFS.find(task => task.id === 'characters'), source });
   const parsed = parseTaskResult(response);
   if (parsed.status !== 'complete') throw new Error(`角色提取未完整完成：${parsed.error}`);
   const characters = assignEntityIds(parsed.value.map(item => attachEvidence({ ...item, _importAuthorConstraints: response.authorConstraints || [], _importVerification: response.verification }, source)), 'character');

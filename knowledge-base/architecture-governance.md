@@ -297,3 +297,9 @@ flowchart LR
 桌面文件导入器在加载时就需要 JSON5。原来的锁文件把它列作开发依赖。在两个目录用 Node 24.19.0 执行 `npm ci --offline --omit=dev --ignore-scripts`，各放入相同的导入器和合成 Markdown。原清单安装 380 个包，加载正式导入器报缺少 `json5`；修订后安装 381 个包，同一入口导入一章，带单引号和尾逗号的 Chatbox 片段也能解析。
 
 保留锁定的 `json5@2.2.3`，将其登记为直接运行依赖；三个发行检查脚本直接引用的 `@electron/asar@3.4.1` 登记为开发依赖。复用已有架构检查，检查原样进入 Electron 的宿主与共享领域模块所引用的包名，包含包的子路径和作用域包。Node 和 Electron 提供的宿主模块沿用原规则。反例覆盖只在开发环境声明的包和未声明包。这一对照验证了纯生产安装，安装包验收单列。
+
+### 导入分析类别与角色再生成
+
+在内存中把文风移到类别目录首位，再调用公开的角色提取入口，旧实现向分析器提交了 `style`。角色提取现在通过 `characters` 身份选任务。重分析命令、导入结果和事实审阅使用同一份六类目录；进度中的长名称、审阅中的短名称、既有顺序和各类别计数单位保留。
+
+Node 24.19.0 下，导入存储与 IPC 用例 24/24，通过其中的目录重排反例；导入状态机回归通过。后台静音 Electron 的导入、审阅、恢复及保存全流程 34/34，通过本机模拟分析。已目视复核[六类完成结果](../artifacts/architecture-governance/kimi-2026-11-30/import/import-complete-analysis-review.png)及[部分失败时保留原资料](../artifacts/architecture-governance/kimi-2026-11-30/import/partial-analysis-review.png)。

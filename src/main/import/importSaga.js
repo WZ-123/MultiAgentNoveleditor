@@ -205,7 +205,7 @@ class ImportSagaService {
   }
 
   async analyzeImport(id, {forceDomains,reviewFeedback}={}) {
-    if(forceDomains!==undefined&&(!Array.isArray(forceDomains)||forceDomains.some(id=>!['characters','factions','timeline','world','outline','style'].includes(id))))throw errorWithCode('无效的重分析类别','invalid_analysis_domains');
+    if(forceDomains!==undefined&&(!Array.isArray(forceDomains)||forceDomains.some(id=>!analysisTasks.some(task=>task.id===id))))throw errorWithCode('无效的重分析类别','invalid_analysis_domains');
     if(reviewFeedback!==undefined&&(typeof reviewFeedback!=='string'||reviewFeedback.length>4000))throw errorWithCode('无效的核对问题','invalid_analysis_feedback');
     let run = await this._writable(id);
     if (run.state === 'analyzing' || run.state === 'review' || forceDomains?.length) {
