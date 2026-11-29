@@ -225,6 +225,12 @@ function App() {
   currentNovelRef.current = novel;
   const [saveStatus, setSaveStatus] = useState(null); // null | 'saving' | 'saved' | 'save-failed'
   const [saveToast, setSaveToast] = useState(null); // { type: 'success' | 'warning' | 'error', message: string } | null
+  const [structureSaveError, setStructureSaveError] = useState(null);
+  const hasStructureSaveError = structureSaveError?.novelId === activeNovelId;
+  const visibleSaveToasts = [
+    ...(hasStructureSaveError ? [{ ...structureSaveError, key: 'structure-save' }] : []),
+    ...(saveToast && (!hasStructureSaveError || saveToast.type !== 'success') ? [{ ...saveToast, key: 'save' }] : []),
+  ];
   const hasInitializedActiveNovelRef = useRef(false);
 
   const resetNovelUiState = useCallback(() => {
@@ -697,11 +703,16 @@ function App() {
     const save = previous.catch(() => {}).then(() => window.mana.novel.saveMeta(novelId, { structure }));
     structureSaveQueuesRef.current.set(novelId, save);
     save.then(() => {
-      if (structureSaveQueuesRef.current.get(novelId) === save) structureSaveQueuesRef.current.delete(novelId);
+      if (structureSaveQueuesRef.current.get(novelId) !== save) return;
+      structureSaveQueuesRef.current.delete(novelId);
+      setStructureSaveError(current => current?.novelId === novelId ? null : current);
     }, (err) => {
       // Retain failed metadata writes so a later project switch cannot discard
       // an unsaved empty volume/section. The next flush retries the current tree.
-      setSaveToast({ type: 'error', message: `章节结构保存失败：${err?.message || String(err)}` });
+      if (structureSaveQueuesRef.current.get(novelId) !== save) return;
+      setStructureSaveError(current => currentProjectRef.current === novelId
+        ? { novelId, type: 'error', message: `章节结构保存失败：${err?.message || String(err)}` }
+        : current);
     });
     return save;
   };
@@ -1214,8 +1225,9 @@ function App() {
   const pendingEditorSelectionRef = useRef(null);
 
   const showSaveToast = useCallback((type, message) => {
-    setSaveToast({ type, message });
-    setTimeout(() => setSaveToast(null), 3000);
+    const toast = { type, message };
+    setSaveToast(toast);
+    setTimeout(() => setSaveToast(current => current === toast ? null : current), 3000);
   }, []);
 
   const saveChapterContentToDisk = useCallback(async (chapterId, content, options = {}) => {
@@ -2857,17 +2869,19 @@ function App() {
       )}
 
       {/* Save toast notification */}
-      {saveToast && (
+      {visibleSaveToasts.length > 0 && (
         <div className="fixed bottom-4 right-4 z-[9999] animate-fade-in-up">
-          <div className={`rounded px-3 py-2 text-xs shadow-lg border ${
-            saveToast.type === 'success'
-              ? 'border-emerald-500/30 bg-emerald-900/80 text-emerald-200'
-              : saveToast.type === 'warning'
-                ? 'border-amber-500/30 bg-amber-900/80 text-amber-100'
-                : 'border-rose-500/30 bg-rose-900/80 text-rose-200'
-          }`}>
-            {saveToast.message}
-          </div>
+          {visibleSaveToasts.map((toast) => (
+            <div key={toast.key} className={`rounded px-3 py-2 text-xs shadow-lg border ${
+              toast.type === 'success'
+                ? 'border-emerald-500/30 bg-emerald-900/80 text-emerald-200'
+                : toast.type === 'warning'
+                  ? 'border-amber-500/30 bg-amber-900/80 text-amber-100'
+                  : 'border-rose-500/30 bg-rose-900/80 text-rose-200'
+            }`}>
+              {toast.message}
+            </div>
+          ))}
         </div>
       )}
 

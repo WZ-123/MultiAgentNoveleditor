@@ -49,7 +49,7 @@ async function runEditorWorkflowUiE2E(win) {
   };
   const pass = name => { checks++; console.log(`TEST_PASS editor_ui ${name}`); };
   data.writeChapterWithMeta = async (...args) => {
-    if (args[0] === a.dir && args[1] === file) {
+    if (args[0] === a.dir && (args[1] === file || args[1] === 'chapter-002.md')) {
       writes++;
       if (failWrites) throw new Error('fixture editor disk unavailable');
       if (delayWrites) await new Promise(resolve => pending.push(resolve));
@@ -67,7 +67,7 @@ async function runEditorWorkflowUiE2E(win) {
       assert.equal(await js(() => document.querySelectorAll('[data-volume-id]').length), 3);
       assert.equal(await js(() => document.querySelector('[data-section-id="qa-s1"] [data-chapter-file]')), null);
       assert.equal(await js(() => document.querySelector('[data-section-id="qa-s3"] [data-chapter-file]')?.dataset.chapterFile), 'chapter-002.md');
-      await openChapter('chapter-002.md'); assert.equal(await editor(), '第二卷新章正文');
+      await openChapter('chapter-002.md'); assert.equal(await editor(), '结构失败期间保存的新正文');
       await shot('editor-workflow-restart.png'); pass('restart_retains_group_membership_empty_groups_and_text');
       return { failed: 0 };
     }
@@ -133,7 +133,7 @@ async function runEditorWorkflowUiE2E(win) {
       hasPendingList = false;
       novels.listNovels = originalListNovels;
     }
-    await uiWait(() => document.querySelector('[data-testid="workspace-switcher-trigger"]')?.innerText.includes('编辑安全验收乙'), 'switch B did not finish');
+    await uiWait(() => document.querySelector('[data-testid="workspace-switcher-trigger"]')?.innerText.includes('编辑安全验收乙') && !document.querySelector('[data-novel-id]'), 'switch B did not finish');
     assert.equal(await data.readChapter(a.dir, file), '恢复失败后保留的甲草稿');
     await type(''); await save(); await wait(async () => await data.readChapter(b.dir, file) === '', 'empty draft not saved');
     pass('retry_flushes_source_project_and_empty_target_draft_saves');
@@ -150,21 +150,32 @@ async function runEditorWorkflowUiE2E(win) {
     assert.equal(withMeta.metadata.volume, 2); assert.equal(withMeta.metadata.section, 1);
     failStructure = true;
     await js(() => [...document.querySelector('[data-volume-id="qa-v2"]').querySelectorAll('button')].find(button => button.textContent === '+节').click());
+    failWrites = true; await type('结构失败期间保存的新正文'); await save();
+    await uiWait(() => document.body.innerText.includes('fixture editor disk unavailable') && document.body.innerText.includes('fixture structure disk unavailable'), 'chapter and structure failures were not visible together');
+    failWrites = false; await save();
+    await wait(async () => await data.readChapter(a.dir, 'chapter-002.md') === '结构失败期间保存的新正文', 'chapter draft not saved during structure failure');
     await uiWait(() => document.body.innerText.includes('fixture structure disk unavailable'), 'structure failure not visible');
+    await sleep(3200);
+    assert.equal(await js(() => document.body.innerText.includes('fixture structure disk unavailable')), true, 'structure failure did not outlast ordinary save feedback');
+    pass('structure_failure_survives_independent_chapter_save_and_toast_expiry');
     await switchTo(b.id);
-    await uiWait(() => [...document.querySelectorAll('[data-novel-id]')].some(row => row.textContent.includes('编辑安全验收甲') && row.textContent.includes('当前')), 'structure failure changed active project');
+    await wait(() => js(id => {
+      const button = document.querySelector(`[data-novel-id="${id}"] [data-testid="switch-novel"]`);
+      return !!button && !button.disabled && document.body.innerText.includes('fixture structure disk unavailable') && [...document.querySelectorAll('[data-novel-id]')].some(row => row.textContent.includes('编辑安全验收甲') && row.textContent.includes('当前'));
+    }, b.id), 'structure failure changed active project');
     assert.equal((await config.load()).lastNovelId, a.id);
     failStructure = false;
     await js(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
     await switchTo(b.id);
-    await uiWait(() => document.querySelector('[data-testid="workspace-switcher-trigger"]')?.innerText.includes('编辑安全验收乙'), 'structure retry switch failed');
+    await uiWait(() => document.querySelector('[data-testid="workspace-switcher-trigger"]')?.innerText.includes('编辑安全验收乙') && !document.querySelector('[data-novel-id]'), 'structure retry switch failed');
     const recoveredMeta = JSON.parse(await fs.readFile(path.join(a.dir, 'novel.json'), 'utf8'));
     assert.equal(recoveredMeta.structure.volumes[1].sections.length, 2, 'failed empty section was lost');
     await switchTo(a.id);
-    await uiWait(() => !!document.querySelector('[data-section-id="qa-s3"]'), 'structure retry return failed');
+    await uiWait(() => !!document.querySelector('[data-section-id="qa-s3"]') && !document.querySelector('[data-novel-id]'), 'structure retry return failed');
+    await uiWait(() => !document.body.innerText.includes('fixture structure disk unavailable'), 'structure failure survived successful retry');
     pass('failed_structure_save_blocks_switch_and_retries_empty_section');
     await win.webContents.reload();
-    await openChapter('chapter-002.md'); assert.equal(await editor(), '第二卷新章正文');
+    await openChapter('chapter-002.md'); assert.equal(await editor(), '结构失败期间保存的新正文');
     assert.equal(await js(() => document.querySelector('[data-section-id="qa-s3"] [data-chapter-file]')?.dataset.chapterFile), 'chapter-002.md');
     assert.equal(await js(() => document.querySelectorAll('[data-chapter-file="chapter-002.md"]').length), 1);
     await shot('editor-workflow-structure-reload.png'); pass('new_chapter_real_disk_round_trip_retains_section_and_empty_groups');
