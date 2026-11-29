@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "status": "verified",
+  "signingPolicy": "github-actions-unsigned",
+  "verifiedAt": "2026-11-29T20:40:39.866Z",
+  "platform": "darwin",
+  "arch": "arm64",
+  "target": "darwin-arm64",
+  "artifactName": "MultiAgentNovelAssistant-0.0.9-darwin-arm64.dmg",
+  "artifactSha256": "7bbc27ad833feeda94b95c70fe51ef869e991c48c121f7e8af31d890e49728b3",
+  "appExecutableSha256": "1af684f056a8eb13e49fbd677072e437316086b076e3b9b92de3ddb343edc5b1",
+  "codexSidecarSha256": "39acf979729dd290f9a24ee38b2914e036c91b65952872e28ae2a6b88a7db7c1",
+  "codexRuntimeVersion": "0.166.0",
+  "skillsSha256": "4ee60f0ddceb911059a327498141fb6ea2aad2a9f64509cb0181e3acb2fd9738",
+  "signature": {
+    "checked": false,
+    "signed": false,
+    "policy": "github-actions-unsigned"
+  },
+  "publicConfig": {
+    "relayOrigin": "https://release-verification.invalid",
+    "keyIds": [
+      "test-active",
+      "test-next"
+    ]
+  },
+  "tests": {
+    "sidecarInitialize": true,
+    "asarStructure": true,
+    "resourceSecretScan": true,
+    "packagedMcpMinimality": true,
+    "fakeProviderMcpTurn": true,
+    "cancellation": true,
+    "reasoningRedacted": true,
+    "reasoningRedaction": {
+      "ui": true,
+      "feedback": true,
+      "diagnostics": true
+    },
+    "appImageVerified": null
+  }
+}
