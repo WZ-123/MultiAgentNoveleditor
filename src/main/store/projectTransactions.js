@@ -17,7 +17,8 @@ const roots = new Set(), rootAliases = new Map(), tails = new Map();
 function canonicalRoot(root) { try { return require('node:fs').realpathSync(root); } catch (e) { if (e.code !== 'ENOENT') throw e; const absolute = path.resolve(root); const parent = path.dirname(absolute); return parent === absolute ? absolute : path.join(canonicalRoot(parent), path.basename(absolute)); } }
 function canonicalFile(file) { return path.join(canonicalRoot(path.dirname(file)), path.basename(file)); }
 const hash = (v) => v === null ? 'missing' : crypto.createHash('sha256').update(v).digest('hex');
-async function read(file) { try { return await fs.readFile(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } }
+function planFingerprint(plan) { return require('../jsonDigest').jsonDigest(plan.changes.map(({ relative, beforeHash, after }) => ({ relative, beforeHash, after }))); }
+async function read(file, encoding = 'utf8') { try { return await fs.readFile(file, encoding); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } }
 function registerRoot(root) { const canonical = canonicalRoot(root); roots.add(canonical); rootAliases.set(path.resolve(root), canonical); }
 function within(root, file) { const r = path.relative(root, file); return !!r && !r.startsWith('..') && !path.isAbsolute(r); }
 async function rootFor(file) {
@@ -142,12 +143,15 @@ async function commitPlan(root, plan) {
   root = canonicalRoot(root);
   if (new Set(plan.changes.map((c) => c.relative)).size !== plan.changes.length) throw new Error('duplicate plan resource');
   for (const c of plan.changes) if (hash(c.before) !== c.beforeHash) throw new Error('plan baseline hash mismatch');
-  const fingerprint = hash(JSON.stringify(plan.changes.map(({ relative, beforeHash, after }) => ({ relative, beforeHash, after }))));
+  const fingerprint = planFingerprint(plan);
   return transaction(root, async () => {
     const resources = [];
     for (const c of plan.changes) {
       await assertContainedFile(root, path.resolve(root, c.relative));
-      if (hash(await read(path.resolve(root, c.relative))) !== c.beforeHash) throw Object.assign(new Error(`审阅后资源已变化，请重新审阅：${c.relative}`), { code: 'stale_import_review', retryable: true });
+      // Hash the actual bytes: decoding malformed UTF-8 would alias it to the
+      // same U+FFFD text as a valid reviewed file. Buffer and string hashes are
+      // identical for every historical valid UTF-8 plan, including empty files.
+      if (hash(await read(path.resolve(root, c.relative), null)) !== c.beforeHash) throw Object.assign(new Error(`审阅后资源已变化，请重新审阅：${c.relative}`), { code: 'stale_import_review', retryable: true });
     }
     for (const c of plan.changes) {
       await writeFile(path.resolve(root, c.relative), c.after);
@@ -171,7 +175,7 @@ async function committedReceipt(root, plan) {
     const text = await read(journalFile(canonicalRoot(root), plan.id));
     if (!text) return null;
     const tx = JSON.parse(text);
-    const fingerprint = hash(JSON.stringify(plan.changes.map(({ relative, beforeHash, after }) => ({ relative, beforeHash, after }))));
+    const fingerprint = planFingerprint(plan);
     if (tx.root !== canonicalRoot(root) || tx.id !== plan.id || tx.fingerprint !== fingerprint) throw Object.assign(new Error('已提交计划的身份不匹配'), { code: 'recovery_required', retryable: true });
     return tx.state === 'committed' ? tx.result : null;
   });

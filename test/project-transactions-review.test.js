@@ -80,6 +80,41 @@ async function resolveAll(root, reviewId, overrides = {}) {
       assert.equal((await data.listCharacters(legacyEnrich)).length, 1);
       await assert.rejects(fs.access(path.join(legacyEnrich, 'characters/a:b.json')));
     });
+    await test('reviewed UTF-8 plans compare exact bytes and preserve replacement characters and BOMs', async () => {
+      const dir = path.join(root, 'exact-before-bytes'); ensureNovelLayout(dir);
+      const file = path.join(dir, 'replacement.txt');
+      const bomFile = path.join(dir, 'bom.txt');
+      const neighborFile = path.join(dir, 'neighbor.bin');
+      const reviewedBytes = Buffer.from('审阅\uFFFD', 'utf8');
+      const neighborBytes = Buffer.from([0x00, 0xff, 0xef, 0xbf, 0xbd]);
+      await fs.writeFile(file, reviewedBytes);
+      await fs.writeFile(neighborFile, neighborBytes);
+      const incident = { id: 'exact-before-incident', changes: [{ ...await plans.snapshot(dir, 'replacement.txt'), after: '不应写入' }] };
+      await fs.writeFile(file, Buffer.from([0xff]));
+      await assert.rejects(plans.commitPlan(dir, incident, async () => {}), (error) => error.code === 'stale_import_review');
+      assert.deepEqual(await fs.readFile(file), Buffer.from([0xff]));
+      assert.deepEqual(await fs.readFile(neighborFile), neighborBytes);
+      await assert.rejects(plans.snapshot(dir, 'replacement.txt'), (error) => {
+        assert.equal(error.code, 'invalid_utf8_resource');
+        assert.equal(error.relative, 'replacement.txt');
+        assert.match(error.message, /UTF-8/);
+        assert.match(error.message, /replacement\.txt/);
+        return true;
+      });
+
+      await fs.writeFile(file, reviewedBytes);
+      await fs.writeFile(bomFile, Buffer.from('\uFEFF原文', 'utf8'));
+      const replacement = await plans.snapshot(dir, 'replacement.txt');
+      const bom = await plans.snapshot(dir, 'bom.txt');
+      assert.equal(replacement.before, '审阅\uFFFD');
+      assert.equal(bom.before, '\uFEFF原文');
+      const valid = { id: 'exact-before-valid', changes: [{ ...replacement, after: '提交\uFFFD' }, { ...bom, after: '\uFEFF提交' }] };
+      const receipt = await plans.commitPlan(dir, valid, async () => {});
+      assert.equal(receipt.written, 2);
+      assert.deepEqual(await fs.readFile(file), Buffer.from('提交\uFFFD', 'utf8'));
+      assert.deepEqual(await fs.readFile(bomFile), Buffer.from('\uFEFF提交', 'utf8'));
+      assert.deepEqual(await fs.readFile(neighborFile), neighborBytes);
+    });
     await test('ordinary save queues behind batch commit and the later user edit wins', async () => {
       const dir = path.join(root, 'race'); ensureNovelLayout(dir);
       await data.writeCharacter(dir, { id: 'alice', name: '甲', personality: '旧值' });
