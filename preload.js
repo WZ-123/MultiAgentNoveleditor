@@ -66,7 +66,7 @@ const novel = {
   close: () => invoke('mana:novel:close'),
   active: () => invoke('mana:novel:active'),
   saveMeta: (id, patch) => invoke('mana:novel:saveMeta', { id, patch }),
-  importExisting: (dir) => invoke('mana:novel:importExisting', { dir }),
+  importExisting: (dir, createIfMissing = false) => invoke('mana:novel:importExisting', { dir, createIfMissing }),
   remove: (id) => invoke('mana:novel:remove', { id }),
   listChapters: (id) => invoke('mana:novel:listChapters', { id }),
   listChapterMetas: (id) => invoke('mana:novel:listChapterMetas', { id }),

@@ -72,9 +72,9 @@ export function useNovel(activeNovelId) {
     return r;
   }, [mana, refresh]);
 
-  const importExisting = useCallback(async (dir) => {
+  const importExisting = useCallback(async (dir, createIfMissing = false) => {
     if (!mana?.novel) return null;
-    const r = await mana.novel.importExisting(dir);
+    const r = await mana.novel.importExisting(dir, createIfMissing);
     await refresh();
     return r;
   }, [mana, refresh]);

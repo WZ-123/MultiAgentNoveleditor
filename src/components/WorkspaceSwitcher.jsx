@@ -83,20 +83,10 @@ export function WorkspaceSwitcher({ activeNovel: active, onImportExternal, onAct
       const dir = await mana.fs.pickDirectory({ title: t('novel.pickDir') });
       if (!dir) return;
       await onBeforeActiveNovelChange?.();
-      try {
-        const r = await importExisting(dir);
-        if (r?.id) {
-          await open(r.id);
-          await onActiveNovelChanged?.();
-        }
-      } catch (err) {
-        // No novel.json present — auto-create one with directory name as title
-        const title = dir.split(/[/\\]/).pop() || 'Untitled';
-        const r = await create({ title, dir });
-        if (r?.id) {
-          await open(r.id);
-          await onActiveNovelChanged?.();
-        }
+      const r = await importExisting(dir, true);
+      if (r?.id) {
+        await open(r.id);
+        await onActiveNovelChanged?.();
       }
       setOpened(false);
     } catch (err) {
@@ -104,7 +94,7 @@ export function WorkspaceSwitcher({ activeNovel: active, onImportExternal, onAct
     } finally {
       setBusy(false);
     }
-  }, [mana, t, importExisting, create, open, onActiveNovelChanged, onBeforeActiveNovelChange]);
+  }, [mana, t, importExisting, open, onActiveNovelChanged, onBeforeActiveNovelChange]);
 
   const onSwitch = useCallback(async (id) => {
     setBusy(true);
@@ -260,6 +250,7 @@ export function WorkspaceSwitcher({ activeNovel: active, onImportExternal, onAct
                 </button>
                 <button
                   type="button"
+                  data-testid="import-existing-novel"
                   className="px-2 py-1 rounded bg-vscode-active-item hover:bg-vscode-bg text-[11px] disabled:opacity-50"
                   disabled={busy}
                   onClick={onImport}

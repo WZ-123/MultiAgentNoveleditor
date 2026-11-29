@@ -141,9 +141,14 @@ function registerNovelIpc() {
     novelsStore.saveNovelMeta(id, patch || {})
   ));
 
-  ipcMain.handle('mana:novel:importExisting', safeIpc(async (_e, { dir }) =>
-    novelsStore.importExistingNovel(dir)
-  ));
+  ipcMain.handle('mana:novel:importExisting', safeIpc(async (_e, { dir, createIfMissing = false }) => {
+    try {
+      return await novelsStore.importExistingNovel(dir);
+    } catch (err) {
+      if (err.code !== 'novel_metadata_missing' || createIfMissing !== true) throw err;
+      return novelsStore.createNovel({ title: path.basename(dir) || 'Untitled', dir });
+    }
+  }));
 
   ipcMain.handle('mana:novel:remove', safeIpc(async (_e, { id }) =>
     novelsStore.removeFromRegistry(id)

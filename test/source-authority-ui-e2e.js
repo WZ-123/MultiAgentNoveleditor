@@ -3,6 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
 const path=require('node:path');
 async function runSourceAuthorityUi(win) {
+  win.webContents.setAudioMuted(true);
   if(process.env.MANA_SOURCE_UI_DEBUG==='1') {
     win.webContents.debugger.attach('1.3');
     win.webContents.debugger.on('message',(_event,method,params)=>{if(method==='Runtime.exceptionThrown')console.log('RUNTIME_EXCEPTION',JSON.stringify(params.exceptionDetails));});
@@ -10,8 +11,10 @@ async function runSourceAuthorityUi(win) {
   }
   win.webContents.on('console-message', event => { if(event.level >= 2 || ['warning','error'].includes(event.level)) console.log('RENDERER', event.message, event.sourceId, event.lineNumber); });
   const novels=require('../src/main/store/novels'),data=require('../src/main/store/novelData');
+  const {dialog}=require('electron');
   const root=process.env.MANA_USER_DATA_ROOT;
   const migration=require('../src/main/store/legacyMigration'), originalImport=migration.importLegacy;let resumedCalls=0;
+  const originalShowOpenDialog=dialog.showOpenDialog,originalOpenNovel=novels.openNovel,originalCreateNovel=novels.createNovel;
   migration.importLegacy=async request=>{const receipt=await originalImport(request);if(request.resume)resumedCalls++;return receipt;};
   const out=path.resolve(process.env.MANA_SOURCE_UI_OUT||'artifacts/data-import-safety-audit/source-authority-2026-10-20/ui');
   await fs.mkdir(out,{recursive:true});
@@ -83,9 +86,48 @@ async function runSourceAuthorityUi(win) {
     await win.webContents.sendInputEvent({type:'keyDown',keyCode:'S',modifiers:[process.platform==='darwin'?'meta':'control']});await win.webContents.sendInputEvent({type:'keyUp',keyCode:'S'});
     await wait(async()=>await data.readChapter(c.dir,'chapter-002.md')===edited,'editor save lost initial body blank lines');
     await shot('frontmatter-body-leading-lines-saved');pass('metadata_wrap_editor_display_and_save_preserve_body_leading_lines');
+
+    const snapshotFiles=async dir=>Object.fromEntries(await Promise.all((await fs.readdir(dir,{withFileTypes:true})).filter(entry=>entry.isFile()).map(async entry=>[entry.name,await fs.readFile(path.join(dir,entry.name))])));
+    const importDir=await fs.mkdtemp(path.join(root,'qa-import-existing-'));
+    const imported=await novels.createNovel({title:'已有目录临时读取错误',dir:importDir});
+    await novels.removeFromRegistry(imported.id);
+    const emptyDir=await fs.mkdtemp(path.join(root,'qa-import-empty-'));
+    assert.equal((await fs.readdir(emptyDir)).length,0);
+    const importMetadataBefore=await fs.readFile(path.join(importDir,'novel.json'));
+    const importFilesBefore=await snapshotFiles(importDir),activeFilesBefore=await snapshotFiles(c.dir);
+    const dialogPaths=[importDir,importDir,emptyDir];let transientOpenFailures=0,createCalls=0;
+    dialog.showOpenDialog=async()=>{assert.ok(dialogPaths.length,'unexpected native directory picker request');return {canceled:false,filePaths:[dialogPaths.shift()]};};
+    novels.openNovel=async(...args)=>{if(transientOpenFailures===0){transientOpenFailures++;throw Object.assign(new Error('QA_TRANSIENT_OPEN_READ'),{code:'EACCES'});}return originalOpenNovel(...args);};
+    novels.createNovel=async(...args)=>{createCalls++;return originalCreateNovel(...args);};
+    const importExistingDir=async()=>{await menu();await wait(()=>js(()=>{const button=document.querySelector('[data-testid="import-existing-novel"]');return !!button&&!button.disabled;}),'import button unavailable');await click('[data-testid="import-existing-novel"]');};
+    await importExistingDir();
+    await wait(()=>js(()=>document.body.innerText.includes('QA_TRANSIENT_OPEN_READ')),'transient open error not shown');
+    await wait(()=>js(dir=>document.body.innerText.includes(dir),importDir),'registered directory missing after open failure');
+    assert.ok(await js(()=>!!document.querySelector('[data-testid="import-existing-novel"]')),'menu closed after import open failure');
+    assert.equal(transientOpenFailures,1);assert.equal(createCalls,0);
+    assert.equal((await js(()=>window.mana.novel.active()))?.id,c.id);
+    assert.deepEqual(await snapshotFiles(c.dir),activeFilesBefore);
+    assert.ok(importMetadataBefore.equals(await fs.readFile(path.join(importDir,'novel.json'))));
+    assert.deepEqual(await snapshotFiles(importDir),importFilesBefore);
+    await shot('import-open-transient-error');pass('import_open_read_error_preserves_original_active_and_selected_files');
+
+    await importExistingDir();
+    await wait(async()=>(await js(()=>window.mana.novel.active()))?.dir===importDir,'explicit retry did not open imported directory');
+    await wait(()=>js(title=>{const trigger=document.querySelector('[data-testid="workspace-switcher-trigger"]');return !!trigger&&trigger.textContent.includes(title)&&!document.querySelector('[data-testid="import-existing-novel"]');},imported.title),'import retry did not finish project switch and close menu');
+    assert.equal(createCalls,0);assert.deepEqual(await snapshotFiles(importDir),importFilesBefore);
+    assert.ok(importMetadataBefore.equals(await fs.readFile(path.join(importDir,'novel.json'))));
+    pass('explicit_retry_imports_without_creating_or_rewriting');
+
+    await importExistingDir();
+    await wait(async()=>(await js(()=>window.mana.novel.active()))?.dir===emptyDir,'empty directory was not initialized');
+    await wait(()=>js(title=>{const trigger=document.querySelector('[data-testid="workspace-switcher-trigger"]');return !!trigger&&trigger.textContent.includes(title)&&!document.querySelector('[data-testid="import-existing-novel"]');},path.basename(emptyDir)),'empty directory did not finish project switch and close menu');
+    assert.equal(createCalls,1);assert.equal(transientOpenFailures,1);
+    assert.ok((await fs.readdir(emptyDir)).includes('novel.json'));
+    pass('genuinely_empty_directory_initializes_once');
+
     await fs.writeFile(path.join(out,'receipt.json'),JSON.stringify({checks,passed:true,muted:win.webContents.isAudioMuted(),at:new Date().toISOString()},null,2));
     console.log(`TEST_SUMMARY ${checks}/${checks} passed, 0 failed`); console.log('TEST_DONE');
     return {failed:0};
-  } catch(error) {await shot('failure');await fs.writeFile(path.join(out,'failure.txt'),error.stack);throw error;} finally {migration.importLegacy=originalImport;}
+  } catch(error) {await shot('failure');await fs.writeFile(path.join(out,'failure.txt'),error.stack);throw error;} finally {migration.importLegacy=originalImport;dialog.showOpenDialog=originalShowOpenDialog;novels.openNovel=originalOpenNovel;novels.createNovel=originalCreateNovel;}
 }
 module.exports={runSourceAuthorityUi};
