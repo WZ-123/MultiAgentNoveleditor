@@ -6,6 +6,74 @@ const { test } = require('node:test');
 const remote = require('../src/main/lan/remoteServer');
 const ipc = require('../src/main/lan/ipcBridge');
 const clientEvents = require('../src/main/events/clientEvents');
+const fs = require('node:fs');
+
+test('desktop and browser import bridges share wire calls and error semantics', async () => {
+  let desktop;
+  const desktopCalls = [];
+  vm.runInNewContext(fs.readFileSync(require.resolve('../preload.js'), 'utf8'), {
+    require: id => {
+      assert.equal(id, 'electron');
+      return {
+        contextBridge: { exposeInMainWorld: (name, api) => { desktop = api; } },
+        ipcRenderer: { invoke: async (channel, payload) => {
+          desktopCalls.push(JSON.parse(JSON.stringify({ channel, payload })));
+          return { ok: true, value: null };
+        } },
+      };
+    },
+  });
+  const browserCalls = [];
+  const browserWindow = {};
+  let status = 200;
+  let reply = { ok: true, value: null };
+  vm.runInNewContext(remote._debug.bridgeScript(), {
+    window: browserWindow,
+    fetch: async (url, init) => {
+      browserCalls.push(JSON.parse(init.body));
+      return {
+        ok: status === 200,
+        status,
+        headers: { get: () => null },
+        json: async () => reply,
+      };
+    },
+  });
+  const browser = browserWindow.mana;
+  assert.deepEqual(Object.keys(desktop.import).sort(), Object.keys(browser.import).sort());
+  const options = { userNote: 'note', matchCharacterId: 'alice', resolvedContent: 'sample' };
+  for (const api of [desktop, browser]) {
+    await api.import.scanExisting('novel-1');
+    await api.import.scanExisting('novel-1', { chapterNames: ['chapter-002.md'] });
+    await api.import.resolveConflict('session-a', 'item-1', 'left', options);
+    await api.import.resolveRunConflict('run-b', 'item-1', 'right', options);
+  }
+  const expected = [
+    { channel: 'mana:import:scanExisting', payload: { novelId: 'novel-1', options: {} } },
+    { channel: 'mana:import:scanExisting', payload: { novelId: 'novel-1', options: { chapterNames: ['chapter-002.md'] } } },
+    { channel: 'mana:import:resolveConflict', payload: { sessionId: 'session-a', itemId: 'item-1', decision: 'left', ...options } },
+    { channel: 'mana:import:resolveConflict', payload: { runId: 'run-b', itemId: 'item-1', decision: 'right', ...options } },
+  ];
+  assert.deepEqual(desktopCalls, expected);
+  assert.deepEqual(browserCalls, expected);
+  reply = { ok: false, error: 'conflict', errorCode: 'primary', code: 'secondary' };
+  await assert.rejects(browser.import.scanExisting('novel-1'), err => err.code === 'primary');
+  const details = { selected: 'already-selected' };
+  reply = { ok: false, error: 'busy', code: 'codex_turn_active', details };
+  await assert.rejects(browser.import.scanExisting('novel-1'), err => {
+    assert.equal(err.code, 'codex_turn_active');
+    assert.equal(err.details, details);
+    return true;
+  });
+  status = 503;
+  reply = { error: 'unavailable', errorCode: 'hidden', details: { hidden: true } };
+  await assert.rejects(browser.import.scanExisting('novel-1'), err => {
+    assert.equal(err.message, 'unavailable');
+    assert.equal(err.code, undefined);
+    assert.equal(err.details, undefined);
+    return true;
+  });
+});
 
 test('paired clients receive only progress from their own RPC and can recover its formal result', { timeout: 10000 }, async t => {
   const { promise: hold, resolve: release } = Promise.withResolvers();

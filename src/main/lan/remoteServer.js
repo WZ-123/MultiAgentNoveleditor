@@ -390,7 +390,10 @@ function bridgeScript() {
     }
     if (data && typeof data === 'object' && 'ok' in data) {
       if (data.ok) return data.value;
-      throw new Error(data.error || 'IPC error');
+      const err = new Error(data.error || 'IPC error');
+      if (data.errorCode || data.code) err.code = data.errorCode || data.code;
+      if (data.details) err.details = data.details;
+      throw err;
     }
     return data;
   }
@@ -610,6 +613,7 @@ function bridgeScript() {
   };
 
   const importBridge = {
+    scanExisting: (novelId, options = {}) => invoke('mana:import:scanExisting', { novelId, options }),
     pickFiles: localOnly,
     parseFiles: localOnly,
     checkDuplicate: localOnly,
@@ -632,6 +636,7 @@ function bridgeScript() {
     createMerge: (importId, novelId) => invoke('mana:import:createMerge', { importId, novelId }),
     getMerge: (sessionId) => invoke('mana:import:getMerge', { sessionId }),
     resolveConflict: (sessionId, itemId, decision, opts) => invoke('mana:import:resolveConflict', { sessionId, itemId, decision, ...opts }),
+    resolveRunConflict: (runId, itemId, decision, opts) => invoke('mana:import:resolveConflict', { runId, itemId, decision, ...(opts || {}) }),
     resetMerge: (sessionId) => invoke('mana:import:resetMerge', { sessionId }),
     getMergeSummary: (sessionId) => invoke('mana:import:getMergeSummary', { sessionId }),
     finalizeMerge: (sessionId) => invoke('mana:import:finalizeMerge', { sessionId }),
