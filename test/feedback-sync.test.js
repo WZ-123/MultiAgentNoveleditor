@@ -216,3 +216,156 @@ test('FS10_fieldMapper_attachment_field', () => {
   const result = fieldMapper.toAttachmentField(['token-a', 'token-b']);
   assert.deepEqual(result, [{ file_token: 'token-a' }, { file_token: 'token-b' }]);
 });
+
+
+const { FeedbackSyncWorker } = require('../src/main/sync/feedbackSyncWorker');
+
+function createOfflineSessionManager() {
+  const state = {
+    connectionAttempts: 0,
+    sessionManager: {
+      async getRelayBaseUrl() {
+        state.connectionAttempts += 1;
+        throw new Error('ECONNREFUSED: real network disabled in test');
+      },
+      async getAccessToken() {
+        throw new Error('Real network disabled in test');
+      },
+    },
+  };
+  return state;
+}
+
+test('FS11_manualRetry_countsConnectionFailureFromResetCount', async () => {
+  const feedbackId = 'fb-test-sync-11';
+  await feedbackOutbox.submitFeedback({
+    feedbackId,
+    userInput: { issueTitle: 'Manual retry count' },
+  });
+  await feedbackOutbox.updateSyncMeta(feedbackId, {
+    syncStatus: 'failed_terminal',
+    retryCount: 10,
+    nextRetryAt: '2099-01-01T00:00:00.000Z',
+    lastError: 'Max retries exceeded',
+    lastErrorCode: 'max_retries',
+  });
+
+  const offline = createOfflineSessionManager();
+  const worker = new FeedbackSyncWorker({ sessionManager: offline.sessionManager });
+  const result = await worker.retryRecord(feedbackId);
+
+  assert.deepEqual(result, { ok: true });
+  const record = await feedbackOutbox.getRecord(feedbackId);
+  assert.equal(record.syncStatus, 'retryable_failed');
+  assert.equal(record.retryCount, 1);
+  assert.equal(record.lastErrorCode, 'relay_unreachable');
+  assert.ok(record.nextRetryAt);
+  assert.equal(offline.connectionAttempts, 1);
+});
+
+test('FS12_staleScanRecord_doesNotOverwriteSentRecordOnConfigFailure', async () => {
+  const feedbackId = 'fb-test-sync-12';
+  await feedbackOutbox.submitFeedback({
+    feedbackId,
+    userInput: { issueTitle: 'Stale sent record' },
+  });
+  const staleRecord = await feedbackOutbox.getRecord(feedbackId);
+  await feedbackOutbox.updateSyncMeta(feedbackId, {
+    syncStatus: 'sent',
+    retryCount: 2,
+    lastSendSucceededAt: '2026-05-16T00:00:00.000Z',
+  });
+  const sentRecord = await feedbackOutbox.getRecord(feedbackId);
+
+  const offline = createOfflineSessionManager();
+  const worker = new FeedbackSyncWorker({ sessionManager: offline.sessionManager });
+  await worker._processRecord(staleRecord);
+
+  assert.deepEqual(await feedbackOutbox.getRecord(feedbackId), sentRecord);
+  assert.equal(offline.connectionAttempts, 0);
+});
+
+test('FS13_scheduledProcessing_skipsTerminalSyncingAndFutureRecords', async () => {
+  const cases = [
+    ['fb-test-sync-13-terminal', 'failed_terminal', null],
+    ['fb-test-sync-13-syncing', 'syncing', null],
+    ['fb-test-sync-13-future', 'retryable_failed', '2099-01-01T00:00:00.000Z'],
+  ];
+  const offline = createOfflineSessionManager();
+  const worker = new FeedbackSyncWorker({ sessionManager: offline.sessionManager });
+
+  for (const [feedbackId, syncStatus, nextRetryAt] of cases) {
+    await feedbackOutbox.submitFeedback({
+      feedbackId,
+      userInput: { issueTitle: `Skip ${syncStatus}` },
+    });
+    await feedbackOutbox.updateSyncMeta(feedbackId, {
+      syncStatus,
+      retryCount: 3,
+      nextRetryAt,
+      lastError: 'Existing error',
+      lastErrorCode: 'existing_error',
+    });
+    const before = await feedbackOutbox.getRecord(feedbackId);
+
+    await worker._processRecord(before);
+
+    assert.deepEqual(await feedbackOutbox.getRecord(feedbackId), before);
+  }
+  assert.equal(offline.connectionAttempts, 0);
+});
+
+test('FS14_lockContention_doesNotOverwriteSyncingRecord', async () => {
+  const feedbackId = 'fb-test-sync-14';
+  await feedbackOutbox.submitFeedback({
+    feedbackId,
+    userInput: { issueTitle: 'Lock contention' },
+  });
+  await feedbackOutbox.updateSyncMeta(feedbackId, {
+    syncStatus: 'syncing',
+    retryCount: 4,
+    lastError: 'Existing error',
+    lastErrorCode: 'existing_error',
+  });
+  const before = await feedbackOutbox.getRecord(feedbackId);
+  const offline = createOfflineSessionManager();
+  const worker = new FeedbackSyncWorker({ sessionManager: offline.sessionManager });
+
+  assert.equal(syncLock.acquire(feedbackId), true);
+  try {
+    await worker._processRecord(before);
+    const result = await worker.retryRecord(feedbackId);
+    assert.deepEqual(result, { ok: false, error: 'Sync in progress' });
+  } finally {
+    syncLock.release(feedbackId);
+  }
+
+  assert.deepEqual(await feedbackOutbox.getRecord(feedbackId), before);
+  assert.equal(offline.connectionAttempts, 0);
+});
+
+test('FS15_manualRetry_allowsSyncingRecordWithoutInflightLock', async () => {
+  const feedbackId = 'fb-test-sync-15';
+  await feedbackOutbox.submitFeedback({
+    feedbackId,
+    userInput: { issueTitle: 'Orphaned syncing record' },
+  });
+  await feedbackOutbox.updateSyncMeta(feedbackId, {
+    syncStatus: 'syncing',
+    retryCount: 6,
+    nextRetryAt: '2099-01-01T00:00:00.000Z',
+    lastError: 'Previous attempt interrupted',
+    lastErrorCode: 'interrupted',
+  });
+
+  const offline = createOfflineSessionManager();
+  const worker = new FeedbackSyncWorker({ sessionManager: offline.sessionManager });
+  const result = await worker.retryRecord(feedbackId);
+
+  assert.deepEqual(result, { ok: true });
+  const record = await feedbackOutbox.getRecord(feedbackId);
+  assert.equal(record.syncStatus, 'retryable_failed');
+  assert.equal(record.retryCount, 1);
+  assert.equal(record.lastErrorCode, 'relay_unreachable');
+  assert.equal(offline.connectionAttempts, 1);
+});

@@ -62,20 +62,26 @@ class FeedbackSyncWorker {
   }
 
   async retryRecord(feedbackId) {
-    const record = await feedbackOutbox.getRecord(feedbackId);
-    if (!record) return { ok: false, error: 'Record not found' };
-    if (record.syncStatus === 'sent') return { ok: false, error: 'Already sent' };
-    // Reset retry count and status for manual retry
-    await feedbackOutbox.updateSyncMeta(feedbackId, {
-      syncStatus: 'pending',
-      retryCount: 0,
-      nextRetryAt: null,
-      lastError: null,
-      lastErrorCode: null,
-    });
-    // Process immediately
-    await this._processRecord(record);
-    return { ok: true };
+    if (!syncLock.acquire(feedbackId)) {
+      return { ok: false, error: 'Sync in progress' };
+    }
+
+    try {
+      const record = await feedbackOutbox.getRecord(feedbackId);
+      if (!record) return { ok: false, error: 'Record not found' };
+      if (record.syncStatus === 'sent') return { ok: false, error: 'Already sent' };
+      const updated = await feedbackOutbox.updateSyncMeta(feedbackId, {
+        syncStatus: 'pending',
+        retryCount: 0,
+        nextRetryAt: null,
+        lastError: null,
+        lastErrorCode: null,
+      });
+      await this._processFreshRecord(updated);
+      return { ok: true };
+    } finally {
+      syncLock.release(feedbackId);
+    }
   }
 
   async _recoverStuckRecords() {
@@ -105,7 +111,7 @@ class FeedbackSyncWorker {
       }
       for (const record of pending) {
         if (!this._running) break;
-        await this._processRecord(record);
+        await this._processRecord({ feedbackId: record.feedbackId });
       }
     } catch (err) {
       console.error('[feedbackSync] Scan failed:', err.message);
@@ -119,118 +125,74 @@ class FeedbackSyncWorker {
     if (!syncLock.acquire(feedbackId)) return;
 
     try {
+      let fresh;
+      try {
+        fresh = await feedbackOutbox.getRecord(feedbackId);
+      } catch (err) {
+        console.error(`[feedbackSync] Failed to read ${feedbackId}:`, err.message);
+        return;
+      }
+      await this._processFreshRecord(fresh);
+    } catch (err) {
+      console.error(`[feedbackSync] Failed to process ${feedbackId}:`, err.message);
+    } finally {
+      syncLock.release(feedbackId);
+    }
+  }
+
+  async _processFreshRecord(fresh) {
+    if (!fresh || !['pending', 'retryable_failed'].includes(fresh.syncStatus)) return;
+    if (fresh.nextRetryAt && Date.parse(fresh.nextRetryAt) > Date.now()) return;
+
+    const feedbackId = fresh.feedbackId;
+    const retryCount = (fresh.retryCount || 0);
+    if (retryCount >= MAX_RETRIES) {
+      await feedbackOutbox.updateSyncMeta(feedbackId, {
+        syncStatus: 'failed_terminal',
+        lastError: 'Max retries exceeded',
+        lastErrorCode: 'max_retries',
+      });
+      return;
+    }
+
+    await feedbackOutbox.updateSyncMeta(feedbackId, {
+      syncStatus: 'syncing',
+      lastSendAttemptAt: new Date().toISOString(),
+    });
+
+    let attachmentTokens = Array.isArray(fresh.remoteAttachmentTokens)
+      ? [...fresh.remoteAttachmentTokens]
+      : [];
+    let remoteRecordId = fresh.remoteRecordId;
+
+    try {
       const relayUrl = await this._sessionManager.getRelayBaseUrl();
       const relayClient = new RelayClient({
         relayUrl,
         getAccessToken: (scope, options) => this._sessionManager.getAccessToken(scope, options),
       });
-      // Re-read record to ensure we have the latest state
-      const fresh = await feedbackOutbox.getRecord(feedbackId);
-      if (!fresh || fresh.syncStatus === 'sent' || fresh.syncStatus === 'syncing') {
-        return;
-      }
-
-      const retryCount = (fresh.retryCount || 0);
-      if (retryCount >= MAX_RETRIES) {
-        await feedbackOutbox.updateSyncMeta(feedbackId, {
-          syncStatus: 'failed_terminal',
-          lastError: 'Max retries exceeded',
-          lastErrorCode: 'max_retries',
-        });
-        return;
-      }
-
-      // Mark as syncing
-      await feedbackOutbox.updateSyncMeta(feedbackId, {
-        syncStatus: 'syncing',
-        lastSendAttemptAt: new Date().toISOString(),
-      });
-
-      // Upload attachments with compensation
-      let attachmentTokens = Array.isArray(fresh.remoteAttachmentTokens)
-        ? [...fresh.remoteAttachmentTokens]
-        : [];
       const screenshotAttachment = fresh.payload?.attachments?.find(
         (a) => a.kind === 'window-screenshot' && a.localPath
       );
 
       if (screenshotAttachment && attachmentTokens.length === 0) {
-        try {
-          const buffer = await feedbackOutbox.readAttachment(feedbackId, screenshotAttachment);
-          const uploadResult = await relayClient.uploadAttachment(screenshotAttachment.localPath, feedbackId, buffer);
-          attachmentTokens.push(uploadResult.fileToken);
-          // Save tokens immediately so we don't re-upload on retry
-          await feedbackOutbox.updateSyncMeta(feedbackId, {
-            remoteAttachmentTokens: attachmentTokens,
-          });
-        } catch (err) {
-          const classified = classifyError(err);
-          await feedbackOutbox.updateSyncMeta(feedbackId, {
-            syncStatus: classified.type === 'retryable' ? 'retryable_failed' : 'failed_terminal',
-            retryCount: retryCount + 1,
-            nextRetryAt: computeNextRetryAt(retryCount),
-            lastError: classified.message,
-            lastErrorCode: classified.code,
-          });
-          return;
-        }
+        const buffer = await feedbackOutbox.readAttachment(feedbackId, screenshotAttachment);
+        const uploadResult = await relayClient.uploadAttachment(screenshotAttachment.localPath, feedbackId, buffer);
+        attachmentTokens.push(uploadResult.fileToken);
+        await feedbackOutbox.updateSyncMeta(feedbackId, {
+          remoteAttachmentTokens: attachmentTokens,
+        });
       }
 
-      // Build fields
       const fields = fieldMapper.toBitableFields(fresh);
-
-      // Create or update record with compensation
-      let remoteRecordId = fresh.remoteRecordId;
       if (!remoteRecordId) {
-        try {
-          const createResult = await relayClient.createRecord(feedbackId, fields, attachmentTokens);
-          remoteRecordId = createResult.recordId;
-        } catch (err) {
-          const classified = classifyError(err);
-          await feedbackOutbox.updateSyncMeta(feedbackId, {
-            syncStatus: classified.type === 'retryable' ? 'retryable_failed' : 'failed_terminal',
-            retryCount: retryCount + 1,
-            nextRetryAt: computeNextRetryAt(retryCount),
-            lastError: classified.message,
-            lastErrorCode: classified.code,
-          });
-          return;
-        }
+        const createResult = await relayClient.createRecord(feedbackId, fields, attachmentTokens);
+        remoteRecordId = createResult.recordId;
       } else {
-        // Record already exists, update attachments only
-        try {
-          await relayClient.updateRecord(feedbackId, remoteRecordId, fields, attachmentTokens);
-        } catch (err) {
-          const classified = classifyError(err);
-          await feedbackOutbox.updateSyncMeta(feedbackId, {
-            syncStatus: classified.type === 'retryable' ? 'retryable_failed' : 'failed_terminal',
-            retryCount: retryCount + 1,
-            nextRetryAt: computeNextRetryAt(retryCount),
-            lastError: classified.message,
-            lastErrorCode: classified.code,
-          });
-          return;
-        }
+        await relayClient.updateRecord(feedbackId, remoteRecordId, fields, attachmentTokens);
       }
-
-      // Success
-      await feedbackOutbox.updateSyncMeta(feedbackId, {
-        syncStatus: 'sent',
-        retryCount,
-        lastSendSucceededAt: new Date().toISOString(),
-        nextRetryAt: null,
-        lastError: null,
-        lastErrorCode: null,
-        remoteRecordId,
-        remoteTableId: 'relay',
-        remoteAttachmentTokens: attachmentTokens,
-      });
-
-      console.log(`[feedbackSync] Sent feedback ${feedbackId} to Feishu record ${remoteRecordId}`);
     } catch (err) {
-      console.error(`[feedbackSync] Failed to process ${feedbackId}:`, err.message);
       const classified = classifyError(err);
-      const retryCount = (record.retryCount || 0);
       await feedbackOutbox.updateSyncMeta(feedbackId, {
         syncStatus: classified.type === 'retryable' ? 'retryable_failed' : 'failed_terminal',
         retryCount: retryCount + 1,
@@ -238,9 +200,22 @@ class FeedbackSyncWorker {
         lastError: classified.message,
         lastErrorCode: classified.code,
       });
-    } finally {
-      syncLock.release(feedbackId);
+      return;
     }
+
+    await feedbackOutbox.updateSyncMeta(feedbackId, {
+      syncStatus: 'sent',
+      retryCount,
+      lastSendSucceededAt: new Date().toISOString(),
+      nextRetryAt: null,
+      lastError: null,
+      lastErrorCode: null,
+      remoteRecordId,
+      remoteTableId: 'relay',
+      remoteAttachmentTokens: attachmentTokens,
+    });
+
+    console.log(`[feedbackSync] Sent feedback ${feedbackId} to Feishu record ${remoteRecordId}`);
   }
 }
 
