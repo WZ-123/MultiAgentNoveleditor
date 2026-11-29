@@ -23,11 +23,11 @@ jobs:
       - run: npm ci --prefix relay-worker
       - run: node scripts/run-maintenance-script.js security:preflight
       - run: node scripts/run-maintenance-script.js security:audit-policy
+      - run: npm test -- prepare:codex-runtime
+      - run: node scripts/run-maintenance-script.js verify:codex-runtime-package -- --launch=true
       - run: npm test -- test:unit
       - run: npx vite build
       - run: node scripts/run-maintenance-script.js verify:renderer-build
-      - run: npm test -- prepare:codex-runtime
-      - run: npm test -- test:codex-runtime:sidecar
       - run: npm --prefix relay-worker test
       - run: npm --prefix relay-worker run deploy:dry-run
       - uses: actions/upload-artifact@v4

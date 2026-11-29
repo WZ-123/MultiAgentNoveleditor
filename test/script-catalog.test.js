@@ -68,4 +68,19 @@ try {
   fs.rmSync(temporary, { recursive: true, force: true });
 }
 
+const releaseWorkflow = fs.readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
+const preflight = releaseWorkflow.match(/^  security-preflight:\r?\n([\s\S]*?)(?=^  \S|(?![\s\S]))/m);
+assert.ok(preflight, 'security-preflight job');
+const preflightCommands = [...preflight[1].matchAll(/^      - run: (.+)$/gm)].map((match) => match[1]);
+const prepare = 'npm test -- prepare:codex-runtime';
+const verify = 'node scripts/run-maintenance-script.js verify:codex-runtime-package -- --launch=true';
+const unit = 'npm test -- test:unit';
+for (const [catalog, key] of [['test', 'prepare:codex-runtime'], ['maintenance', 'verify:codex-runtime-package'], ['test', 'test:unit']]) {
+  const { scripts } = require(path.join(root, `${catalog}-scripts.json`));
+  assert.equal(typeof scripts[key], 'string', key);
+}
+assert.equal(preflightCommands.filter((command) => command === prepare).length, 1, prepare);
+assert.ok(preflightCommands.indexOf(prepare) < preflightCommands.indexOf(verify), 'prepare before verification');
+assert.ok(preflightCommands.indexOf(verify) < preflightCommands.indexOf(unit), 'verification before unit');
+
 console.log('script catalogs: argv, exit status and failed prefix verified');
