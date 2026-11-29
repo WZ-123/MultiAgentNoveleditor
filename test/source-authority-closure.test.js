@@ -172,6 +172,125 @@ async function main() {
       const changed=await evaluateTaskResult(run,true);assert.equal(changed.goalVerified,false);assert.equal(changed.contentReview.ending.status,'stale');
       const unattested=await assessReview(a,{...run,text:'```json\n'+JSON.stringify(report)+'\n```'});assert.equal(unattested.ending.status,'required_not_evaluated');
     });
+    await test('registered public entry points reject swapped identities without changing bytes and can recover', async () => {
+      const first=await novels.createNovel({title:'身份甲',dir:path.join(root,'identity-a')});
+      const second=await novels.createNovel({title:'身份乙',dir:path.join(root,'identity-b')});
+      const firstFile=path.join(first.dir,'novel.json'),secondFile=path.join(second.dir,'novel.json');
+      const firstBytes=await fs.readFile(firstFile),secondBytes=await fs.readFile(secondFile);
+      await fs.writeFile(firstFile,secondBytes);
+      for(const operation of [
+        ()=>novels.getNovelById(first.id),()=>novels.pathsFor(first.id),()=>novels.openNovel(first.id),
+        ()=>novels.saveNovelMeta(first.id,{title:'不得覆盖乙'}),()=>novels.getChapterNamingRule(first.id),
+        ()=>novels.setChapterNamingRule(first.id,'第{n}节'),
+      ]) await assert.rejects(operation(),error=>error.code==='recovery_required');
+      await assert.rejects(novels.createNovel({title:'不得覆盖登记目录',dir:first.dir}),error=>error.code==='resource_name_conflict');
+      assert.deepEqual(await fs.readFile(firstFile),secondBytes);assert.deepEqual(await fs.readFile(secondFile),secondBytes);
+      assert.equal((await novels.listNovels()).find(entry=>entry.id===first.id).title,'身份甲');
+      assert.equal((await novels.openNovel(second.id)).meta.id,second.id);
+      await fs.writeFile(firstFile,firstBytes);
+      const recovered=await novels.openNovel(first.id);assert.equal(recovered.entry.id,first.id);assert.equal(recovered.meta.id,first.id);
+      assert.equal(await novels.getNovelById('not-registered'),null);
+    });
+    await test('create validates aliases and copied identities before writes while explicit import retains move controls', async () => {
+      const original=await novels.createNovel({title:'搬迁源',dir:path.join(root,'move-source')});
+      await novels.saveNovelMeta(original.id,{customExtension:{kept:true}});
+      const originalFile=path.join(original.dir,'novel.json'),originalBytes=await fs.readFile(originalFile);
+      const copiedDir=path.join(root,'move-copy'),copiedFile=path.join(copiedDir,'novel.json');
+      await fs.mkdir(copiedDir,{recursive:true});await fs.writeFile(copiedFile,originalBytes);
+      await assert.rejects(novels.createNovel({title:'不得隐式搬迁',dir:copiedDir}),error=>error.code==='recovery_required');
+      assert.deepEqual(await fs.readFile(copiedFile),originalBytes);assert.deepEqual(await fs.readFile(originalFile),originalBytes);
+      await assert.rejects(fs.stat(path.join(copiedDir,'.mana-project')),error=>error.code==='ENOENT');
+      await assert.rejects(fs.stat(path.join(copiedDir,'chapters')),error=>error.code==='ENOENT');
+      const alias=path.join(root,'move-source-alias');await fs.symlink(original.dir,alias,'dir');
+      assert.deepEqual(await novels.createNovel({title:'重复创建',dir:alias}),{id:original.id,title:original.title,dir:alias});
+      assert.deepEqual(await fs.readFile(originalFile),originalBytes);
+      await assert.rejects(novels.importExistingNovel(copiedDir,{allowMove:false}),error=>error.code==='recovery_required');
+      assert.equal((await novels.openNovel(original.id)).entry.dir,original.dir);
+      const receipt={projectId:original.id,targetDir:copiedDir,receiptId:'promotion-kept'};
+      assert.deepEqual(await novels.importExistingNovel(copiedDir,{promotionReceipt:receipt}),{id:original.id,title:original.title,dir:copiedDir});
+      assert.equal((await novels.openNovel(original.id)).entry.dir,copiedDir);
+      assert.deepEqual((await novels.listNovels()).find(entry=>entry.id===original.id).importPromotionReceipt,receipt);
+      assert.deepEqual(await fs.readFile(originalFile),originalBytes);
+      await novels.importExistingNovel(original.dir);assert.equal((await novels.openNovel(original.id)).entry.dir,original.dir);
+    });
+    await test('opening a valid legacy import creates the standard layout only after metadata validation', async () => {
+      const legacyDir=path.join(root,'legacy-open'),legacyFile=path.join(legacyDir,'novel.json');
+      await fs.mkdir(legacyDir,{recursive:true});
+      await fs.writeFile(legacyFile,JSON.stringify({id:'legacy-open-id',title:'旧项目',legacyField:{kept:true}}));
+      const imported=await novels.importExistingNovel(legacyDir);
+      assert.equal(imported.id,'legacy-open-id');
+      await assert.rejects(fs.stat(path.join(legacyDir,'chapters')),error=>error.code==='ENOENT');
+      const opened=await novels.openNovel(imported.id);
+      assert.equal(opened.meta.legacyField.kept,true);
+      assert.equal((await fs.stat(path.join(legacyDir,'chapters'))).isDirectory(),true);
+      assert.equal((await fs.stat(path.join(legacyDir,'characters'))).isDirectory(),true);
+      const corruptDir=path.join(root,'legacy-corrupt'),corruptFile=path.join(corruptDir,'novel.json');
+      await fs.mkdir(corruptDir,{recursive:true});await fs.writeFile(corruptFile,JSON.stringify({id:'legacy-corrupt-id',title:'损坏旧项目'}));
+      const corrupt=await novels.importExistingNovel(corruptDir);await fs.writeFile(corruptFile,'null');
+      await assert.rejects(novels.openNovel(corrupt.id),error=>error.code==='recovery_required');
+      await assert.rejects(fs.stat(path.join(corruptDir,'chapters')),error=>error.code==='ENOENT');
+    });
+    await test('import retries metadata that appears while waiting for the registry lock', async () => {
+      const dir=path.join(root,'import-appears'),file=path.join(dir,'novel.json');
+      await fs.mkdir(dir,{recursive:true});
+      const transactions=require('../src/main/store/projectTransactions'),exclusive=transactions.exclusive;let appeared=false;
+      transactions.exclusive=async(key,operation)=>{
+        if(!appeared&&!String(key).includes('novel-identity-leases')) {
+          appeared=true;await fs.writeFile(file,JSON.stringify({id:'import-appears-id',title:'等待期间出现',legacyField:{kept:true}}));
+        }
+        return exclusive(key,operation);
+      };
+      let imported;
+      try{imported=await novels.importExistingNovel(dir);}finally{transactions.exclusive=exclusive;}
+      assert.deepEqual(imported,{id:'import-appears-id',title:'等待期间出现',dir});
+      assert.equal(appeared,true);
+      assert.equal(JSON.parse(await fs.readFile(file,'utf8')).legacyField.kept,true);
+    });
+    await test('an inaccessible offline registration does not block independent create or import', async () => {
+      const staleParent=path.join(root,'offline-enotdir-parent'),staleDir=path.join(staleParent,'legacy');
+      const stale=await novels.createNovel({title:'离线旧登记',dir:staleDir});
+      const staleRegistration=(await novels.listNovels()).find(entry=>entry.id===stale.id);
+      await fs.rename(staleDir,path.join(root,'offline-enotdir-moved'));
+      await fs.rmdir(staleParent);await fs.writeFile(staleParent,'ordinary file blocks the old path');
+      const created=await novels.createNovel({title:'独立新建',dir:path.join(root,'independent-after-enotdir')});
+      assert.equal(created.title,'独立新建');
+      const importDir=path.join(root,'independent-import-after-enotdir');
+      await fs.mkdir(importDir,{recursive:true});
+      await fs.writeFile(path.join(importDir,'novel.json'),JSON.stringify({id:'independent-import-enotdir-id',title:'独立导入'}));
+      assert.deepEqual(await novels.importExistingNovel(importDir),{id:'independent-import-enotdir-id',title:'独立导入',dir:importDir});
+      assert.deepEqual((await novels.listNovels()).find(entry=>entry.id===stale.id),staleRegistration);
+    });
+    await test('missing corrupt and offline metadata stay distinguishable without read-path initialization', async () => {
+      const absent=path.join(root,'absent-import');
+      await assert.rejects(novels.importExistingNovel(absent),error=>error.code==='novel_metadata_missing');
+      await assert.rejects(fs.stat(absent),error=>error.code==='ENOENT');
+      const offline=await novels.createNovel({title:'离线项目',dir:path.join(root,'offline')});
+      await fs.rm(offline.dir,{recursive:true,force:true});
+      await assert.rejects(novels.getNovelById(offline.id),error=>error.code==='recovery_required');
+      await assert.rejects(novels.openNovel(offline.id),error=>error.code==='recovery_required');
+      await assert.rejects(novels.importExistingNovel(offline.dir),error=>error.code==='recovery_required');
+      assert.ok((await novels.listNovels()).some(entry=>entry.id===offline.id));
+      await assert.rejects(fs.stat(offline.dir),error=>error.code==='ENOENT');
+      await novels.removeFromRegistry(offline.id);assert.equal(await novels.getNovelById(offline.id),null);
+      const missing=await novels.createNovel({title:'登记后缺失',dir:path.join(root,'registered-missing')});
+      const alias=path.join(root,'registered-missing-alias');await fs.symlink(missing.dir,alias,'dir');
+      await fs.rm(path.join(missing.dir,'novel.json'));
+      await assert.rejects(novels.importExistingNovel(alias),error=>error.code==='recovery_required');
+      const corrupt=await novels.createNovel({title:'损坏项目',dir:path.join(root,'corrupt')}),corruptFile=path.join(corrupt.dir,'novel.json');
+      await fs.writeFile(corruptFile,'{"id":');
+      await assert.rejects(novels.getNovelById(corrupt.id),error=>/JSON|Unexpected|position/i.test(error.message));
+      await fs.writeFile(corruptFile,'null');
+      await assert.rejects(novels.getNovelById(corrupt.id),error=>error.code==='recovery_required');
+      const racedDir=path.join(root,'import-race'),racedFile=path.join(racedDir,'novel.json');
+      await fs.mkdir(racedDir,{recursive:true});await fs.writeFile(racedFile,JSON.stringify({id:'import-race-id',title:'等待期间消失',legacyField:{kept:true}}));
+      const transactions=require('../src/main/store/projectTransactions'),exclusive=transactions.exclusive;let removed=false;
+      transactions.exclusive=async(key,operation)=>{
+        if(!removed&&String(key).includes('novel-identity-leases')){removed=true;await fs.rm(racedFile);}
+        return exclusive(key,operation);
+      };
+      try{await assert.rejects(novels.importExistingNovel(racedDir),error=>error.code==='recovery_required');}finally{transactions.exclusive=exclusive;}
+      assert.equal(removed,true);await assert.rejects(fs.stat(path.join(racedDir,'chapters')),error=>error.code==='ENOENT');
+    });
     console.log('source-authority-closure: ok ('+count+' scenarios)');
   } finally { await fs.rm(root,{recursive:true,force:true}); }
 }

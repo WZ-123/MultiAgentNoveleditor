@@ -10,9 +10,54 @@
 const path = require('node:path');
 const fs = require('node:fs').promises;
 const { paths, novelPaths, ensureNovelLayout, generateId } = require('./paths');
-const { readJson, writeJson, pathExists } = require('./jsonStore');
+const { readJson, writeJson } = require('./jsonStore');
 
 const SCHEMA_VERSION = 1;
+const NOVEL_METADATA_MISSING = Symbol('novel_metadata_missing');
+
+function novelMetadataError(code, message) {
+  const error = Object.assign(new Error(message), { code });
+  if (code === 'recovery_required') error.retryable = true;
+  return error;
+}
+
+async function readNovelMetadata(dir, { expectedId = null, allowMissing = false, missingCode = 'recovery_required' } = {}) {
+  const file = path.join(dir, 'novel.json');
+  const meta = await readJson(file, NOVEL_METADATA_MISSING);
+  if (meta === NOVEL_METADATA_MISSING) {
+    if (allowMissing) return null;
+    throw novelMetadataError(missingCode, `novel.json missing in ${dir}`);
+  }
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta) || typeof meta.id !== 'string' || !meta.id) {
+    throw novelMetadataError('recovery_required', `Invalid novel metadata at ${file}: expected a non-empty string id`);
+  }
+  if (expectedId && meta.id !== expectedId) {
+    throw novelMetadataError('recovery_required', `项目身份不一致：登记为 ${expectedId}，磁盘为 ${meta.id}`);
+  }
+  return meta;
+}
+
+function sameProjectPath(left, right) {
+  if (path.resolve(left) === path.resolve(right)) return true;
+  const storage = require('./projectTransactions');
+  const canonicalRight = storage.canonicalRoot(right);
+  return storage.canonicalRoot(left) === canonicalRight;
+}
+
+function registeredAtPath(list, dir) {
+  const storage = require('./projectTransactions');
+  const resolvedDir = path.resolve(dir);
+  const canonicalDir = storage.canonicalRoot(dir);
+  for (const entry of list) {
+    if (path.resolve(entry.dir) === resolvedDir) return entry;
+    try {
+      if (storage.canonicalRoot(entry.dir) === canonicalDir) return entry;
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP'].includes(error.code)) throw error;
+    }
+  }
+  return null;
+}
 
 async function loadRegistry() {
   const registryPath = paths().novelsRegistry;
@@ -39,25 +84,48 @@ function novelMetaTemplate({ id, title }) {
   };
 }
 
+async function resolveRegisteredNovel(reg, id) {
+  const entry = reg.novels.find((n) => n.id === id);
+  if (!entry) return null;
+  const meta = await readNovelMetadata(entry.dir, { expectedId: id });
+  return { entry, meta };
+}
+
 async function listNovels() {
   const reg = await loadRegistry();
   return reg.novels;
 }
 
 async function getNovelById(id) {
-  const list = await listNovels();
-  return list.find((n) => n.id === id) || null;
+  const reg = await loadRegistry();
+  const resolved = await resolveRegisteredNovel(reg, id);
+  return resolved?.entry || null;
 }
 
-async function createNovel({ title, dir }) {
+async function createNovel(input, observedMeta) {
+  const { title, dir } = input || {};
   if (!dir || typeof dir !== 'string') throw new Error('dir is required');
   const reg = await loadRegistry();
-  const np = ensureNovelLayout(dir);
-  const existing = await readJson(np.novelMeta, null);
+  const existing = await readNovelMetadata(dir, { allowMissing: true });
+  if ((observedMeta?.id || null) !== (existing?.id || null)) {
+    throw novelMetadataError('recovery_required', '项目身份在等待创建锁期间改变，请核对后重试');
+  }
+
+  const atDir = registeredAtPath(reg.novels, dir);
+  const withId = existing ? reg.novels.find((n) => n.id === existing.id) : null;
+  if (atDir && atDir.id !== existing?.id) {
+    throw novelMetadataError('resource_name_conflict', 'project directory is registered to another identity');
+  }
+  if (withId && atDir?.id !== existing.id) {
+    throw novelMetadataError('recovery_required', '项目身份已登记到其他目录，请使用显式导入搬迁');
+  }
+  if (existing && atDir) return { id: existing.id, title: existing.title, dir };
+
   const id = existing?.id || generateId('novel');
   const meta = existing || novelMetaTemplate({ id, title });
   if (title && !existing) meta.title = title;
   meta.updatedAt = new Date().toISOString();
+  const np = ensureNovelLayout(dir);
   try {
     await writeJson(np.novelMeta, meta);
   } catch (err) {
@@ -74,21 +142,19 @@ async function createNovel({ title, dir }) {
     console.error('[createNovel] .mana-project write failed:', err.message);
   }
 
-  const list = reg.novels;
-  if (!list.find((n) => n.id === id || n.dir === dir)) {
-    list.push({ id, title: meta.title, dir, addedAt: new Date().toISOString(), lastOpenedAt: null });
-    await saveRegistry({ ...reg, novels: list });
+  if (!reg.novels.find((n) => n.id === id)) {
+    reg.novels.push({ id, title: meta.title, dir, addedAt: new Date().toISOString(), lastOpenedAt: null });
+    await saveRegistry(reg);
   }
   return { id, title: meta.title, dir };
 }
 
 async function openNovel(id) {
   const reg = await loadRegistry();
-  const entry = reg.novels.find((n) => n.id === id);
-  if (!entry) throw new Error(`novel not found: ${id}`);
+  const resolved = await resolveRegisteredNovel(reg, id);
+  if (!resolved) throw new Error(`novel not found: ${id}`);
+  const { entry, meta } = resolved;
   const np = ensureNovelLayout(entry.dir);
-  const meta = await readJson(np.novelMeta, null);
-  if (!meta) throw new Error(`novel.json missing in ${entry.dir}`);
   // touch lastOpenedAt
   const list = reg.novels.map((n) =>
     n.id === id ? { ...n, lastOpenedAt: new Date().toISOString() } : n
@@ -99,10 +165,10 @@ async function openNovel(id) {
 
 async function saveNovelMeta(id, patch) {
   const reg = await loadRegistry();
-  const entry = reg.novels.find((n) => n.id === id);
-  if (!entry) throw new Error(`novel not found: ${id}`);
+  const resolved = await resolveRegisteredNovel(reg, id);
+  if (!resolved) throw new Error(`novel not found: ${id}`);
+  const { entry, meta } = resolved;
   const np = novelPaths(entry.dir);
-  const meta = (await readJson(np.novelMeta, null)) || novelMetaTemplate({ id, title: entry.title });
   const next = { ...meta, ...patch, id, updatedAt: new Date().toISOString() };
   await writeJson(np.novelMeta, next);
   // mirror title to registry
@@ -123,17 +189,25 @@ async function removeFromRegistry(id) {
  * Recover registry entry from a directory containing a novel.json (e.g. user picks a folder again).
  */
 async function importExistingNovel(dir, { allowMove = true, promotionReceipt = null, expectedIdentity = null } = {}) {
-  const np = novelPaths(dir);
-  const meta = await readJson(np.novelMeta, null);
-  if (!meta?.id) throw new Error('no novel.json or invalid id');
-  if (expectedIdentity && meta.id !== expectedIdentity) throw Object.assign(new Error('项目身份在登记前改变'), { code: 'recovery_required', retryable: true });
-  if (promotionReceipt && (promotionReceipt.projectId !== meta.id || path.resolve(promotionReceipt.targetDir) !== path.resolve(dir))) throw new Error('promotion receipt target mismatch');
+  const meta = await readNovelMetadata(dir, {
+    expectedId: expectedIdentity,
+    missingCode: expectedIdentity ? 'recovery_required' : 'novel_metadata_missing',
+  });
+  if (promotionReceipt && (promotionReceipt.projectId !== meta.id || !sameProjectPath(promotionReceipt.targetDir, dir))) {
+    throw new Error('promotion receipt target mismatch');
+  }
   const receiptFields = promotionReceipt ? { importPromotionReceipt: promotionReceipt } : {};
   const reg = await loadRegistry();
   const list = reg.novels;
-  if (list.some((n) => path.resolve(n.dir) === path.resolve(dir) && n.id !== meta.id)) throw Object.assign(new Error('project directory is registered to another identity'), { code: 'resource_name_conflict' });
-  if (!allowMove && list.some((n) => n.id === meta.id && path.resolve(n.dir) !== path.resolve(dir))) throw Object.assign(new Error('项目身份已登记到其他目录，请核对后恢复'), { code: 'recovery_required', retryable: true });
-  if (!list.find((n) => n.id === meta.id)) {
+  const atDir = registeredAtPath(list, dir);
+  if (atDir && atDir.id !== meta.id) {
+    throw novelMetadataError('resource_name_conflict', 'project directory is registered to another identity');
+  }
+  const registered = list.find((n) => n.id === meta.id);
+  if (!allowMove && registered && !sameProjectPath(registered.dir, dir)) {
+    throw novelMetadataError('recovery_required', '项目身份已登记到其他目录，请核对后恢复');
+  }
+  if (!registered) {
     list.push({
       id: meta.id,
       title: meta.title || 'Untitled',
@@ -165,11 +239,10 @@ const DEFAULT_NAMING = { rule: '第{n}章', separator: '：' };
  * @returns {Promise<{rule: string, separator: string}>}
  */
 async function getChapterNamingRule(id) {
-  const entry = await getNovelById(id);
-  if (!entry) throw new Error(`novel not found: ${id}`);
-  const np = novelPaths(entry.dir);
-  const meta = await readJson(np.novelMeta, null);
-  const cfg = meta?.chapterNaming;
+  const reg = await loadRegistry();
+  const resolved = await resolveRegisteredNovel(reg, id);
+  if (!resolved) throw new Error(`novel not found: ${id}`);
+  const cfg = resolved.meta.chapterNaming;
   if (cfg && typeof cfg === 'object' && typeof cfg.rule === 'string') {
     return { rule: cfg.rule, separator: cfg.separator || DEFAULT_NAMING.separator };
   }
@@ -183,10 +256,11 @@ async function getChapterNamingRule(id) {
  * @returns {Promise<{rule: string, separator: string}>}
  */
 async function setChapterNamingRule(id, rule, separator) {
-  const entry = await getNovelById(id);
-  if (!entry) throw new Error(`novel not found: ${id}`);
-  const np = novelPaths(entry.dir);
-  const meta = await readJson(np.novelMeta, null) || novelMetaTemplate({ id, title: entry.title });
+  const reg = await loadRegistry();
+  const resolved = await resolveRegisteredNovel(reg, id);
+  if (!resolved) throw new Error(`novel not found: ${id}`);
+  const np = novelPaths(resolved.entry.dir);
+  const meta = resolved.meta;
   const cfg = { rule, separator: separator || DEFAULT_NAMING.separator };
   meta.chapterNaming = cfg;
   meta.updatedAt = new Date().toISOString();
@@ -220,13 +294,21 @@ function withProjectIdentity(id, fn) {
 }
 module.exports.withProjectIdentity = withProjectIdentity;
 module.exports.importExistingNovel = async (dir, options = {}) => {
-  const meta = await readJson(path.join(dir, 'novel.json'), null);
-  if (!meta?.id) throw new Error('no novel.json or invalid id');
+  let meta = await readNovelMetadata(dir, { allowMissing: true });
+  if (!meta) {
+    meta = await require('./projectTransactions').exclusive(paths().root, async () => {
+      const current = await readNovelMetadata(dir, { allowMissing: true });
+      if (current) return current;
+      const reg = await loadRegistry();
+      const registered = registeredAtPath(reg.novels, dir);
+      throw novelMetadataError(registered ? 'recovery_required' : 'novel_metadata_missing', `novel.json missing in ${dir}`);
+    });
+  }
   return withProjectIdentity(meta.id, () => require('./projectTransactions').exclusive(paths().root, () => importExistingNovel(dir, { ...options, expectedIdentity: meta.id })));
 };
 module.exports.removeFromRegistry = (id) => withProjectIdentity(id, () => require('./projectTransactions').exclusive(paths().root, () => removeFromRegistry(id)));
 module.exports.createNovel = async (input) => {
-  const existing = input?.dir ? await readJson(path.join(input.dir, 'novel.json'), null) : null;
-  const create = () => require('./projectTransactions').exclusive(paths().root, () => createNovel(input));
-  return existing?.id ? withProjectIdentity(existing.id, create) : create();
+  const observed = input?.dir && typeof input.dir === 'string' ? await readNovelMetadata(input.dir, { allowMissing: true }) : null;
+  const create = () => require('./projectTransactions').exclusive(paths().root, () => createNovel(input, observed));
+  return observed ? withProjectIdentity(observed.id, create) : create();
 };
