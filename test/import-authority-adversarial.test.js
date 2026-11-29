@@ -158,7 +158,9 @@ async function ready(service, input = {}) {
   } finally {
     await fs.rm(temp, { recursive: true, force: true });
     if (oldRoot === undefined) delete process.env.MANA_USER_DATA_ROOT; else process.env.MANA_USER_DATA_ROOT = oldRoot;
-    await fs.writeFile(path.resolve(__dirname, '../artifacts/data-import-safety-audit/authority-adversarial-results.json'), JSON.stringify({ timestamp: new Date().toISOString(), cases: results }, null, 2) + '\n');
+    const output = path.resolve(__dirname, '../artifacts/data-import-safety-audit/authority-adversarial-results.json');
+    await fs.mkdir(path.dirname(output), { recursive: true });
+    await fs.writeFile(output, JSON.stringify({ timestamp: new Date().toISOString(), cases: results }, null, 2) + '\n');
   }
   process.exitCode = results.some((r) => !r.passed) ? 1 : 0;
 })().catch((e) => { console.error(e); process.exitCode = 2; });

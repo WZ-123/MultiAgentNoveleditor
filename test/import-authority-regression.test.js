@@ -304,7 +304,9 @@ async function ready(saga, target = {}) {
     });
   } finally {
     await fs.rm(temp, { recursive: true, force: true });
-    await fs.writeFile(process.env.MANA_IMPORT_AUDIT_OUTPUT || path.join(__dirname, '../artifacts/data-import-safety-audit/authority-regression-results.json'), JSON.stringify(results, null, 2) + '\n');
+    const output = process.env.MANA_IMPORT_AUDIT_OUTPUT || path.join(__dirname, '../artifacts/data-import-safety-audit/authority-regression-results.json');
+    await fs.mkdir(path.dirname(output), { recursive: true });
+    await fs.writeFile(output, JSON.stringify(results, null, 2) + '\n');
   }
   process.exitCode = results.cases.some((r) => r.status === 'correctness-assertion-failed') ? 1 : 0;
 })().catch((e) => { console.error(e); process.exitCode = 2; });
