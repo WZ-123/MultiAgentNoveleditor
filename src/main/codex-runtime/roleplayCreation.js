@@ -1,7 +1,7 @@
 'use strict';
+const { strictCloneJson: copy } = require('../../domain/json.mjs');
 const {contractError}=require('./contracts');
 const {jsonDigest:digest}=require('../jsonDigest');
-const copy=value=>JSON.parse(JSON.stringify(value));
 const recordKind=event=>['speech','action','environment'].includes(event.origin)?event.origin:'other';
 const fail=message=>{throw contractError(message,'roleplay_read_denied');};
 const {object,string,array}=require('./roleplayProtocol');

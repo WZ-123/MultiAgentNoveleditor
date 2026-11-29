@@ -2,7 +2,6 @@
 const {contractError}=require('./contracts');
 const {readResource}=require('../mcp/novelResources');
 const protocol=require('./roleplayProtocol');
-const copy=value=>structuredClone(value);
 const fail=(message,details)=>{throw contractError(message,'narrative_admission_invalid',details);};
 function assignHandles(participants,existing=[]){
  const used=new Set(existing.map(p=>p.handle));let ordinal=Math.max(0,...existing.map(p=>Number(p.handle?.slice(2))||0));
@@ -18,7 +17,7 @@ async function readExisting(s,run,ref){
 }
 async function admissions(s,run,requests=[]){
  if(!requests.length)return {participants:[],context:s.context,sources:s.sources};
- const context=copy(s.context),sources=copy(s.sources),result=[],seen=new Map(s.participants.map(p=>[p.characterRef,p]));
+ const context=structuredClone(s.context),sources=structuredClone(s.sources),result=[],seen=new Map(s.participants.map(p=>[p.characterRef,p]));
  for(const request of requests){
   const ref=request.characterRef;
   if(ref&&seen.has(ref)){

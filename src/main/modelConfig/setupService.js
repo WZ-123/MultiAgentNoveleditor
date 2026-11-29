@@ -2,7 +2,7 @@
 const config = require('./index');
 const { discoveryPreview, templateById, assertRuntimeCompatible } = require('./providerTemplates');
 const { discoverConnection, normalizeDiscoveredModel } = require('./connectionDiscovery');
-const clone = (value) => JSON.parse(JSON.stringify(value));
+const { strictCloneJson: clone } = require('../../domain/json.mjs');
 const fault = (message, code) => Object.assign(new Error(message), { code });
 function errorText(error) {
   let text = String(error?.message || error || '配置失败');

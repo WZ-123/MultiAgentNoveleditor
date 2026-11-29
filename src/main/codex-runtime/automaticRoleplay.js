@@ -6,7 +6,6 @@ const {contractError}=require('./contracts');
 const plotRequirements=require('./plotRequirements');
 const version=4;
 const narrative=require('./narrativeState'),narrativeRuntime=require('./narrativeRuntime');
-const clone=value=>structuredClone(value);
 function actorName(actor){try{return JSON.parse(actor.card.content).name||actor.characterRef;}catch{return actor.characterRef;}}
 const {jsonDigest:digest}=require('../jsonDigest');
 const object=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
@@ -80,12 +79,12 @@ function mergeChildRecord(parent,child){
   if(parentJournal[i].id!==childJournal[i].id||parentJournal[i].hash!==childJournal[i].hash)throw contractError('小剧场已接受记录与父场景检查点不一致','automatic_checkpoint_invalid');
  }
  if(childJournal.length>parentJournal.length){
-  parent.narrativeState=clone(child.narrativeState);
+  parent.narrativeState=structuredClone(child.narrativeState);
   parent.narrativeState.branchId=parent.id;
  }
  Object.assign(parent,narrative.projectNarrativeRecords(parent));
  const people=new Map(parent.participants.map(person=>[person.characterRef,person]));
- for(const person of child.participants)if(!people.has(person.characterRef))people.set(person.characterRef,clone(person));
+ for(const person of child.participants)if(!people.has(person.characterRef))people.set(person.characterRef,structuredClone(person));
  parent.participants=[...people.values()];
  parent.sourceDeliveries=[...new Map([...(parent.sourceDeliveries||[]),...(child.sourceDeliveries||[])].map(item=>[item.id,item])).values()];
  parent.consumedSources=[...new Set([...(parent.consumedSources||[]),...(child.consumedSources||[])])];
@@ -192,7 +191,7 @@ async function prepare({service,run,s,controller,live,checkpoint},runTheatre){
     narrativeRuntime.retain(s,repairKey,{round:s.round,batch:require('./roleplayProtocol').materialize(s,{number:s.round,proposals:{}},[],value.events),changes:value.stateChanges,passage:{id:s.id+':standard:'+index,kind:'standard',index,scope,content:value.appendText}});await checkpoint();return null;
    }catch(error){
     if(!['automatic_passage_invalid','narrative_delta_invalid','narrative_state_stale','roleplay_invalid_delivery','roleplay_action_ownership'].includes(error.code))throw error;
-    s.standardValidationAttempts=[...(s.standardValidationAttempts||[]),{key:repairKey,value:clone(value),error:error.message}];await checkpoint();
+    s.standardValidationAttempts=[...(s.standardValidationAttempts||[]),{key:repairKey,value:structuredClone(value),error:error.message}];await checkpoint();
     return JSON.stringify({validationError:s.taskConstraints?.narrativePerspective?.mode==='omniscient'?error.message:'当前候选未通过结构或依据核验。',instruction:'你仍是原片段writer。只依据同一合法输入修正本候选并返回完整JSON；scope逐字保持原边界，保留有效正文。sourceIds只用已有来源/事件，不用writerJobId、片段ID或scope哈希；本段新变化用eventIndexes引用本段events，若无旧来源可用sourceIds=[]。previousValue和key对照合法当前状态，不编造引用。每项变化与事件都须有正文逐字quote。'});
    }}const key=digest(value.readRequest);if(readCount++>=3||readKeys.has(key))throw contractError('标准片段补读重复或超过三页','roleplay_read_budget');if(value.appendText.trim()||value.events.length||value.stateChanges.length)throw contractError('补读不能同时发布正文和状态','automatic_passage_invalid');readKeys.add(key);const pages=narrativeRuntime.readSources({...s,context:view.referenceContext},value.readRequest);await consumeSources(s,run.entry,pages);await checkpoint();deliveredDocuments.push(...pages);return JSON.stringify({readResult:pages});}}:{}),readOnly:true,isolatedIdentity:true,purpose:'automatic_standard_part',parentRunId:run.runId,route:run.route,abortSignal:controller.signal});live();
   if(narrative.enabled(s))require('./narrativeDeliveries').record(s,run,deliveredDocuments,response);
@@ -208,7 +207,7 @@ async function prepare({service,run,s,controller,live,checkpoint},runTheatre){
     if(error.code!=='narrative_delta_rejected'||!issues.length||issues.some(issue=>!owned.has(issue.targetId)))throw error;
     const omniscient=s.taskConstraints?.narrativePerspective?.mode==='omniscient';
     const review={feedback:omniscient?error.message:'当前候选未通过独立核验；请按本段合法输入核对目标的依据、投递及正文中的本人经历。',issues:issues.map(issue=>({targetId:issue.targetId,owner:issue.owner,...(omniscient?{revisionGoal:issue.revisionGoal,sourceIds:issue.sourceIds}:{})}))};
-    s.standardPassageRepairs={...s.standardPassageRepairs,[repairKey]:[...repairHistory,{writerJobId:previousRepair?.writerJobId||part.id,attemptOwnerRunId:run.runId,baseRevision:s.narrativeState.revision,scope:clone(scope),value:clone(value),review,targets:clone(targets),rejectedCandidateId:candidate.id}]};
+    s.standardPassageRepairs={...s.standardPassageRepairs,[repairKey]:[...repairHistory,{writerJobId:previousRepair?.writerJobId||part.id,attemptOwnerRunId:run.runId,baseRevision:s.narrativeState.revision,scope:structuredClone(scope),value:structuredClone(value),review,targets:structuredClone(targets),rejectedCandidateId:candidate.id}]};
     await checkpoint();continue;
    }
   }else{s.passageParts.push(part);await checkpoint();}
@@ -238,7 +237,7 @@ async function prepare({service,run,s,controller,live,checkpoint},runTheatre){
   const {start:sourceStart,end:sourceEnd}=locateScene(scene,s.requestText);
   const sceneScope={version:s.automaticProtocolVersion,chapterRequestHash:digest(s.requestText),start:sourceStart,end:sourceEnd,sourceText:s.requestText.slice(sourceStart,sourceEnd),constraintQuotes:scene.constraintQuotes};
   if(narrative.enabled(s))require('./writingScope').assertWriteScope({...s.taskConstraints,savePolicy:null,memoryUpdateRequired:false},[s.chapterResourceRef]);
-  const childRun={...run,agencyVersion:s.agencyVersion||0,narrativeStateVersion:narrative.enabled(s)?1:0,...(narrative.enabled(s)?{narrativeStateVersion:1,narrativeSeed:clone(s.narrativeState),narrativeSeedSources:sourceDependencies(s),narrativeSeedChapters:s.context.sharedSources.filter(source=>s.context.deferredChapterRefs?.includes(source.resourceRef)),deferTheatreProse:true}:{}),runId:s.id+':theatre:'+scene.id,roleplay:null,fragmentOnly:true,parentChapterId:s.id,executionMode:'roleplay',creationArchitecture:'writer',items:[],preparationStage:null,requestText:`只演绎本章这个实际交互，然后由角色writer整合本场完整片段，不重写场外部分、不单独润色、不整理记忆。\n开场：${scene.entryState}\n结束条件：${scene.exitCondition}\n本场原始材料（仅此范围建立剧情节点，不演绎前后标准独白）：${sceneScope.sourceText}\n全章适用限制（不作为额外剧情节点）：${scene.constraintQuotes.join('\n')}`,taskConstraints:{...run.taskConstraints,...(narrative.enabled(s)?{targetResourceRefs:[s.chapterResourceRef]}:{}),participantCharacterRefs:scene.participantRefs,memoryParticipantCount:null,memoryScopeBound:false,requiredWriteResourceRefs:[],memoryUpdateRequired:false,atomicMemoryWithChapter:false}};
+  const childRun={...run,agencyVersion:s.agencyVersion||0,narrativeStateVersion:narrative.enabled(s)?1:0,...(narrative.enabled(s)?{narrativeStateVersion:1,narrativeSeed:structuredClone(s.narrativeState),narrativeSeedSources:sourceDependencies(s),narrativeSeedChapters:s.context.sharedSources.filter(source=>s.context.deferredChapterRefs?.includes(source.resourceRef)),deferTheatreProse:true}:{}),runId:s.id+':theatre:'+scene.id,roleplay:null,fragmentOnly:true,parentChapterId:s.id,executionMode:'roleplay',creationArchitecture:'writer',items:[],preparationStage:null,requestText:`只演绎本章这个实际交互，然后由角色writer整合本场完整片段，不重写场外部分、不单独润色、不整理记忆。\n开场：${scene.entryState}\n结束条件：${scene.exitCondition}\n本场原始材料（仅此范围建立剧情节点，不演绎前后标准独白）：${sceneScope.sourceText}\n全章适用限制（不作为额外剧情节点）：${scene.constraintQuotes.join('\n')}`,taskConstraints:{...run.taskConstraints,...(narrative.enabled(s)?{targetResourceRefs:[s.chapterResourceRef]}:{}),participantCharacterRefs:scene.participantRefs,memoryParticipantCount:null,memoryScopeBound:false,requiredWriteResourceRefs:[],memoryUpdateRequired:false,atomicMemoryWithChapter:false}};
   if(s.plotRequirements){
    const contract=plotRequirements.forScene(s.plotRequirements,sourceStart,sourceEnd,scene.constraintQuotes);
    // An unspecified or relative scope inherits the scene explicitly targeted by this user turn.
@@ -255,7 +254,7 @@ async function prepare({service,run,s,controller,live,checkpoint},runTheatre){
   }
   if(narrative.enabled(s)&&childRun.inheritedPlotRequirements){
    const applicable=new Set(plotRequirements.applicable(childRun.inheritedPlotRequirements).map(r=>r.id));
-   childRun.inheritedScene={chapterResourceRef:s.chapterResourceRef,scene:scene.entryState,plotPlan:clone(s.plotPlan.filter(n=>n.requirementIds?.length&&n.requirementIds.every(id=>applicable.has(id))&&childRun.requestText.includes(n.sourceQuote)))};
+   childRun.inheritedScene={chapterResourceRef:s.chapterResourceRef,scene:scene.entryState,plotPlan:structuredClone(s.plotPlan.filter(n=>n.requirementIds?.length&&n.requirementIds.every(id=>applicable.has(id))&&childRun.requestText.includes(n.sourceQuote)))};
   }
   childRun.automaticSceneId=scene.id;childRun.taskRequestText=childRun.requestText;childRun.explicitTaskConstraints={memoryUpdateRequired:false,atomicMemoryWithChapter:false};
   item=await runTheatre({childRun,item,sceneId:scene.id,sceneScope,priorText});
@@ -264,7 +263,7 @@ async function prepare({service,run,s,controller,live,checkpoint},runTheatre){
  await standardPart(s.automaticPlan.interactions.length,null);
  const participants=new Map(),events=[],perceptions=[],rounds=[];let offset=0;
  for(const item of s.theatres){
-  const child=item.session;for(const person of child.participants)if(!participants.has(person.characterRef))participants.set(person.characterRef,clone(person));
+  const child=item.session;for(const person of child.participants)if(!participants.has(person.characterRef))participants.set(person.characterRef,structuredClone(person));
   const ids=new Set([...child.events.map(e=>e.id),...child.perceptions.map(p=>p.id),...child.rounds.flatMap(r=>Object.values(r.proposals||{}).flatMap(p=>[p.proposalId,...p.steps.map(step=>step.id)]))].filter(Boolean));
   const mapping=new Map([...ids].map(id=>[id,narrative.enabled(s)?id:item.id+':'+id]));
   const idKeys=new Set(['id','eventId','proposalId','sourceStepId','sourceProposalId','sourceEventIds','sourcePerceptionIds','sourceProposalIds','eventIds','stepId','sourceIds']);
@@ -289,7 +288,7 @@ async function prepare({service,run,s,controller,live,checkpoint},runTheatre){
   if(!refs.length||refs.some(ref=>!participants.has(ref)))throw contractError('要求整理记忆的角色须有实际演绎记录','roleplay_scope_changed');
   const policy=run.taskConstraints.savePolicy;
   run.taskConstraints=await require('./writingScope').bindCandidateScope(run.entry,{...run.taskConstraints,savePolicy:null},{participantCharacterRefs:refs,resourceRefs:[s.chapterResourceRef]});
-  run.taskConstraints.savePolicy=policy;s.taskConstraints=clone(run.taskConstraints);s.boundParticipantRefs=[...refs];
+  run.taskConstraints.savePolicy=policy;s.taskConstraints=structuredClone(run.taskConstraints);s.boundParticipantRefs=[...refs];
  }
 
  s.deferredTheatreProse=s.theatres.some(t=>t.session.fragment?.deferred);s.automaticDraft=priorText();s.automaticPrepared=true;s.scene='标准片段与角色片段已完成，完整章节统一后处理';await checkpoint();

@@ -1,6 +1,7 @@
 'use strict';
 
 const { createSerialQueue } = require('./serialQueue');
+const { strictCloneJson } = require('../../domain/json.mjs');
 
 const { paths } = require('./paths');
 const { readJson, writeJson } = require('./jsonStore');
@@ -66,7 +67,7 @@ function normalize(raw) {
   };
 }
 function redactSensitiveConfig(config) {
-  const copy = JSON.parse(JSON.stringify(config || {}));
+  const copy = strictCloneJson(config || {});
   if (copy.feishuSync) { delete copy.feishuSync.relayApiKey; delete copy.feishuSync.relayUrl; }
   if (copy.license) { delete copy.license.authCode; delete copy.license.deviceId; delete copy.license.verifiedUntil; delete copy.license.offlineLease; }
   return copy;

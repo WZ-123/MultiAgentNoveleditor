@@ -1,20 +1,19 @@
 'use strict';
 const runtime=require('./narrativeRuntime');
 const protocol=require('./roleplayProtocol');
-const copy=value=>structuredClone(value);
 function inheritScene(s,run){
  const entry=run.inheritedScene;
  if(s.protocolVersion!==7||!run.fragmentOnly||!run.parentChapterId||s.parentChapterId!==run.parentChapterId||!s.plotRequirements?.scope||!entry||!s.narrativeSeed?.revision||!s.taskConstraints.targetResourceRefs?.includes(entry.chapterResourceRef))return false;
  const refs=s.taskConstraints.participantCharacterRefs||[];
  if(!refs.length||refs.some(ref=>!s.narrativeSeed.actors[ref]||!s.context.actors.some(a=>a.characterRef===ref)))return false;
- const plan=copy(entry.plotPlan),ids=new Set(plan.map(n=>n.id));
+ const plan=structuredClone(entry.plotPlan),ids=new Set(plan.map(n=>n.id));
  if(plan.some(n=>n.dependencies.some(id=>!ids.has(id))))return false;
  try{protocol.validatePlan(plan,[s.requestText],s);}catch(error){if(error.code==='roleplay_plot_invalid')return false;throw error;}
- s.participants=refs.map(ref=>copy(s.narrativeSeed.actors[ref])).map(({characterRef,name,handle,selfFacts,subjectiveBaseline})=>({characterRef,name,handle,selfFacts,subjectiveBaseline}));
- s.initialNarrativeParticipants=copy(s.participants);s.boundParticipantRefs=[...refs];
+ s.participants=refs.map(ref=>structuredClone(s.narrativeSeed.actors[ref])).map(({characterRef,name,handle,selfFacts,subjectiveBaseline})=>({characterRef,name,handle,selfFacts,subjectiveBaseline}));
+ s.initialNarrativeParticipants=structuredClone(s.participants);s.boundParticipantRefs=[...refs];
  s.chapterResourceRef=entry.chapterResourceRef;s.scene=entry.scene;s.initialScene=entry.scene;
  s.plotPlan=plan;s.plotProgress=plan.map(n=>({nodeId:n.id,status:'pending',eventIds:[]}));
- s.events=s.narrativeState.journal.flatMap(j=>copy(j.batch.events));s.perceptions=s.narrativeState.journal.flatMap(j=>copy(j.batch.perceptions));
+ s.events=s.narrativeState.journal.flatMap(j=>structuredClone(j.batch.events));s.perceptions=s.narrativeState.journal.flatMap(j=>structuredClone(j.batch.perceptions));
  s.personalBaselineReviewed=true;s.phase='directing';s.sceneEntryInherited=true;
  return true;
 }
@@ -54,6 +53,6 @@ async function prepare({s,run,input,key,call,concurrent}){
   const value=await call(key+':personal:'+ref,'setup_personal',{setupStage:'personal',personalCharacterRef:ref,scene:scene.scene,request:input.request,context:ownContext,sourceDirectory:ownDirectory,instruction:'只准备这一个人物合法的个人基线；保留声音、重要亲历和关系依据，未知秘密及他人内心不能投递。没有资格知道的原文不转成个人事实；此阶段不演行动或安排当前心理。缺少历史证据时用readRequest补读当前目录。'},personalSchema(ref,ownDirectory.map(x=>x.resourceRef)));
   participants.set(ref,{characterRef:ref,selfFacts:value.selfFacts,subjectiveBaseline:value.subjectiveBaseline});
  });
- return {...copy(scene),participants:scene.participants.map(p=>participants.get(p.characterRef))};
+ return {...structuredClone(scene),participants:scene.participants.map(p=>participants.get(p.characterRef))};
 }
 module.exports={staged,context,personalSchema,prepare,inheritScene,finishAsRecord};

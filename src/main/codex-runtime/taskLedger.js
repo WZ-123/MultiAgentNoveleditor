@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { strictCloneJson } = require('../../domain/json.mjs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { paths } = require('../store/paths');
@@ -30,7 +31,7 @@ function normalizeTaskConstraints(value = {}) {
     participantCharacterRefs: strings(source.participantCharacterRefs),
     participantScopeFixed: source.participantScopeFixed === true,
     requiredReadResourceRefs: strings(source.requiredReadResourceRefs),
-    intentBinding: source.intentBinding && typeof source.intentBinding === 'object' ? JSON.parse(JSON.stringify(source.intentBinding)) : null,
+    intentBinding: source.intentBinding && typeof source.intentBinding === 'object' ? strictCloneJson(source.intentBinding) : null,
     chapterWritePolicy: source.chapterWritePolicy === 'new' ? 'new' : 'any',
     resourceWritePolicy: source.resourceWritePolicy === 'targets' ? 'targets' : 'any',
     initialChapterResourceRefs: strings(source.initialChapterResourceRefs),

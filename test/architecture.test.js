@@ -1,6 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const { buildGraph, checkArchitecture, cyclicEdges, duplicateFunctions, readImports } = require('../scripts/check-architecture');
+const { cloneJson, strictCloneJson } = require('../src/domain/json.mjs');
 
 const imports = readImports(`
   // require('./ignored')
@@ -14,6 +15,17 @@ assert.deepEqual(imports.map(item => item.name).sort(), ['./a.mjs', './b.cjs', '
 assert.deepEqual(cyclicEdges(new Map([
   ['a', ['b']], ['b', ['c']], ['c', ['a', 'c', 'leaf']], ['leaf', []],
 ].map(([name, deps]) => [name, new Set(deps)]))), ['a → b', 'b → c', 'c → a', 'c → c']);
+
+assert.throws(() => strictCloneJson(undefined));
+assert.equal(cloneJson(undefined), undefined);
+assert.equal(cloneJson(null), null);
+const jsonInput = { rows: [{ at: new Date(0), score: NaN }] };
+const jsonOutput = strictCloneJson(jsonInput);
+assert.deepEqual(jsonOutput, { rows: [{ at: '1970-01-01T00:00:00.000Z', score: null }] });
+jsonOutput.rows[0].score = 1;
+jsonOutput.rows.push(null);
+assert.equal(jsonInput.rows.length, 1);
+assert.ok(Number.isNaN(jsonInput.rows[0].score));
 
 const fs = require('node:fs');
 const os = require('node:os');

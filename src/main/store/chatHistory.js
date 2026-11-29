@@ -1,5 +1,7 @@
 'use strict';
 
+const { strictCloneJson } = require('../../domain/json.mjs');
+
 /**
  * Chat History Store — persistent conversation records for the AI chat panel.
  *
@@ -280,7 +282,7 @@ async function setExecutionMode(threadId, novelId, executionMode) {
 
 async function updateRoleplayWorkflow(threadId, workflow) {
   const snapshot = workflow && typeof workflow === 'object'
-    ? JSON.parse(JSON.stringify(workflow))
+    ? strictCloneJson(workflow)
     : null;
   return enqueueThreadMutation(threadId, async () => {
     const thread = await getThread(threadId);
@@ -296,7 +298,7 @@ async function updateRoleplayWorkflow(threadId, workflow) {
 
 async function updateChapterTransaction(threadId, transaction) {
   const snapshot = transaction && typeof transaction === 'object'
-    ? JSON.parse(JSON.stringify(transaction))
+    ? strictCloneJson(transaction)
     : null;
   return enqueueThreadMutation(threadId, async () => {
     const thread = await getThread(threadId);
@@ -364,7 +366,7 @@ async function ensureRuntimeMessage(threadId, message, parentId) {
     if (parent && !thread.messages.some((item) => item.id === parent)) {
       throw new Error(`runtime chat message parent is missing: ${parent}`);
     }
-    const stored = { ...JSON.parse(JSON.stringify(message)), parentId: parent || null };
+    const stored = { ...strictCloneJson(message), parentId: parent || null };
     thread.messages.push(stored);
     thread.currentNodeId = stored.id;
     thread.revision = Number(thread.revision || 0) + 1;
@@ -433,14 +435,14 @@ async function saveRunMessage(threadId, message) {
     if (existing && existing.runtimeTaskRunId !== message.runtimeTaskRunId) throw new Error('运行消息身份冲突');
     if (existing && Number(existing.execution?.version || 0) > Number(message.execution?.version || 0)) return thread;
     if (existing) {
-      const incoming = cloneMessage(message);
+      const incoming = strictCloneJson(message);
       // A recovered or late terminal checkpoint must never overwrite a manual
       // text revision. Tombstones and provenance remain on the existing node.
       if (existing.edited) delete incoming.text;
       Object.assign(existing, incoming);
     }
     else {
-      thread.messages.push(cloneMessage(message));
+      thread.messages.push(strictCloneJson(message));
       if (thread.currentNodeId === message.parentId && (!Object.hasOwn(thread, 'selectedRunId') || thread.selectedRunId === message.runtimeTaskRunId)) thread.currentNodeId = message.id;
       thread.revision = Number(thread.revision || 0) + 1;
       tree.rememberPath(thread);
@@ -453,7 +455,6 @@ async function saveRunMessage(threadId, message) {
   });
 }
 
-function cloneMessage(message) { return JSON.parse(JSON.stringify(message)); }
 
 async function editMessage(threadId, messageId, newText, options = {}) {
   return enqueueBranchMutation(threadId, 'edit', async () => {
@@ -640,7 +641,7 @@ async function updateCodexBinding(threadId, binding) {
   return enqueueThreadMutation(threadId, async () => {
     const thread = await getThread(threadId);
     if (!thread) return null;
-    thread.codexBinding = binding ? JSON.parse(JSON.stringify(binding)) : null;
+    thread.codexBinding = binding ? strictCloneJson(binding) : null;
     thread.updatedAt = new Date().toISOString();
     await writeJson(threadPath(threadId), thread);
     _emitChange({ type: 'codex-binding', threadId, codexBinding: thread.codexBinding, thread });

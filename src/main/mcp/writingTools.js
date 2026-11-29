@@ -1,4 +1,5 @@
 'use strict';
+const { strictCloneJson } = require('../../domain/json.mjs');
 const { requiresRoleplayCandidate } = require('../codex-runtime/writingScope');
 const {MAX_PATCH_RESOURCES}=require('../codex-runtime/limits');
 
@@ -287,7 +288,7 @@ async function buildNovelPatch(args, ctx, cachedIdentity = null) {
     ? [...c.requiredWriteResourceRefs.filter(ref=>!refs.has(ref)),...([...refs].some(ref=>ref.startsWith('chapter:'))?[]:['chapter:new'])] : [];
   // Freeze resolved versions even when the caller omitted the hash. Retrieving
   // this candidate must not rebase it onto a later read or changed resource.
-  const material={roleplaySessionId:args.roleplaySessionId||null,roleplayRevision:args.roleplayRevision||null,id:preparationId,runId:run.runId,novelId:ctx.novel.id,createdAt:cachedIdentity?.createdAt||Date.now(),changes:JSON.parse(JSON.stringify(resolvedChanges)),contents,expectedResources,participantCharacterRefs:run.taskConstraints.participantCharacterRefs.length?run.taskConstraints.participantCharacterRefs:undefined,narrativePerspective:run.taskConstraints.narrativePerspective};
+  const material={roleplaySessionId:args.roleplaySessionId||null,roleplayRevision:args.roleplayRevision||null,id:preparationId,runId:run.runId,novelId:ctx.novel.id,createdAt:cachedIdentity?.createdAt||Date.now(),changes:strictCloneJson(resolvedChanges),contents,expectedResources,participantCharacterRefs:run.taskConstraints.participantCharacterRefs.length?run.taskConstraints.participantCharacterRefs:undefined,narrativePerspective:run.taskConstraints.narrativePerspective};
   const persisted=cachedIdentity?.retrieving ? run.writingPreparations[preparationId] : await chatRuns.saveWritingPreparation(run.runId,material,cachedIdentity?.revision||0);
   const preparationRevision=persisted.revision;
   if(missingResourceRefs.length)return {ok:true,status:'draft_incomplete',preparationId,preparationRevision,draftOnly:true,preparedOnly:false,saved:false,runId:run.runId,resources:previews,missingResourceRefs,candidateChecks,

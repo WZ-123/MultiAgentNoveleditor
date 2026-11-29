@@ -3,7 +3,6 @@
 // neither a statement nor an author's plan establishes its contents as truth.
 const crypto=require('node:crypto');
 const {contractError}=require('./contracts');
-const copy=value=>structuredClone(value);
 const {jsonDigest:digest}=require('../jsonDigest');
 // Bump the affected version when its persisted semantics change. This binding
 // covers resumed checkpoints, including pending calls and accepted state.
@@ -21,10 +20,10 @@ const WORLD_DOMAINS=['fact','location','item','body','clock'];
 const MIND_DOMAINS=['belief','doubt','intention','emotion','relationship','second_order'];
 const enabled=s=>s?.protocolVersion===7;
 const identity=p=>p.handle||('人物'+(p.ordinal||1));
-function actor(p){return {characterRef:p.characterRef,handle:identity(p),name:p.name,selfFacts:copy(p.selfFacts||[]),subjectiveBaseline:copy(p.subjectiveBaseline||[]),baseline:copy([...(p.selfFacts||[]),...(p.subjectiveBaseline||[])]),perceptions:[],choices:[],mind:Object.fromEntries(MIND_DOMAINS.map(k=>[k,{}]))};}
+function actor(p){return {characterRef:p.characterRef,handle:identity(p),name:p.name,selfFacts:structuredClone(p.selfFacts||[]),subjectiveBaseline:structuredClone(p.subjectiveBaseline||[]),baseline:structuredClone([...(p.selfFacts||[]),...(p.subjectiveBaseline||[])]),perceptions:[],choices:[],mind:Object.fromEntries(MIND_DOMAINS.map(k=>[k,{}]))};}
 function create(s,seed){
- if(seed){assertCompatible(seed);const next=copy(seed);next.branchId=s.id;return next;}
- return {version:1,policyVersion:1,implementationHash,branchId:s.id,revision:0,sources:copy(s.sources||[]),world:Object.fromEntries(WORLD_DOMAINS.map(k=>[k,{}])),actors:{},narration:{perspective:copy(s.taskConstraints?.narrativePerspective||{}),passages:[]},journal:[]};
+ if(seed){assertCompatible(seed);const next=structuredClone(seed);next.branchId=s.id;return next;}
+ return {version:1,policyVersion:1,implementationHash,branchId:s.id,revision:0,sources:structuredClone(s.sources||[]),world:Object.fromEntries(WORLD_DOMAINS.map(k=>[k,{}])),actors:{},narration:{perspective:structuredClone(s.taskConstraints?.narrativePerspective||{}),passages:[]},journal:[]};
 }
 function compatible(state){return state?.version===1&&state.policyVersion===1&&state.implementationHash===implementationHash;}
 function assertCompatible(state){if(!compatible(state))fail('叙事状态的结构、核验或可见性规则已变化；保留旧检查点，请从正式资料开始新尝试','narrative_version_unavailable');}
@@ -42,28 +41,28 @@ function authorEvidence(s,id,quote){
 }
 function prepare(s,{key,round=0,batch={events:[],perceptions:[]},changes=[],proposals={},admissions=[],passage=null,metadata={}}){
  const state=s.narrativeState;if(!state||state.version!==1)fail('缺少兼容的叙事状态','narrative_version_unavailable');
- const delta={id:crypto.randomUUID(),key,baseRevision:state.revision,round,batch:copy(batch),changes:copy(changes),proposals:copy(proposals),admissions:copy(admissions),passage:copy(passage),metadata:copy(metadata)};
+ const delta={id:crypto.randomUUID(),key,baseRevision:state.revision,round,batch:structuredClone(batch),changes:structuredClone(changes),proposals:structuredClone(proposals),admissions:structuredClone(admissions),passage:structuredClone(passage),metadata:structuredClone(metadata)};
  const offset=state.journal.reduce((total,j)=>total+j.batch.events.length,0);
  delta.batch.events=delta.batch.events.map((e,i)=>({...e,sequence:offset+i,recordedAtRevision:state.revision+1}));
  delta.batch.perceptions=delta.batch.perceptions.map(p=>({...p,learnedAtRevision:state.revision+1}));
  delta.hash=digest(delta);project(s,delta);return delta;
 }
 function project(s,delta){
- const state=copy(s.narrativeState);assertCompatible(state);
+ const state=structuredClone(s.narrativeState);assertCompatible(state);
  if(delta.hash!==digest(Object.fromEntries(Object.entries(delta).filter(([key])=>key!=='hash'))))fail('候选在核验后发生变化','narrative_delta_changed');
  if(state.journal.some(j=>j.id===delta.id))return state;
  if(delta.baseRevision!==state.revision)fail('叙事状态已变化','narrative_state_stale');
- register(state,[...(s.participants||[]),...delta.admissions]);state.sources=copy(s.sources||[]);
+ register(state,[...(s.participants||[]),...delta.admissions]);state.sources=structuredClone(s.sources||[]);
  const evidence=allEvidence(s,state),eventIds=new Set(state.journal.flatMap(j=>j.batch.events.map(e=>e.id)));
  for(const event of delta.batch.events){if(eventIds.has(event.id))fail('重复的事件ID');eventIds.add(event.id);evidence.add(event.id);}
  for(const p of delta.batch.perceptions){
   const a=state.actors[p.recipient];if(!a||!eventIds.has(p.eventId)||a.perceptions.some(x=>x.id===p.id))fail('个人感知归属或事件引用无效');
   // Only the delivered excerpt is retained. Never resolve it to the full event.
-  a.perceptions.push(copy(p));evidence.add(p.id);
+  a.perceptions.push(structuredClone(p));evidence.add(p.id);
  }
  for(const [ref,proposal]of Object.entries(delta.proposals)){
   const a=state.actors[ref];if(!a)fail('行动人物不在已核验名单');
-  if(!a.choices.some(p=>p.proposalId===proposal.proposalId))a.choices.push(copy(proposal));
+  if(!a.choices.some(p=>p.proposalId===proposal.proposalId))a.choices.push(structuredClone(proposal));
   evidence.add(proposal.proposalId);for(const step of proposal.steps||[])evidence.add(step.id);
  }
  const writes=new Set();
@@ -83,7 +82,7 @@ function project(s,delta){
  }
  if(delta.metadata.lifecycle?.scope==='chapter')state.narration.chapterStatus=delta.metadata.lifecycle.chapterEnded?'enacted':'in_progress';
  if(delta.passage)state.narration.passages.push({id:delta.passage.id,hash:digest(delta.passage.content),sourceDeltaId:delta.id});
- state.journal.push(copy(delta));state.revision++;return state;
+ state.journal.push(structuredClone(delta));state.revision++;return state;
 }
 function mentalChanges(ref,proposal,state,agencyVersion){
  const transient=c=>agencyVersion===2&&['emotion','intention'].includes(c.domain)&&c.key==='current';
@@ -105,7 +104,7 @@ function mentalChanges(ref,proposal,state,agencyVersion){
 function actorView(s,ref){
  const state=s.narrativeState,a=state?.actors[ref];if(!a)fail('角色不属于个人状态','narrative_identity_denied');
  const personal=f=>({id:f.id,text:f.text,sourceStatus:'historical_personal_baseline'});
- const packet={self:{handle:a.handle,facts:(s.participants.find(p=>p.characterRef===ref)?.selfFacts||a.baseline).map(personal)},subjectiveBaseline:(s.participants.find(p=>p.characterRef===ref)?.subjectiveBaseline||a.baseline).map(personal),currentSituation:{newPerceptionIds:a.perceptions.slice(-12).map(p=>p.id)},currentMentalState:Object.fromEntries(Object.entries(a.mind).map(([domain,slots])=>[domain,Object.fromEntries(Object.values(slots).map(entry=>[entry.key,{key:entry.key,value:entry.value}]))])),perceptions:a.perceptions.slice(-20).map(({id,channel,kind,description,subjectHandle})=>({id,channel,kind,description,subjectHandle})),ownResponsesAndResults:a.choices.slice(-4).map(p=>({proposalId:p.proposalId,steps:p.steps,emotion:p.emotion,privateIntent:p.privateIntent,...(s.agencyVersion===1&&p.decision?{decision:copy(p.decision)}:{})})),viewBinding:digest({branch:s.id,revision:state.revision,ref,actor:a,policy:state.policyVersion}),viewVersion:1};
+ const packet={self:{handle:a.handle,facts:(s.participants.find(p=>p.characterRef===ref)?.selfFacts||a.baseline).map(personal)},subjectiveBaseline:(s.participants.find(p=>p.characterRef===ref)?.subjectiveBaseline||a.baseline).map(personal),currentSituation:{newPerceptionIds:a.perceptions.slice(-12).map(p=>p.id)},currentMentalState:Object.fromEntries(Object.entries(a.mind).map(([domain,slots])=>[domain,Object.fromEntries(Object.values(slots).map(entry=>[entry.key,{key:entry.key,value:entry.value}]))])),perceptions:a.perceptions.slice(-20).map(({id,channel,kind,description,subjectHandle})=>({id,channel,kind,description,subjectHandle})),ownResponsesAndResults:a.choices.slice(-4).map(p=>({proposalId:p.proposalId,steps:p.steps,emotion:p.emotion,privateIntent:p.privateIntent,...(s.agencyVersion===1&&p.decision?{decision:structuredClone(p.decision)}:{})})),viewBinding:digest({branch:s.id,revision:state.revision,ref,actor:a,policy:state.policyVersion}),viewVersion:1};
  // Private indexes contain only already deliverable information. In particular
  // an unknown ID and another actor's real ID have the same denial response.
  if(require('./roleplayAgency').lean(s)){packet.currentMentalState=require('./roleplayAgency').mindForInput(packet.currentMentalState);packet.ownResponsesAndResults=packet.ownResponsesAndResults.map(require('./roleplayAgency').choiceForInput);}
@@ -115,16 +114,16 @@ function actorView(s,ref){
 function readActor(s,ref,request){
  const packet=actorView(s,ref);if(request.binding!==packet.viewBinding||!Number.isSafeInteger(request.cursor)||request.cursor<0||!['perceptions','choices','baseline'].includes(request.kind))fail('个人资料不存在或不可读','narrative_identity_denied');
  const a=s.narrativeState.actors[ref],values=request.kind==='perceptions'?a.perceptions.map(({id,channel,kind,description,subjectHandle})=>({id,channel,kind,description,subjectHandle})):request.kind==='choices'?a.choices:a.baseline.map(f=>({id:f.id,text:f.text}));
- const page=values.slice(request.cursor,request.cursor+20);return {binding:packet.viewBinding,kind:request.kind,records:copy(require('./roleplayAgency').lean(s)&&request.kind==='choices'?page.map(require('./roleplayAgency').choiceForInput):page),nextCursor:request.cursor+20<values.length?request.cursor+20:null};
+ const page=values.slice(request.cursor,request.cursor+20);return {binding:packet.viewBinding,kind:request.kind,records:structuredClone(require('./roleplayAgency').lean(s)&&request.kind==='choices'?page.map(require('./roleplayAgency').choiceForInput):page),nextCursor:request.cursor+20<values.length?request.cursor+20:null};
 }
-function directorView(s){const n=s.narrativeState;return {version:n.version,revision:n.revision,world:copy(n.world),cast:Object.values(n.actors).map(a=>({characterRef:a.characterRef,name:a.name,handle:a.handle})),recentEvents:n.journal.slice(-4).flatMap(j=>j.batch.events),recentScheduling:s.rounds.filter(r=>r.resolved).slice(-6).map(r=>({number:r.number,active:r.active,scene:r.sceneAfter,pacing:r.pacingAssessment})),sources:(s.sources||[]).filter(x=>x.hash!=null).map(x=>({resourceRef:x.resourceRef})),narration:copy(n.narration)};}
+function directorView(s){const n=s.narrativeState;return {version:n.version,revision:n.revision,world:structuredClone(n.world),cast:Object.values(n.actors).map(a=>({characterRef:a.characterRef,name:a.name,handle:a.handle})),recentEvents:n.journal.slice(-4).flatMap(j=>j.batch.events),recentScheduling:s.rounds.filter(r=>r.resolved).slice(-6).map(r=>({number:r.number,active:r.active,scene:r.sceneAfter,pacing:r.pacingAssessment})),sources:(s.sources||[]).filter(x=>x.hash!=null).map(x=>({resourceRef:x.resourceRef})),narration:structuredClone(n.narration)};}
 function replayParticipants(s,journal){
  const refs=new Set((s.initialNarrativeParticipants||s.participants||[]).map(p=>p.characterRef)),seedIds=new Set((s.narrativeSeed?.journal||[]).map(j=>j.id));
  for(const entry of journal)if(!seedIds.has(entry.id))for(const p of entry.admissions)refs.add(p.characterRef);
  return refs;
 }
 function rebuild(s){
- const saved=s.narrativeState,replay={...s,sources:copy(saved.sources)},initial=s.initialNarrativeParticipants||s.participants||[];
+ const saved=s.narrativeState,replay={...s,sources:structuredClone(saved.sources)},initial=s.initialNarrativeParticipants||s.participants||[];
  let n=create(replay,s.narrativeSeed);register(n,initial);const active=new Set(initial.map(p=>p.characterRef)),seedIds=new Set(n.journal.map(j=>j.id));
  for(const j of saved.journal){if(seedIds.has(j.id))continue;const participants=(s.participants||initial).filter(p=>active.has(p.characterRef));n=project({...replay,participants,narrativeState:n},j);for(const p of j.admissions)active.add(p.characterRef);}
  return n;
@@ -132,7 +131,7 @@ function rebuild(s){
 function rewind(s,fromRound){if(!enabled(s))return;const saved=s.narrativeState;s.narrativeState={...saved,journal:saved.journal.filter(j=>j.round<fromRound)};s.narrativeState=rebuild(s);const active=replayParticipants(s,s.narrativeState.journal);s.participants=s.participants.filter(p=>active.has(p.characterRef));s.pendingNarrative={};}
 function invalidateUnpublished(s,reason){
  const pending=s.rounds.filter(r=>r.number>s.round);if(!pending.length)return;
- s.invalidations=[...(s.invalidations||[]),{reason,unpublishedRounds:copy(pending),acceptedStateRevision:s.narrativeState.revision}];
+ s.invalidations=[...(s.invalidations||[]),{reason,unpublishedRounds:structuredClone(pending),acceptedStateRevision:s.narrativeState.revision}];
  s.rounds=s.rounds.filter(r=>r.number<=s.round);s.pendingNarrative={};s.forcePrepareOnNextRound=true;
  for(const key of Object.keys(s.outputs))if(/^(direct|actor|resolve|resolution-review|personal-input-review|local-routing|actor-repair):/u.test(key)&&Number(key.split(':')[1])>s.round){delete s.outputs[key];if(s.outputBindings)delete s.outputBindings[key];}
  // Already accepted external changes remain facts. Only unaccepted proposals

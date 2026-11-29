@@ -1,6 +1,7 @@
 'use strict';
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { strictCloneJson } = require('../../domain/json.mjs');
 const { paths } = require('./paths');
 const { readJson, writeJson, readAllJson } = require('./jsonStore');
 const transactions = require('./projectTransactions');
@@ -11,7 +12,7 @@ async function get(runId) { return transactions.exclusive(directory(), () => rea
 async function list() { return transactions.exclusive(directory(), () => readAllJson(directory())); }
 async function save(value) {
   const target = file(value.runId);
-  const snapshot = JSON.parse(JSON.stringify(value));
+  const snapshot = strictCloneJson(value);
   return transactions.transaction(directory(), async () => {
     const prior = await readJson(target, null);
     if (prior && prior.version > snapshot.version) return;

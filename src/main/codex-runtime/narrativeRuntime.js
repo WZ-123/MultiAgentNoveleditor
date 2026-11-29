@@ -5,11 +5,10 @@ const state=require('./narrativeState');
 const protocol=require('./roleplayProtocol');
 const store=require('../store/roleplaySessions');
 const {contractError}=require('./contracts');
-const copy=value=>structuredClone(value);
 const instructions=`你执行现有独立语义核验，不创作、不代演。candidate是尚未发布的同一版本候选；不要把它当成既成事实。currentActorViews是当前已接受的个人状态，proposedActorViews是同一候选的试算投影，只用于核验。候选见闻应在proposedActorViews中出现；审查通过并原子提交前，它不应出现在currentActorViews中，不能要求提前发布。核对原始sourceDocuments与authorRequirements：引用存在不代表足以支持全部断言，也要指出人物当前需要却被遗漏的合法经历/原话。人物本人合法知道的暗号、时间、名字须保留具体值，不能因为要对别人保密就只写“知道某秘密”。区分世界事实、陈述、人物信念和作者计划。听到不等于相信，旧信念不会因世界变化自动刷新；人物可以合法说谎、猜测、误解、自主决定，不能以未获作者预先指定为由删除这些选择。核对候选感知投递、个人基线、worldChanges和mentalChanges，防止其他人的秘密/内心/未来进入个人视图。开场和外部事件只可建立有据历史或符合创作范围的新外部机会，不代替人物自主回答/行动。标准片段变化须有正文原句，不能预先完成下一小剧场的交互。对当前新事件的合理性和进展判断负责，不能靠增加微小动作逃避停滞。必要人物必须独立回应，不允许导演代答。ready时issues为空；revise必须给候选或基线的具体targetId、依据和修订目标。仅输出简短公开业务意见，不输出推理过程。`;
 function schema(s,candidate){
  const ids=[candidate.id,...candidate.batch.events.map(e=>e.id),...candidate.batch.perceptions.map(p=>p.id),...(s.participants||[]).flatMap(p=>[...(p.selfFacts||[]),...(p.subjectiveBaseline||[])].map(f=>f.id)),...candidate.admissions.flatMap(p=>[...p.selfFacts,...p.subjectiveBaseline].map(f=>f.id))];
- const result=copy(protocol.reviewSchema);result.properties.issues.items.properties.targetId=protocol.choice(ids);return result;
+ const result=structuredClone(protocol.reviewSchema);result.properties.issues.items.properties.targetId=protocol.choice(ids);return result;
 }
 function contextSources(context){return [...context.sharedSources,...context.actors.flatMap(a=>[a.card,a.subjectiveMemory].filter(Boolean))];}
 function sourceDirectory(context){return contextSources(context).filter(s=>s.exists!==false&&typeof s.content==='string').map(s=>({resourceRef:s.resourceRef,hash:s.hash,preview:context.deferredChapterRefs?.includes(s.resourceRef)?'':s.content.split('\n',1)[0].slice(0,80),length:s.content.length}));}
@@ -28,7 +27,7 @@ function reviewPeople(s,candidate,projected){
  const changed=new Set([...Object.keys(candidate.proposals||{}),...candidate.batch.perceptions.map(p=>p.recipient),...candidate.admissions.map(p=>p.characterRef),...candidate.changes.map(c=>c.subject).filter(ref=>projected.actors[ref])]);
  if(candidate.key==='opening')for(const p of s.participants)changed.add(p.characterRef);
  for(const ref of Object.keys(projected.actors))if(state.digest(s.narrativeState.actors[ref]??null)!==state.digest(projected.actors[ref]))changed.add(ref);
- const unchangedObservers=s.participants.filter(p=>!changed.has(p.characterRef)).map(p=>{const actor=s.narrativeState.actors[p.characterRef];return {characterRef:p.characterRef,name:p.name,handle:p.handle,location:copy(s.narrativeState.world.location?.[p.characterRef]||{}),recentPerceptions:copy((actor?.perceptions||[]).slice(-3)),lastActions:copy(actor?.choices.at(-1)?.steps||[])};});
+ const unchangedObservers=s.participants.filter(p=>!changed.has(p.characterRef)).map(p=>{const actor=s.narrativeState.actors[p.characterRef];return {characterRef:p.characterRef,name:p.name,handle:p.handle,location:structuredClone(s.narrativeState.world.location?.[p.characterRef]||{}),recentPerceptions:structuredClone((actor?.perceptions||[]).slice(-3)),lastActions:structuredClone(actor?.choices.at(-1)?.steps||[])};});
  return {changed,unchangedObservers};
 }
 async function review({service,run,s,controller,live,checkpoint,candidate}){
@@ -47,9 +46,9 @@ async function commit({service,run,s,live,candidate,updates={}}){
  live();
  const refs=[...candidate.changes.flatMap(change=>change.sourceIds),...candidate.admissions.flatMap(person=>[person.admission?.sourceRef,...person.selfFacts.map(fact=>fact.sourceRef),...person.subjectiveBaseline.map(fact=>fact.sourceRef)])];
  await consumeSources(s,run.entry,refs.map(resourceRef=>({resourceRef})));
- if(run.entry&&!await currentSources(s,run.entry))throw contractError('发布前来源版本已变化','roleplay_sources_changed');live();const next=copy(s);next.narrativeState=state.project(s,candidate);
+ if(run.entry&&!await currentSources(s,run.entry))throw contractError('发布前来源版本已变化','roleplay_sources_changed');live();const next=structuredClone(s);next.narrativeState=state.project(s,candidate);
  if(s.narrativeState.journal.some(j=>j.id===candidate.id))return;
- next.participants.push(...copy(candidate.admissions));protocol.publish(next,candidate.batch);Object.assign(next,copy(updates));
+ next.participants.push(...structuredClone(candidate.admissions));protocol.publish(next,candidate.batch);Object.assign(next,structuredClone(updates));
  next.pendingNarrative={...next.pendingNarrative};delete next.pendingNarrative[candidate.key];next.revision=s.revision+1;
  // Session persistence is authoritative; no consumer sees in-memory events
  // until the complete event/perception/projection checkpoint is durable.
@@ -91,7 +90,7 @@ function compactInput(s,input){
  const judgeView=ref=>{const {readable,viewBinding,viewVersion,...view}=state.actorView(s,ref);return {characterRef:ref,...view,ownResponsesAndResults:view.ownResponsesAndResults.slice(-2)};};
  const dependencyContext=require('./roleplayDependencies').context(s);
  if(lean&&input.stage==='resolve'){dependencyContext.dependencies=dependencyContext.dependencies.map(({ownerRef,targetRef,kind,status,responseNeeded,condition,sourceEventIds})=>({ownerRef,targetRef,kind,status,responseNeeded,condition,sourceEventIds}));delete dependencyContext.schedulingHistory;}
- return {...rest,...(require('./roleplayAgency').enabled(s)?{dependencyContext}:{}),...(require('./roleplayActionBeats').enabled(s)?{actionPolicy:require('./roleplayActionBeats').context(s,{planning:!(lean&&input.stage==='resolve')})}:{}),...(input.stage==='prepare'?{availableCharacters:(s.context.characterDirectory||[]).map(({characterRef,name,aliases,role,memoryHash})=>({characterRef,name,aliases:aliases||[],role:role||'',hasMemory:memoryHash!=null}))}:{}),enactmentScope:s.fragmentOnly?'scene':'chapter',narrativeState:current,actorViews:input.stage==='prepare'?[]:lean?active.map(judgeView):(actorViews||[]).filter(a=>Object.hasOwn(input.actualProposals||{},a.characterRef)),...(lean&&input.stage==='resolve'?{sourceEvidence:{acceptedBaselineRevision:s.narrativeState.revision},observers:s.participants.filter(p=>!active.includes(p.characterRef)).map(p=>({characterRef:p.characterRef,handle:p.handle,recentPerceptions:copy(s.narrativeState.actors[p.characterRef]?.perceptions.slice(-3)||[])}))}:{}),sourceDirectory:directory,sourceReadContract:{maxPages:3,pageChars:8000,instruction:'需要原文时返回readRequest；只引用当前已读证据，不从目录猜测内容。'}};
+ return {...rest,...(require('./roleplayAgency').enabled(s)?{dependencyContext}:{}),...(require('./roleplayActionBeats').enabled(s)?{actionPolicy:require('./roleplayActionBeats').context(s,{planning:!(lean&&input.stage==='resolve')})}:{}),...(input.stage==='prepare'?{availableCharacters:(s.context.characterDirectory||[]).map(({characterRef,name,aliases,role,memoryHash})=>({characterRef,name,aliases:aliases||[],role:role||'',hasMemory:memoryHash!=null}))}:{}),enactmentScope:s.fragmentOnly?'scene':'chapter',narrativeState:current,actorViews:input.stage==='prepare'?[]:lean?active.map(judgeView):(actorViews||[]).filter(a=>Object.hasOwn(input.actualProposals||{},a.characterRef)),...(lean&&input.stage==='resolve'?{sourceEvidence:{acceptedBaselineRevision:s.narrativeState.revision},observers:s.participants.filter(p=>!active.includes(p.characterRef)).map(p=>({characterRef:p.characterRef,handle:p.handle,recentPerceptions:structuredClone(s.narrativeState.actors[p.characterRef]?.perceptions.slice(-3)||[])}))}:{}),sourceDirectory:directory,sourceReadContract:{maxPages:3,pageChars:8000,instruction:'需要原文时返回readRequest；只引用当前已读证据，不从目录猜测内容。'}};
 }
 function readSources(s,request){
  const all=[...s.context.sharedSources,...s.context.actors.flatMap(a=>[a.card,a.subjectiveMemory].filter(Boolean))];
