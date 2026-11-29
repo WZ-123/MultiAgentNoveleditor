@@ -79,6 +79,39 @@ async function download(url, destination, { attempts = 3, timeoutMs = 180_000 } 
   throw lastError || new Error(`download failed for ${url}`);
 }
 
+async function prepareLicense(stagingRoot, cacheRoot, manifest) {
+  const licenseName = 'LICENSE.openai-codex.txt';
+  const stagedPath = path.join(stagingRoot, licenseName);
+  const cachePath = path.join(cacheRoot, 'licenses', manifest.runtimeVersion, licenseName);
+  const digest = (contents) => crypto.createHash('sha256').update(contents).digest('hex');
+
+  for (const candidate of [stagedPath, cachePath]) {
+    let contents;
+    try {
+      contents = await fsp.readFile(candidate);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      continue;
+    }
+    if (digest(contents) === manifest.licenseSha256) return contents;
+  }
+
+  const candidatePath = `${cachePath}.candidate-${process.pid}-${crypto.randomUUID()}`;
+  try {
+    await download(manifest.licenseUrl, candidatePath);
+    const contents = await fsp.readFile(candidatePath);
+    const actualSha256 = digest(contents);
+    if (actualSha256 !== manifest.licenseSha256) {
+      throw new Error(`Codex license SHA-256 mismatch: expected ${manifest.licenseSha256}, got ${actualSha256}`);
+    }
+    await fsp.rename(candidatePath, cachePath);
+    return contents;
+  } catch (error) {
+    await fsp.rm(candidatePath, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
 function extractArchive(archive, destination, format) {
   fs.mkdirSync(destination, { recursive: true });
   let result;
@@ -142,6 +175,7 @@ async function prepare(options = {}) {
   const extracted = findExecutable(extractRoot, target.executable);
   if (!extracted) throw new Error(`archive does not contain ${target.executable}`);
   const binaryDigest = await sha256File(extracted);
+  const licenseContents = await prepareLicense(stagingRoot, cacheRoot, manifest);
 
   await fsp.rm(stagingRoot, { recursive: true, force: true });
   await fsp.mkdir(stagingRoot, { recursive: true });
@@ -160,7 +194,7 @@ async function prepare(options = {}) {
   await fsp.copyFile(path.join(PROJECT_ROOT, 'resources', 'codex-runtime', 'manifest.json'), path.join(stagingRoot, 'manifest.json'));
   await fsp.copyFile(path.join(PROJECT_ROOT, 'resources', 'codex-runtime', 'THIRD_PARTY_NOTICES.txt'), path.join(stagingRoot, 'THIRD_PARTY_NOTICES.txt'));
   const licensePath = path.join(stagingRoot, 'LICENSE.openai-codex.txt');
-  await download(manifest.licenseUrl, licensePath);
+  await fsp.writeFile(licensePath, licenseContents, { mode: 0o600 });
   const licenseSha256 = await sha256File(licensePath);
   if (licenseSha256 !== manifest.licenseSha256) throw new Error(`Codex license SHA-256 mismatch: expected ${manifest.licenseSha256}, got ${licenseSha256}`);
 
@@ -192,4 +226,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { download, extractArchive, findExecutable, integrityFile, parseArgs, prepare, sha256File };
+module.exports = { download, extractArchive, findExecutable, integrityFile, parseArgs, prepare, prepareLicense, sha256File };

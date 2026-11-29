@@ -1,10 +1,14 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const { Readable } = require('node:stream');
 const runtimeManifest = require.resolve('../src/main/codex-runtime/runtimeManifest');
 const { readManifest } = require(runtimeManifest);
+const { prepareLicense } = require('../scripts/prepare-codex-runtime');
 
 function checkResourcePaths() {
   const resources = path.resolve('fixture', 'Resources');
@@ -46,5 +50,128 @@ function run() {
   console.log('codex-runtime-manifest: ok');
 }
 
-if (require.main === module) run();
+function localFetchResponse(contents, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    body: contents == null ? null : Readable.toWeb(Readable.from([contents])),
+  };
+}
+
+async function withFakeFetch(fakeFetch, check) {
+  const previous = global.fetch;
+  global.fetch = fakeFetch;
+  try {
+    await check();
+  } finally {
+    global.fetch = previous;
+  }
+}
+
+async function checkLicensePreparation() {
+  const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-runtime-license-'));
+  const licenseName = 'LICENSE.openai-codex.txt';
+  const license = Buffer.from('pinned synthetic Codex license\n');
+  const staleLicense = Buffer.from('stale synthetic license\n');
+  const manifest = {
+    runtimeVersion: '0.0.0-license-regression',
+    licenseUrl: 'https://example.invalid/codex/LICENSE',
+    licenseSha256: crypto.createHash('sha256').update(license).digest('hex'),
+  };
+  const stageLicense = (stagingRoot, contents) => {
+    fs.mkdirSync(stagingRoot, { recursive: true });
+    fs.writeFileSync(path.join(stagingRoot, licenseName), contents);
+  };
+
+  try {
+    const cacheRoot = path.join(temporaryRoot, 'cache');
+    const warmStaging = path.join(temporaryRoot, 'warm-staging');
+    stageLicense(warmStaging, license);
+    let unexpectedFetches = 0;
+    await withFakeFetch(async () => {
+      unexpectedFetches += 1;
+      throw new Error('network unavailable');
+    }, async () => {
+      assert.deepEqual(await prepareLicense(warmStaging, cacheRoot, manifest), license);
+    });
+    assert.equal(unexpectedFetches, 0);
+
+    const coldStaging = path.join(temporaryRoot, 'cold-staging');
+    let coldFetches = 0;
+    await withFakeFetch(async (url) => {
+      assert.equal(url, manifest.licenseUrl);
+      coldFetches += 1;
+      return localFetchResponse(license);
+    }, async () => {
+      assert.deepEqual(await prepareLicense(coldStaging, cacheRoot, manifest), license);
+    });
+    assert.equal(coldFetches, 1);
+    const cachedPath = path.join(cacheRoot, 'licenses', manifest.runtimeVersion, licenseName);
+    assert.deepEqual(fs.readFileSync(cachedPath), license);
+
+    await withFakeFetch(async () => {
+      unexpectedFetches += 1;
+      throw new Error('network unavailable');
+    }, async () => {
+      const cacheOnlyStaging = path.join(temporaryRoot, 'cache-only-staging');
+      assert.deepEqual(await prepareLicense(cacheOnlyStaging, cacheRoot, manifest), license);
+    });
+    assert.equal(unexpectedFetches, 0);
+
+    const failedStaging = path.join(temporaryRoot, 'failed-staging');
+    stageLicense(failedStaging, staleLicense);
+    const receiptPath = path.join(failedStaging, 'install-receipt.json');
+    fs.writeFileSync(receiptPath, 'previous receipt\n');
+    let failedFetches = 0;
+    await withFakeFetch(async () => {
+      failedFetches += 1;
+      return localFetchResponse(null, 503);
+    }, async () => {
+      await assert.rejects(
+        prepareLicense(failedStaging, path.join(temporaryRoot, 'failed-cache'), manifest),
+        /download failed \(503\)/u,
+      );
+    });
+    assert.ok(failedFetches > 0);
+    assert.deepEqual(fs.readFileSync(path.join(failedStaging, licenseName)), staleLicense);
+    assert.equal(fs.readFileSync(receiptPath, 'utf8'), 'previous receipt\n');
+
+    const invalidCache = path.join(temporaryRoot, 'invalid-cache');
+    await withFakeFetch(async () => localFetchResponse(staleLicense), async () => {
+      await assert.rejects(
+        prepareLicense(failedStaging, invalidCache, manifest),
+        /Codex license SHA-256 mismatch/u,
+      );
+    });
+    assert.deepEqual(fs.readFileSync(path.join(failedStaging, licenseName)), staleLicense);
+    assert.equal(fs.readFileSync(receiptPath, 'utf8'), 'previous receipt\n');
+    assert.equal(fs.existsSync(path.join(invalidCache, 'licenses', manifest.runtimeVersion, licenseName)), false);
+
+    if (process.platform !== 'freebsd') {
+      const readErrorStaging = path.join(temporaryRoot, 'read-error-staging');
+      fs.mkdirSync(path.join(readErrorStaging, licenseName), { recursive: true });
+      let readErrorFetches = 0;
+      await withFakeFetch(async () => {
+        readErrorFetches += 1;
+        return localFetchResponse(license);
+      }, async () => {
+        await assert.rejects(
+          prepareLicense(readErrorStaging, path.join(temporaryRoot, 'read-error-cache'), manifest),
+          (error) => error.code === 'EISDIR',
+        );
+      });
+      assert.equal(readErrorFetches, 0);
+    }
+  } finally {
+    fs.rmSync(temporaryRoot, { recursive: true, force: true });
+  }
+}
+
+if (require.main === module) {
+  run();
+  checkLicensePreparation().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}
 module.exports = { run };
