@@ -69,6 +69,107 @@ async function main() {
       const ids = (await store.readIndex()).items.map(item => item.feedbackId);
       assert.equal(ids.filter(id => id.startsWith('fb-parallel-')).length, 8);
     });
+    await test('index extensions survive record and receipt updates', async () => {
+      const indexFile = path.join(store.outboxDir(), 'index.json');
+      const current = await store.readIndex();
+      const legacyItem = { feedbackId: 'fb-legacy-extension', syncStatus: 'pending', legacyShape: 42 };
+      await fs.writeFile(indexFile, JSON.stringify({ ...current, opaque: true, items: [legacyItem, ...current.items] }));
+      await store.submitFeedback({ feedbackId: 'fb-index-extension' });
+      let index = await store.readIndex();
+      assert.equal(index.opaque, true);
+      assert.deepEqual(index.items.find(item => item.feedbackId === legacyItem.feedbackId), legacyItem);
+      index.items.find(item => item.feedbackId === 'fb-index-extension').rowExtension = { retained: true };
+      await fs.writeFile(indexFile, JSON.stringify(index));
+      await store.updateSyncMeta('fb-index-extension', { syncStatus: 'sent', remoteRecordId: 'remote-extension', remoteAttachmentTokens: ['attachment-extension'] });
+      index = await store.readIndex();
+      assert.equal(index.opaque, true);
+      assert.deepEqual(index.items.find(item => item.feedbackId === legacyItem.feedbackId), legacyItem);
+      const updatedItem = index.items.find(item => item.feedbackId === 'fb-index-extension');
+      assert.deepEqual(updatedItem.rowExtension, { retained: true });
+      assert.equal(updatedItem.syncStatus, 'sent');
+    });
+    await test('damaged index rejects submission before attachments or staging', async () => {
+      const indexFile = path.join(store.outboxDir(), 'index.json');
+      const validIndex = await fs.readFile(indexFile, 'utf8');
+      const damagedIndexes = [
+        JSON.stringify({ items: { legacyShape: 42 }, opaque: true }),
+        JSON.stringify({ items: [null] }),
+        JSON.stringify(null),
+        JSON.stringify([]),
+        JSON.stringify({ opaque: true }),
+        '{bad json',
+      ];
+      try {
+        for (let index = 0; index < damagedIndexes.length; index++) {
+          const damaged = damagedIndexes[index];
+          const feedbackId = `fb-damaged-index-${index}`;
+          await fs.writeFile(indexFile, damaged);
+          await assert.rejects(
+            store.submitFeedback({ feedbackId }, { attachments: [{ fileName: 'shot.png', data: Buffer.from('must-not-exist') }] }),
+            error => error.code === 'feedback_index_invalid',
+          );
+          assert.equal(await fs.readFile(indexFile, 'utf8'), damaged);
+          assert.equal(await store.getRecord(feedbackId), null);
+          await assert.rejects(fs.access(store.attachmentPath(feedbackId, 'shot.png')));
+          const names = await fs.readdir(store.outboxDir());
+          assert.deepEqual(names.filter(name => name.startsWith('.record-') && name.endsWith('.tmp')), []);
+        }
+      } finally {
+        await fs.writeFile(indexFile, validIndex);
+      }
+    });
+    await test('damaged index preserves authoritative delivery and attachment receipts', async () => {
+      const indexFile = path.join(store.outboxDir(), 'index.json');
+      const feedbackId = 'fb-damaged-index-receipt';
+      await store.submitFeedback({ feedbackId });
+      const validIndex = await fs.readFile(indexFile, 'utf8');
+      const damagedIndexes = [JSON.stringify({ items: { legacyShape: 42 }, opaque: true }), JSON.stringify({ items: [null] }), '{bad json'];
+      const warnings = [];
+      const originalWarn = console.warn;
+      console.warn = (...args) => warnings.push(args);
+      try {
+        for (let index = 0; index < damagedIndexes.length; index++) {
+          const damaged = damagedIndexes[index];
+          await fs.writeFile(indexFile, damaged);
+          const patch = {
+            syncStatus: 'sent',
+            lastSendSucceededAt: `2026-01-01T00:00:0${index}.000Z`,
+            remoteRecordId: `remote-receipt-${index}`,
+            remoteAttachmentTokens: [`attachment-receipt-${index}`],
+          };
+          const saved = await store.updateSyncMeta(feedbackId, patch);
+          assert.equal(saved.syncStatus, 'sent');
+          assert.equal(saved.remoteRecordId, patch.remoteRecordId);
+          assert.deepEqual(saved.remoteAttachmentTokens, patch.remoteAttachmentTokens);
+          assert.deepEqual(await store.getRecord(feedbackId), saved);
+          assert.equal(await fs.readFile(indexFile, 'utf8'), damaged);
+          assert.equal(warnings.length, index + 1);
+          assert.match(String(warnings[index][0]), /feedback_index_invalid/);
+        }
+      } finally {
+        console.warn = originalWarn;
+        await fs.writeFile(indexFile, validIndex);
+      }
+    });
+    await test('index file safety errors propagate after saving the receipt', async () => {
+      const indexFile = path.join(store.outboxDir(), 'index.json');
+      const feedbackId = 'fb-index-safety-receipt';
+      await store.submitFeedback({ feedbackId });
+      const validIndex = await fs.readFile(indexFile);
+      await fs.unlink(indexFile);
+      await fs.symlink(sentinel, indexFile);
+      try {
+        await assert.rejects(
+          store.updateSyncMeta(feedbackId, { syncStatus: 'sent' }),
+          error => error.code !== 'feedback_index_invalid',
+        );
+        assert.equal((await store.getRecord(feedbackId)).syncStatus, 'sent');
+        assert.equal(await fs.readFile(sentinel, 'utf8'), '{"marker":"untouched"}');
+      } finally {
+        await fs.unlink(indexFile);
+        await fs.writeFile(indexFile, validIndex);
+      }
+    });
     await test('failed publication leaves no partial record and can be retried', async () => {
       const originalLink = fs.link;
       fs.link = async () => { throw Object.assign(new Error('isolated publication failure'), { code: 'EIO' }); };

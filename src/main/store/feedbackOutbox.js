@@ -80,7 +80,18 @@ function attachmentPath(feedbackId, fileName) {
 }
 
 async function readIndex() {
-  return readJson(indexPath(), { items: [] });
+  let index;
+  try {
+    index = await readJson(indexPath(), { items: [] });
+  } catch (error) {
+    if (error instanceof SyntaxError) throw securityError('反馈索引 JSON 解析失败', 'feedback_index_invalid');
+    throw error;
+  }
+  if (!index || typeof index !== 'object' || Array.isArray(index) || !Array.isArray(index.items)
+    || index.items.some(item => !item || typeof item !== 'object' || Array.isArray(item))) {
+    throw securityError('反馈索引内容损坏', 'feedback_index_invalid');
+  }
+  return index;
 }
 
 async function writeIndex(index) {
@@ -137,7 +148,7 @@ async function submitFeedbackRecorded(payload, options = {}) {
   const enriched = enrichPayload(payload);
   const feedbackId = enriched.feedbackId == null || enriched.feedbackId === '' ? generateId('fb') : validateFeedbackId(enriched.feedbackId);
   const file = feedbackPath(feedbackId);
-  await assertRegularFile(indexPath());
+  const index = await readIndex();
   try {
     await fs.lstat(file);
     throw securityError('反馈 ID 已存在，请勿重复提交', 'feedback_id_duplicate');
@@ -180,8 +191,7 @@ async function submitFeedbackRecorded(payload, options = {}) {
     published = true;
     await fs.unlink(stagedFile);
 
-    const index = await readIndex();
-    const items = Array.isArray(index.items) ? index.items.filter((item) => item.feedbackId !== feedbackId) : [];
+    const items = index.items.filter((item) => item.feedbackId !== feedbackId);
     items.unshift({
       feedbackId,
       createdAt,
@@ -190,7 +200,7 @@ async function submitFeedbackRecorded(payload, options = {}) {
       issueTitle: record.payload?.userInput?.issueTitle || '未命名反馈',
       feedbackMode: record.payload?.userInput?.feedbackMode || 'opinion-only',
     });
-    await writeIndex({ items });
+    await writeIndex({ ...index, items });
 
     return {
       feedbackId,
@@ -249,12 +259,17 @@ async function updateSyncMetaRecorded(feedbackId, patch) {
 
   // Update index summary if syncStatus changed
   if ('syncStatus' in patch) {
-    const index = await readIndex();
-    const items = Array.isArray(index.items) ? index.items : [];
-    const idx = items.findIndex((item) => item.feedbackId === feedbackId);
-    if (idx >= 0) {
-      items[idx] = { ...items[idx], syncStatus: patch.syncStatus };
-      await writeIndex({ items });
+    try {
+      const index = await readIndex();
+      const items = index.items;
+      const idx = items.findIndex((item) => item.feedbackId === feedbackId);
+      if (idx >= 0) {
+        items[idx] = { ...items[idx], syncStatus: patch.syncStatus };
+        await writeIndex({ ...index, items });
+      }
+    } catch (error) {
+      if (error.code !== 'feedback_index_invalid') throw error;
+      console.warn(`反馈索引内容损坏（feedback_index_invalid），已保留原索引；反馈 ${feedbackId} 的同步回执已保存到记录文件`, error);
     }
   }
 
