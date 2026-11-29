@@ -10,7 +10,7 @@ async function runEditorWorkflowUiE2E(win) {
   const a = await novels.getNovelById(process.env.MANA_EDITOR_UI_A);
   const b = await novels.getNovelById(process.env.MANA_EDITOR_UI_B);
   const file = 'chapter-001.md';
-  const originalWrite = data.writeChapterWithMeta;
+  const originalWrite = data.saveChapterWithRevision;
   const originalMeta = novels.saveNovelMeta;
   let failStructure = false;
   let delayWrites = false, failWrites = false, pending = [], writes = 0, checks = 0;
@@ -48,7 +48,7 @@ async function runEditorWorkflowUiE2E(win) {
     await fs.writeFile(path.join(dir, name), (await win.capturePage()).toPNG());
   };
   const pass = name => { checks++; console.log(`TEST_PASS editor_ui ${name}`); };
-  data.writeChapterWithMeta = async (...args) => {
+  data.saveChapterWithRevision = async (...args) => {
     if (args[0] === a.dir && (args[1] === file || args[1] === 'chapter-002.md')) {
       writes++;
       if (failWrites) throw new Error('fixture editor disk unavailable');
@@ -185,6 +185,6 @@ async function runEditorWorkflowUiE2E(win) {
   } catch (error) {
     await shot('editor-workflow-ui-failure.png').catch(() => {});
     console.error('TEST_FAIL editor_ui:', error.stack || error); return { failed: 1 };
-  } finally { delayWrites = false; for (const release of pending) release(); data.writeChapterWithMeta = originalWrite; novels.saveNovelMeta = originalMeta; }
+  } finally { delayWrites = false; for (const release of pending) release(); data.saveChapterWithRevision = originalWrite; novels.saveNovelMeta = originalMeta; }
 }
 module.exports = { runEditorWorkflowUiE2E };

@@ -1877,6 +1877,44 @@ async function writeChapterWithMeta(novelDir, name, content, metadata) {
   return { name: safe, path: file, contentHash: receipt.contentHash, bytes: receipt.bytes, generation };
 }
 
+async function saveChapterWithRevision(novelDir, name, content, metadata, options) {
+  let finalMeta = metadata || {};
+  const existing = await readChapterMeta(novelDir, name);
+  if (existing?.metadata) {
+    finalMeta = { ...existing.metadata, ...finalMeta };
+    if (finalMeta.volume == null && existing.metadata.volume != null) finalMeta.volume = existing.metadata.volume;
+    if (finalMeta.section == null && existing.metadata.section != null) finalMeta.section = existing.metadata.section;
+  }
+  const resolvedTitle = resolveChapterTitle({
+    metadataTitle: finalMeta.title,
+    content,
+    fallbackTitle: existing?.metadata?.title || existing?.headingTitle || '',
+  });
+  if (resolvedTitle) {
+    finalMeta.title = resolvedTitle;
+  } else if ('title' in finalMeta) {
+    delete finalMeta.title;
+  }
+  const writeOptions = {};
+  if (typeof options?.expectedExists === 'boolean') writeOptions.expectedExists = options.expectedExists;
+  if (typeof options?.expectedGeneration === 'string') writeOptions.expectedGeneration = options.expectedGeneration;
+  if (options && _hasOwn(options, 'baseContent')) {
+    writeOptions.baseContent = typeof options.baseContent === 'string' ? options.baseContent : '';
+  }
+  if (options && typeof options.verifiedContentHash === 'string' && options.verifiedContentHash) {
+    writeOptions.verifiedContentHash = options.verifiedContentHash;
+  }
+  const result = await writeChapterWithMeta(novelDir, name, content, finalMeta, writeOptions);
+  const revision = options && options.createRevision !== false
+    ? await createChapterRevision(novelDir, result.name || name, content, finalMeta, {
+      source: options?.source || 'manual',
+      revisionLabel: options?.revisionLabel,
+      createRevision: options?.createRevision,
+    })
+    : null;
+  return { ...result, metadata: finalMeta, revision };
+}
+
 function _safeChapterRevisionStem(name) {
   return assertChapterName(name);
 }
@@ -2563,7 +2601,7 @@ module.exports = {
   readStyleMemory, appendStyleMemory, writeStyleMemory,
   // chapters
   listChapters, listChapterMetas, readChapter, readChapterRaw, readChapterWithMeta, readChapterMeta, resolveChapterTitle,
-  writeChapter, writeChapterWithMeta, replaceChapterText, applyChapterPatch, computeNextInsertNameForNovel,
+  writeChapter, writeChapterWithMeta, saveChapterWithRevision, replaceChapterText, applyChapterPatch, computeNextInsertNameForNovel,
   createChapterRevision, listChapterRevisions, readChapterRevision, restoreChapterRevision, deleteChapter, deleteStructure,
   // outlines
   readOutlineNodes, writeOutlineNodes, writeOutlineNodesToHierarchy,

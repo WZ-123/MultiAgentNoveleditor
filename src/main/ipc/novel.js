@@ -195,50 +195,11 @@ function registerNovelIpc() {
 
   ipcMain.handle('mana:novel:saveChapter', safeIpc(async (_e, { id, name, content, metadata, options }) => {
     const np = await novelsStore.pathsFor(id);
-    let finalMeta = metadata || {};
-    // Preserve existing frontmatter fields (volume, section) from the file
-    const existing = await novelData.readChapterMeta(np.root, name);
-    if (existing?.metadata) {
-      finalMeta = { ...existing.metadata, ...finalMeta };
-      if (finalMeta.volume == null && existing.metadata.volume != null) finalMeta.volume = existing.metadata.volume;
-      if (finalMeta.section == null && existing.metadata.section != null) finalMeta.section = existing.metadata.section;
-    }
-    const resolvedTitle = novelData.resolveChapterTitle({
-      metadataTitle: finalMeta.title,
-      content,
-      fallbackTitle: existing?.metadata?.title || existing?.headingTitle || '',
-    });
-    if (resolvedTitle) {
-      finalMeta.title = resolvedTitle;
-    } else if ('title' in finalMeta) {
-      delete finalMeta.title;
-    }
-    const writeOptions = {};
-    if (typeof options?.expectedExists === 'boolean') writeOptions.expectedExists = options.expectedExists;
-    if (typeof options?.expectedGeneration === 'string') writeOptions.expectedGeneration = options.expectedGeneration;
-    if (options && Object.prototype.hasOwnProperty.call(options, 'baseContent')) {
-      writeOptions.baseContent = typeof options.baseContent === 'string' ? options.baseContent : '';
-    }
-    if (options && typeof options.verifiedContentHash === 'string' && options.verifiedContentHash) {
-      writeOptions.verifiedContentHash = options.verifiedContentHash;
-    }
-    const result = await novelData.writeChapterWithMeta(np.root, name, content, finalMeta, writeOptions);
-    const revision = options && options.createRevision !== false
-      ? await novelData.createChapterRevision(np.root, result.name || name, content, finalMeta, {
-        source: options?.source || 'manual',
-        revisionLabel: options?.revisionLabel,
-        createRevision: options?.createRevision,
-      })
-      : null;
-    const snapshot = await buildChapterSaveSnapshot(id, np.root, result.name || name, finalMeta);
-    notifyChapterChanged(result.name || name, 'updated', finalMeta.title || existing?.metadata?.title || null, id);
-    await maybeLogOffline({ type: 'chapter', action: 'update', targetId: name, targetName: name, payload: { name, content, metadata: finalMeta }, novelId: id });
-    return {
-      ...result,
-      ...snapshot,
-      metadata: finalMeta,
-      revision,
-    };
+    const result = await novelData.saveChapterWithRevision(np.root, name, content, metadata, options);
+    const snapshot = await buildChapterSaveSnapshot(id, np.root, result.name || name, result.metadata);
+    notifyChapterChanged(result.name || name, 'updated', result.metadata?.title || null, id);
+    await maybeLogOffline({ type: 'chapter', action: 'update', targetId: name, targetName: name, payload: { name, content, metadata: result.metadata }, novelId: id });
+    return { ...result, ...snapshot };
   }));
 
   ipcMain.handle('mana:novel:listChapterRevisions', safeIpc(async (_e, { id, name }) => {
