@@ -71,12 +71,28 @@ function redactSensitiveConfig(config) {
   if (copy.license) { delete copy.license.authCode; delete copy.license.deviceId; delete copy.license.verifiedUntil; delete copy.license.offlineLease; }
   return copy;
 }
+const MISSING_CONFIG = Symbol('missing app config');
+async function readConfigFile() {
+  const raw = await readJson(paths().appConfig, MISSING_CONFIG);
+  if (raw === MISSING_CONFIG) return raw;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('App config must be a JSON object');
+  }
+  const schemaVersion = typeof raw.schemaVersion === 'string' && raw.schemaVersion.trim() !== ''
+    ? Number(raw.schemaVersion)
+    : raw.schemaVersion;
+  if (typeof schemaVersion === 'number' && schemaVersion > SCHEMA_VERSION) {
+    throw new Error('App config schema version is newer than this application supports');
+  }
+  return raw;
+}
 async function readLegacyLicenseMaterial() {
-  const raw = await readJson(paths().appConfig, null);
+  const raw = await readConfigFile();
+  const source = raw === MISSING_CONFIG ? null : raw;
   return {
-    authCode: String(raw?.license?.authCode || ''), relayUrl: String(raw?.feishuSync?.relayUrl || ''),
-    relayApiKey: String(raw?.feishuSync?.relayApiKey || ''), deviceId: String(raw?.license?.deviceId || ''),
-    verifiedUntil: String(raw?.license?.verifiedUntil || ''),
+    authCode: String(source?.license?.authCode || ''), relayUrl: String(source?.feishuSync?.relayUrl || ''),
+    relayApiKey: String(source?.feishuSync?.relayApiKey || ''), deviceId: String(source?.license?.deviceId || ''),
+    verifiedUntil: String(source?.license?.verifiedUntil || ''),
   };
 }
 const writeQueue = createSerialQueue();
@@ -84,16 +100,17 @@ const writeQueue = createSerialQueue();
 // Keep those writes and license cleanup ordered with partial settings edits.
 function clearLegacyLicenseMaterial() {
   return writeQueue.run(async () => {
-    const raw = await readJson(paths().appConfig, null);
-    if (!raw || typeof raw !== 'object') return false;
+    const raw = await readConfigFile();
+    if (raw === MISSING_CONFIG) return false;
     await writeJson(paths().appConfig, normalize(raw));
     return true;
   });
 }
 async function loadForWrite() {
-  const raw = await readJson(paths().appConfig, null);
-  const next = normalize(raw);
-  if (JSON.stringify(raw) !== JSON.stringify(next)) await writeJson(paths().appConfig, next);
+  const raw = await readConfigFile();
+  const source = raw === MISSING_CONFIG ? {} : raw;
+  const next = normalize(source);
+  if (raw === MISSING_CONFIG || JSON.stringify(source) !== JSON.stringify(next)) await writeJson(paths().appConfig, next);
   return next;
 }
 function load() {

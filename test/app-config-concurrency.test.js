@@ -68,6 +68,116 @@ test('app settings use the persisted file for cleanup, public reads and partial 
   assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), await config.load());
 });
 
+async function createConfigFixture(t) {
+  const fs = require('node:fs/promises');
+  const os = require('node:os');
+  const path = require('node:path');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mana-app-config-'));
+  const file = path.join(dir, 'app-config.json');
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  t.mock.method(require('../src/main/store/paths'), 'paths', () => ({ appConfig: file }));
+  delete require.cache[configPath];
+  t.after(() => { delete require.cache[configPath]; });
+  return { config: require(configPath), file, fs };
+}
+
+function configEntryPoints(config) {
+  return [
+    ['load', () => config.load()],
+    ['loadPublic', () => config.loadPublic()],
+    ['save', () => config.save({ language: 'zh', license: { authCode: 'patch-secret' } })],
+    ['readLegacyLicenseMaterial', () => config.readLegacyLicenseMaterial()],
+    ['clearLegacyLicenseMaterial', () => config.clearLegacyLicenseMaterial()],
+  ];
+}
+
+test('all config readers reject non-object JSON without changing any bytes', async t => {
+  const { config, file, fs } = await createConfigFixture(t);
+  for (const value of [null, [], 'corrupted-content', 7, true]) {
+    for (const [operation, run] of configEntryPoints(config)) {
+      await fs.writeFile(file, JSON.stringify(value));
+      const before = await fs.readFile(file);
+      await assert.rejects(run(), error => {
+        assert.equal(error.message, 'App config must be a JSON object');
+        assert.equal(error.message.includes(file), false);
+        assert.equal(error.message.includes('patch-secret'), false);
+        return true;
+      }, operation);
+      assert.deepEqual(await fs.readFile(file), before, operation);
+    }
+  }
+});
+
+test('all config readers reject future numeric and numeric-string versions without migration', async t => {
+  const { config, file, fs } = await createConfigFixture(t);
+  for (const schemaVersion of [8, '8']) {
+    for (const [operation, run] of configEntryPoints(config)) {
+      await fs.writeFile(file, JSON.stringify({
+        schemaVersion,
+        futureOnly: { retained: 'future-content' },
+        license: { authCode: 'future-license-secret' },
+      }, null, 2) + '\n');
+      const before = await fs.readFile(file);
+      await assert.rejects(run(), error => {
+        assert.equal(error.message, 'App config schema version is newer than this application supports');
+        assert.equal(error.message.includes(file), false);
+        assert.equal(error.message.includes('future-license-secret'), false);
+        assert.equal(error.message.includes('patch-secret'), false);
+        return true;
+      }, operation);
+      assert.deepEqual(await fs.readFile(file), before, operation);
+    }
+  }
+});
+
+test('a missing config still initializes defaults and has no legacy material to clear', async t => {
+  const { config, file, fs } = await createConfigFixture(t);
+  assert.deepEqual(await config.readLegacyLicenseMaterial(), {
+    authCode: '', relayUrl: '', relayApiKey: '', deviceId: '', verifiedUntil: '',
+  });
+  assert.equal(await config.clearLegacyLicenseMaterial(), false);
+  await assert.rejects(fs.stat(file), { code: 'ENOENT' });
+  const loaded = await config.load();
+  assert.equal(loaded.schemaVersion, config.SCHEMA_VERSION);
+  assert.equal(loaded.language, 'system');
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), loaded);
+});
+
+test('legacy and unversioned objects retain their settings during migration', async t => {
+  const { config, file, fs } = await createConfigFixture(t);
+  for (const schemaVersion of [1, '1', undefined]) {
+    const raw = { language: 'en', license: { authCode: 'legacy-fixture' } };
+    if (schemaVersion !== undefined) raw.schemaVersion = schemaVersion;
+    await fs.writeFile(file, JSON.stringify(raw));
+    const loaded = await config.load();
+    assert.equal(loaded.schemaVersion, config.SCHEMA_VERSION);
+    assert.equal(loaded.language, 'en');
+    assert.equal(loaded.license.authCode, undefined);
+    assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), loaded);
+  }
+});
+
+test('all config readers preserve JSON syntax errors without changing any bytes', async t => {
+  const { config, file, fs } = await createConfigFixture(t);
+  const before = Buffer.from('{"schemaVersion":7,"license":');
+  for (const [operation, run] of configEntryPoints(config)) {
+    await fs.writeFile(file, before);
+    await assert.rejects(run(), SyntaxError, operation);
+    assert.deepEqual(await fs.readFile(file), before, operation);
+  }
+});
+
+test('all config readers propagate file access errors without creating a file', async t => {
+  const failure = new Error('fixture file access failure');
+  failure.code = 'EACCES';
+  t.mock.method(json, 'readJson', async () => { throw failure; });
+  const { config, file, fs } = await createConfigFixture(t);
+  for (const [operation, run] of configEntryPoints(config)) {
+    await assert.rejects(run(), error => error === failure, operation);
+  }
+  await assert.rejects(fs.stat(file), { code: 'ENOENT' });
+});
+
 test('checking for an update and skipping it keeps the check time and checkbox choice', async t => {
   const Module = require('node:module');
   const { Readable } = require('node:stream');
