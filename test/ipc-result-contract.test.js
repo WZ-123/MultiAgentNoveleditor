@@ -33,6 +33,19 @@ test('desktop and LAN IPC preserve the event, result, and public error message',
   await fs.writeFile(filePath, 'sample');
   assert.deepEqual(await invoke('fs:readFile', { filePath }), { ok: true, value: 'sample' });
   assert.equal((await invoke('config:getApp')).ok, true);
+  const patch = {
+    language: 'en',
+    storageQuota: { chatHistoryMaxMB: 256, offlineLogMaxMB: 80 },
+  };
+  const savedConfig = await invoke('config:setApp', { patch });
+  const loadedConfig = await invoke('config:getApp');
+  assert.equal(savedConfig.ok, true);
+  assert.equal(loadedConfig.ok, true);
+  assert.deepEqual(savedConfig.value, loadedConfig.value);
+  assert.equal(savedConfig.value.language, patch.language);
+  assert.equal(loadedConfig.value.language, patch.language);
+  assert.deepEqual(savedConfig.value.storageQuota, patch.storageQuota);
+  assert.deepEqual(loadedConfig.value.storageQuota, patch.storageQuota);
   assert.deepEqual(await invoke('updater:checkNow', {}, { lanRemote: true }), {
     ok: true, value: { silent: true, force: true },
   });

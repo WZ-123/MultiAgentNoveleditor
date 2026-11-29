@@ -23,7 +23,7 @@ function registerConfigIpc() {
   ipcMain.handle('mana:config:getApp', safeIpc(async () => appConfig.loadPublic()));
   ipcMain.handle('mana:config:setApp', safeIpc(async (_e, { patch } = {}) => {
     assertGeneralAppPatchAllowed(patch);
-    return appConfig.save(patch || {});
+    return appConfig.redactSensitiveConfig(await appConfig.save(patch || {}));
   }));
 
   // Skills
