@@ -321,10 +321,12 @@ function registerNovelIpc() {
   }));
 
   ipcMain.handle('mana:novel:commitManualDraft', safeIpc(async (_e, { id, draft }) => {
-    const np = await novelsStore.pathsFor(id);
-    if (draft?.novelId !== id) throw new Error('草稿项目身份不匹配');
-    const result = await require('../store/manualDrafts').commitManualDraft(np.root, draft);
-    return { ...result, novelId: id };
+    return novelsStore.withProjectIdentity(id, async () => {
+      const np = await novelsStore.pathsFor(id);
+      if (draft?.novelId !== id) throw new Error('草稿项目身份不匹配');
+      const result = await require('../store/manualDrafts').commitManualDraft(np.root, draft);
+      return { ...result, novelId: id };
+    });
   }));
 
   ipcMain.handle('mana:novel:listCharacters', safeIpc(async (_e, { id }) => {

@@ -393,6 +393,89 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
       await bounded(Promise.allSettled([committing, moving].filter(Boolean)), 'concurrent operation cleanup');
     }
   });
+  await test('manual draft commits retain identity ownership across relocation and replay receipts idempotently', async () => {
+    const target = await novels.createNovel({ dir: path.join(root, 'manual-draft-move-old') });
+    const movedDir = path.join(root, 'manual-draft-move-new');
+    await data.writeStyleMemory(target.dir, 'base');
+    await fs.cp(target.dir, movedDir, { recursive: true });
+    const makeDraft = (draftId, baseline, value) => ({
+      novelId: target.id,
+      dataType: 'style',
+      draftId,
+      revision: 0,
+      baseline,
+      value,
+    });
+    const commit = (draft) => invoke('novel:commitManualDraft', { id: target.id, draft });
+
+    const originalDraft = makeDraft('original-before-move', 'base', '原作初稿');
+    const originalReceipt = await commit(originalDraft);
+    assert.equal(originalReceipt.committed, true);
+    assert.equal(originalReceipt.snapshot, '原作初稿');
+    await data.writeStyleMemory(target.dir, '原作后续修改');
+    assert.deepEqual(await commit(originalDraft), originalReceipt);
+    assert.equal(await data.readStyleMemory(target.dir), '原作后续修改');
+
+    const entered = Promise.withResolvers();
+    const pause = Promise.withResolvers();
+    const bounded = (promise, label) => {
+      let timer;
+      return Promise.race([
+        promise,
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out: ${label}`)), 2000); }),
+      ]).finally(() => clearTimeout(timer));
+    };
+    const originalOpen = fs.open;
+    let once = true;
+    fs.open = async (file, ...args) => {
+      if (once && String(file).includes('/style/.memory.md.tmp-')) {
+        once = false;
+        entered.resolve();
+        await pause.promise;
+      }
+      return originalOpen(file, ...args);
+    };
+    let committing, moving;
+    try {
+      const pendingDraft = makeDraft('pending-during-move', '原作后续修改', '等待期间写入旧目录');
+      committing = commit(pendingDraft);
+      committing.catch(() => {});
+      await bounded(entered.promise, 'pending manual draft write');
+      moving = novels.importExistingNovel(movedDir);
+      let timer;
+      const moveState = await Promise.race([
+        moving.then(() => 'settled', () => 'settled'),
+        new Promise((resolve) => { timer = setTimeout(() => resolve('blocked'), 50); }),
+      ]).finally(() => clearTimeout(timer));
+      assert.equal(moveState, 'blocked');
+      assert.equal((await novels.getNovelById(target.id)).dir, target.dir);
+
+      pause.resolve();
+      const pendingReceipt = await bounded(committing, 'pending manual draft completion');
+      assert.equal(pendingReceipt.committed, true);
+      assert.equal(pendingReceipt.snapshot, '等待期间写入旧目录');
+      await bounded(moving, 'manual draft directory move completion');
+      assert.equal((await novels.getNovelById(target.id)).dir, movedDir);
+      assert.equal(await data.readStyleMemory(target.dir), '等待期间写入旧目录');
+      assert.equal(await data.readStyleMemory(movedDir), 'base');
+
+      const currentDraft = makeDraft('after-move', 'base', '搬迁后的当前文风');
+      const currentReceipt = await commit(currentDraft);
+      assert.equal(currentReceipt.committed, true);
+      assert.equal(await data.readStyleMemory(movedDir), '搬迁后的当前文风');
+      assert.equal(await data.readStyleMemory(target.dir), '等待期间写入旧目录');
+
+      await data.writeStyleMemory(movedDir, '搬迁后的作者修改');
+      assert.deepEqual(await commit(currentDraft), currentReceipt);
+      assert.equal(await data.readStyleMemory(movedDir), '搬迁后的作者修改');
+      assert.equal(await data.readStyleMemory(target.dir), '等待期间写入旧目录');
+    } finally {
+      pause.resolve();
+      fs.open = originalOpen;
+      await bounded(Promise.allSettled([committing, moving].filter(Boolean)), 'manual draft concurrent operation cleanup');
+    }
+  });
+
   await test('offline replay edits the existing master outline and only the identified timeline event', async () => {
     const novel = await novels.createNovel({ dir: path.join(root, 'offline-legacy') });
     const { readResource } = require('../src/main/mcp/novelResources');
