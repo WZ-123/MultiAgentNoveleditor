@@ -369,3 +369,58 @@ test('FS15_manualRetry_allowsSyncingRecordWithoutInflightLock', async () => {
   assert.equal(record.lastErrorCode, 'relay_unreachable');
   assert.equal(offline.connectionAttempts, 1);
 });
+
+test('FS16_startupRecovery_preservesConcurrentDeliveryAcknowledgement', async () => {
+  const feedbackId = 'fb-test-sync-16';
+  await feedbackOutbox.submitFeedback({
+    feedbackId,
+    userInput: { issueTitle: 'Recovery and delivery race' },
+  });
+  await feedbackOutbox.updateSyncMeta(feedbackId, { syncStatus: 'syncing' });
+
+  const originalOpen = fs.open;
+  let notifyScanRead;
+  let releaseScan;
+  const scanRead = new Promise((resolve) => { notifyScanRead = resolve; });
+  const scanBarrier = new Promise((resolve) => { releaseScan = resolve; });
+  let shouldPause = true;
+
+  fs.open = async (file, ...args) => {
+    const handle = await originalOpen(file, ...args);
+    if (shouldPause && path.resolve(file) === feedbackOutbox.feedbackPath(feedbackId)) {
+      shouldPause = false;
+      const readFile = handle.readFile.bind(handle);
+      handle.readFile = async (...readArgs) => {
+        const contents = await readFile(...readArgs);
+        notifyScanRead();
+        await scanBarrier;
+        return contents;
+      };
+    }
+    return handle;
+  };
+
+  try {
+    const recovering = feedbackOutbox.recoverStuckSyncing();
+    await scanRead;
+    const delivered = feedbackOutbox.updateSyncMeta(feedbackId, {
+      syncStatus: 'sent',
+      remoteRecordId: 'remote-delivery-16',
+      lastSendSucceededAt: '2026-05-16T00:00:00.000Z',
+    });
+    releaseScan();
+    const recovered = await recovering;
+    assert.ok(recovered >= 1, `Expected at least 1 recovered, got ${recovered}`);
+    await delivered;
+  } finally {
+    releaseScan();
+    fs.open = originalOpen;
+  }
+
+  const record = await feedbackOutbox.getRecord(feedbackId);
+  assert.equal(record.syncStatus, 'sent');
+  assert.equal(record.remoteRecordId, 'remote-delivery-16');
+  assert.equal(record.lastSendSucceededAt, '2026-05-16T00:00:00.000Z');
+  const index = await feedbackOutbox.readIndex();
+  assert.equal(index.items.find((item) => item.feedbackId === feedbackId).syncStatus, 'sent');
+});

@@ -282,13 +282,15 @@ async function listRecords() {
   return records;
 }
 
+function isDueForSync(record, now = new Date().toISOString()) {
+  const status = record.syncStatus;
+  return (status === 'pending' || status === 'retryable_failed') && (!record.nextRetryAt || record.nextRetryAt <= now);
+}
+
 async function listPendingForSync() {
   await mutationQueue.settled();
   const now = new Date().toISOString();
-  const pending = (await listRecords()).filter(record => {
-    const status = record.syncStatus;
-    return (status === 'pending' || status === 'retryable_failed') && (!record.nextRetryAt || record.nextRetryAt <= now);
-  });
+  const pending = (await listRecords()).filter(record => isDueForSync(record, now));
   pending.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
   return pending;
 }
@@ -300,16 +302,18 @@ async function listAllRecords() {
   return records;
 }
 
-async function recoverStuckSyncing() {
-  const records = await listAllRecords();
-  let recovered = 0;
-  for (const record of records) {
-    if (record && record.syncStatus === 'syncing') {
-      await updateSyncMeta(record.feedbackId, { syncStatus: 'pending' });
-      recovered += 1;
+function recoverStuckSyncing() {
+  return mutationQueue.run(async () => {
+    const records = await listRecords();
+    let recovered = 0;
+    for (const record of records) {
+      if (record && record.syncStatus === 'syncing') {
+        await updateSyncMetaRecorded(record.feedbackId, { syncStatus: 'pending' });
+        recovered += 1;
+      }
     }
-  }
-  return recovered;
+    return recovered;
+  });
 }
 
 async function readAttachment(feedbackId, attachment) {
@@ -325,6 +329,7 @@ module.exports = {
   listPendingForSync,
   listAllRecords,
   recoverStuckSyncing,
+  isDueForSync,
   feedbackPath,
   attachmentPath,
   outboxDir,

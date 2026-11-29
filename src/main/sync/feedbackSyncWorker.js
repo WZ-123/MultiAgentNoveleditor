@@ -111,7 +111,7 @@ class FeedbackSyncWorker {
       }
       for (const record of pending) {
         if (!this._running) break;
-        await this._processRecord({ feedbackId: record.feedbackId });
+        await this._processRecord(record);
       }
     } catch (err) {
       console.error('[feedbackSync] Scan failed:', err.message);
@@ -141,8 +141,7 @@ class FeedbackSyncWorker {
   }
 
   async _processFreshRecord(fresh) {
-    if (!fresh || !['pending', 'retryable_failed'].includes(fresh.syncStatus)) return;
-    if (fresh.nextRetryAt && Date.parse(fresh.nextRetryAt) > Date.now()) return;
+    if (!fresh || !feedbackOutbox.isDueForSync(fresh)) return;
 
     const feedbackId = fresh.feedbackId;
     const retryCount = (fresh.retryCount || 0);
