@@ -15,6 +15,77 @@ async function run() {
     const merge = require('../src/main/import/mergeEngine');
     const novels = require('../src/main/store/novels');
     const novelData = require('../src/main/store/novelData');
+
+    const registryPath = path.join(process.env.MANA_USER_DATA_ROOT, 'novels.json');
+    assert.deepEqual(await novels.listNovels(), [], 'a missing registry initializes as an empty list');
+    const invalidRegistries = [null, [], {}, { novels: null }, { novels: {} }, { novels: 'invalid' }];
+    for (const [index, invalidRegistry] of invalidRegistries.entries()) {
+      const rejectedDir = path.join(root, `invalid-registry-${index}`);
+      const serialized = JSON.stringify(invalidRegistry);
+      await fsp.mkdir(path.dirname(registryPath), { recursive: true });
+      await fsp.writeFile(registryPath, serialized, 'utf8');
+      await assert.rejects(() => novels.listNovels(), /Invalid novels registry.*novels array/);
+      await assert.rejects(() => novels.createNovel({ title: '不得创建', dir: rejectedDir }), /Invalid novels registry.*novels array/);
+      assert.equal(await fsp.readFile(registryPath, 'utf8'), serialized, 'an invalid registry cannot be overwritten');
+      assert.equal(fs.existsSync(rejectedDir), false, 'an invalid registry cannot produce project files');
+    }
+
+    const topLevelExtension = { futureTop: { enabled: true } };
+    const existingRowExtension = { futureRow: ['existing'] };
+    const existingRow = {
+      id: 'existing-novel', title: '既有项目', dir: path.join(root, 'existing-novel'),
+      addedAt: '2024-01-01T00:00:00.000Z', lastOpenedAt: null, ...existingRowExtension,
+    };
+    await fsp.writeFile(registryPath, JSON.stringify({ novels: [existingRow], ...topLevelExtension }, null, 2), 'utf8');
+    const readRegistry = async () => JSON.parse(await fsp.readFile(registryPath, 'utf8'));
+    const assertRegistryExtensions = async (rowExtensions) => {
+      const registry = await readRegistry();
+      assert.deepEqual(registry.futureTop, topLevelExtension.futureTop, 'top-level extension fields survive');
+      for (const [id, extension] of Object.entries(rowExtensions)) {
+        const row = registry.novels.find((item) => item.id === id);
+        assert.ok(row, `registry row ${id} survives`);
+        assert.deepEqual(row.futureRow, extension.futureRow, `extension fields on ${id} survive`);
+      }
+      return registry;
+    };
+
+    const boundaryCreated = await novels.createNovel({ title: '扩展新建', dir: path.join(root, 'extension-created') });
+    await assertRegistryExtensions({ [existingRow.id]: existingRowExtension });
+    const createdRowExtension = { futureRow: { source: 'created' } };
+    const registryWithCreatedExtension = await readRegistry();
+    registryWithCreatedExtension.novels.find((item) => item.id === boundaryCreated.id).futureRow = createdRowExtension.futureRow;
+    await fsp.writeFile(registryPath, JSON.stringify(registryWithCreatedExtension, null, 2), 'utf8');
+
+    await novels.openNovel(boundaryCreated.id);
+    await assertRegistryExtensions({ [existingRow.id]: existingRowExtension, [boundaryCreated.id]: createdRowExtension });
+    await novels.saveNovelMeta(boundaryCreated.id, { title: '扩展改名' });
+    const renamedRegistry = await assertRegistryExtensions({ [existingRow.id]: existingRowExtension, [boundaryCreated.id]: createdRowExtension });
+    assert.equal(renamedRegistry.novels.find((item) => item.id === boundaryCreated.id).title, '扩展改名');
+
+    const importedDir = path.join(root, 'extension-imported');
+    const importedId = 'extension-imported-novel';
+    await fsp.mkdir(importedDir, { recursive: true });
+    await fsp.writeFile(path.join(importedDir, 'novel.json'), JSON.stringify({ id: importedId, title: '扩展导入', schemaVersion: 1 }), 'utf8');
+    await novels.importExistingNovel(importedDir);
+    await assertRegistryExtensions({ [existingRow.id]: existingRowExtension, [boundaryCreated.id]: createdRowExtension });
+    const importedRowExtension = { futureRow: ['imported'] };
+    const registryWithImportedExtension = await readRegistry();
+    registryWithImportedExtension.novels.find((item) => item.id === importedId).futureRow = importedRowExtension.futureRow;
+    await fsp.writeFile(registryPath, JSON.stringify(registryWithImportedExtension, null, 2), 'utf8');
+    await novels.importExistingNovel(importedDir);
+    await assertRegistryExtensions({
+      [existingRow.id]: existingRowExtension,
+      [boundaryCreated.id]: createdRowExtension,
+      [importedId]: importedRowExtension,
+    });
+
+    await novels.removeFromRegistry(importedId);
+    await assertRegistryExtensions({ [existingRow.id]: existingRowExtension, [boundaryCreated.id]: createdRowExtension });
+    await novels.removeFromRegistry(boundaryCreated.id);
+    const afterBoundaryRemoval = await assertRegistryExtensions({ [existingRow.id]: existingRowExtension });
+    assert.deepEqual(afterBoundaryRemoval.novels.map((item) => item.id), [existingRow.id]);
+    await fsp.writeFile(registryPath, JSON.stringify({ novels: [] }), 'utf8');
+
     const created = await staging.createStagingProject({
       sourceFiles: [], chapters: [{ title: '第一章', content: '导入正文' }], metadata: { title: '原子导入' }, targetNovelId: null,
     });
