@@ -143,6 +143,24 @@ async function main() {
       await assert.rejects(commit('timeline', [], [{ ...imported, id: 7 }, { ...imported, id: '7' }]), /唯一/);
       assert.equal(await fs.readFile(file, 'utf8'), beforeInvalid);
     });
+    await test('timeline manual drafts reject malformed and non-object storage without deleting bytes', async () => {
+      const file = path.join(dir, 'timeline/events.jsonl');
+      const zero = { ...imported, id: 0, title: '零', legacy: { retain: true } };
+      const one = { ...imported, id: 1, title: '一', unknown: '保留' };
+      for (const corruptLine of ['{broken', 'false', 'null', '[]', '0', 'true', '"文本"']) {
+        const original = `${JSON.stringify(zero)}\n\n${corruptLine}\n${JSON.stringify(one)}\n`;
+        await fs.writeFile(file, original);
+        await assert.rejects(
+          commit('timeline', [zero, one], [zero, { ...one, title: '一（修改）' }]),
+          (error) => {
+            assert.equal(error.code, 'timeline_corrupt');
+            assert.equal(error.line, 3);
+            return true;
+          },
+        );
+        assert.equal(await fs.readFile(file, 'utf8'), original);
+      }
+    });
     await test('timeline ordering is explicit and preserves unseen neighbors and concurrent fields', async () => {
       const first={...imported,id:'order-a'},second={...imported,id:'order-b'};
       const baseline=[first,second],neighbor={...imported,id:'order-new',custom:'并发新增保留'};

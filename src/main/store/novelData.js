@@ -951,6 +951,23 @@ async function listTimeline(novelDir, options = {}) {
   return readJsonl(np.timelineEvents, { ...readOptions, ...(validateRecords ? { validate: timelineSearchRecordError } : {}) });
 }
 
+// Mutations that derive a new timeline from existing rows use this read.
+// Every existing line must decode to an object; legacy fields are allowed.
+async function readTimelineStrict(novelDir) {
+  const np = novelPaths(novelDir);
+  return readJsonl(np.timelineEvents, {
+    validateUtf8: true,
+    validate: (event) => _isPlainObject(event) ? null : '时间线记录必须是对象',
+    onError: (diagnostic) => {
+      throw Object.assign(new Error(`时间线存储已损坏：${diagnostic.message}`), {
+        code: 'timeline_corrupt',
+        line: diagnostic.line,
+        recordCode: diagnostic.code,
+      });
+    },
+  });
+}
+
 function timelineEventHasId(event, id) {
   const key = timelineEventIdKey(id);
   return key !== null && timelineEventIdKey(event?.id) === key;
@@ -970,7 +987,15 @@ async function appendTimelineEvent(novelDir, event) {
         throw new Error(`timeline event already exists: ${ev.id}; use update_timeline`);
       }
     }
-    await appendJsonl(np.timelineEvents, ev);
+    const previous = await fs.readFile(np.timelineEvents).catch((error) => {
+      if (error.code === 'ENOENT') return Buffer.alloc(0);
+      throw error;
+    });
+    // Append only: preserve every existing byte, including damaged lines, and
+    // add exactly the separator needed to keep the new JSON value independent.
+    const separator = previous.length && previous[previous.length - 1] !== 0x0a ? '\n' : '';
+    const appended = Buffer.from(separator + JSON.stringify(ev) + '\n', 'utf8');
+    await storage.writeFile(np.timelineEvents, Buffer.concat([previous, appended]));
     return ev;
   });
 }
@@ -979,7 +1004,7 @@ async function updateTimelineEvent(novelDir, id, patch) {
   const np = ensureNovelLayout(novelDir);
   if (timelineEventIdKey(id) === null) throw new Error('timeline id required');
   return fileLocks.withLocks([np.timelineEvents], async () => {
-    const events = await readJsonl(np.timelineEvents);
+    const events = await readTimelineStrict(novelDir);
     const index = events.findIndex((event) => timelineEventHasId(event, id));
     if (index < 0) throw new Error(`timeline event not found: ${id}`);
     const current = events[index];
@@ -994,7 +1019,7 @@ async function updateTimelineEvent(novelDir, id, patch) {
 
 async function replaceTimelineEvent(novelDir, id, value) {
   const np = ensureNovelLayout(novelDir);
-  const events = await readJsonl(np.timelineEvents);
+  const events = await readTimelineStrict(novelDir);
   if (value !== null && !timelineEventHasId(value, id)) throw new Error('timeline identity mismatch');
   const index = events.findIndex(event => timelineEventHasId(event, id));
   if (value === null) { if (index >= 0) events.splice(index, 1); }
@@ -1020,7 +1045,7 @@ async function dedupeTimeline(novelDir, options = {}) {
   const np = ensureNovelLayout(novelDir);
   const keep = options?.keep === 'first' ? 'first' : 'last';
   return fileLocks.withLocks([np.timelineEvents], async () => {
-    const existing = await readJsonl(np.timelineEvents);
+    const existing = await readTimelineStrict(novelDir);
     const source = keep === 'last' ? [...existing].reverse() : [...existing];
     const kept = [];
     const removed = [];
@@ -1122,7 +1147,7 @@ async function syncTimelineEventsForChapter(novelDir, chapterRef, events) {
   })));
 
   return fileLocks.withLocks([np.timelineEvents], async () => {
-    const beforeEvents = await readJsonl(np.timelineEvents);
+    const beforeEvents = await readTimelineStrict(novelDir);
     const kept = beforeEvents.filter((event) => event?.chapterRef !== chapterRef);
     const withOrder = [...kept, ...incoming].map((event, index) => ({
       event: normalizeTimelineEvent(event, event || {}),
@@ -2556,7 +2581,7 @@ module.exports = {
   // assets
   normalizeAsset, listAssets, readAsset, upsertAsset, deleteAsset, grantAsset, revokeAsset, applyAssetPatch, auditAssets,
   // timeline
-  timelineEventIdKey, timelineSearchFields, normalizeTimelineEvent, listTimeline, readTimelineEvent, appendTimelineEvent, updateTimelineEvent, replaceTimelineEvent, replaceTimeline, dedupeTimeline, queryTimeline, syncTimelineEventsForChapter,
+  timelineEventIdKey, timelineSearchFields, normalizeTimelineEvent, listTimeline, readTimelineStrict, readTimelineEvent, appendTimelineEvent, updateTimelineEvent, replaceTimelineEvent, replaceTimeline, dedupeTimeline, queryTimeline, syncTimelineEventsForChapter,
   // summaries
   appendSummary, readSummary,
   // style

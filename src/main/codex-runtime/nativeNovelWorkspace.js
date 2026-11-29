@@ -71,7 +71,7 @@ async function syncNativeNovelWorkspace(entry, workspacesRoot) {
     let resource;
     try { resource = await readResource(entry, descriptor.resourceRef); }
     catch (error) {
-      if (error?.code === 'context_incomplete' || error?.code === 'ENOENT') continue;
+      if (error?.code === 'context_incomplete' || error?.code === 'ENOENT' || error?.code === 'timeline_corrupt') continue;
       throw error;
     }
     const relativePath = resourceRelativePath(resource.resourceRef);
@@ -98,7 +98,7 @@ async function refreshTimelineMirrors(entry, workspace, changedRefs) {
     // Preserve unrelated unapproved edits. They retain their old baseline and
     // will need fresh preparation instead of being silently overwritten.
     if(mirror!==(prior?.content??null))continue;
-    let resource;try{resource=await readResource(entry,ref);}catch(e){if(e.code!=='ENOENT'&&e.code!=='context_incomplete')throw e;}
+    let resource;try{resource=await readResource(entry,ref);}catch(e){if(e.code!=='ENOENT'&&e.code!=='context_incomplete'&&e.code!=='timeline_corrupt')throw e;}
     if(!resource){await fsp.rm(target,{force:true});workspace.snapshots.delete(ref);continue;}
     await fsp.mkdir(path.dirname(target),{recursive:true,mode:0o700});await fsp.writeFile(target,resource.content,{encoding:'utf8',mode:0o600});workspace.snapshots.set(ref,{...resource,relativePath});
   }

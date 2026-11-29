@@ -31,7 +31,7 @@ async function commitManualDraft(root, request) {
     const collections = {
       characters: [data.listCharacters, data.writeCharacter, data.deleteCharacter],
       assets: [data.listAssets, data.upsertAsset, data.deleteAsset],
-      timeline: [data.listTimeline],
+      timeline: [data.readTimelineStrict],
     };
     if (collections[dataType]) {
       const [list, write, remove] = collections[dataType];

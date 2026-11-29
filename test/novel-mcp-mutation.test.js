@@ -13,6 +13,7 @@ async function run() {
   const { readJson, writeJson } = require('../src/main/store/jsonStore');
   const { hash } = require('../src/main/codex-runtime/contracts');
   const { listResourceDescriptors, readResource } = require('../src/main/mcp/novelResources');
+  const { syncNativeNovelWorkspace } = require('../src/main/codex-runtime/nativeNovelWorkspace');
   const { prepareChanges, applyPrepared, recoverIncompleteTransactions } = require('../src/main/mcp/mutationService');
 
   const novel = await novels.createNovel({ title: '事务测试', dir: path.join(tmp, 'novel') });
@@ -108,6 +109,114 @@ async function run() {
   const deduped = await novelData.dedupeTimeline(entry.dir);
   assert.deepEqual(deduped.removedIds, [0]);
   assert.deepEqual(deduped.deduped.map(row => row.id), ['0']);
+
+  const assertTimelineCorrupt = (error) => {
+    assert.equal(error?.code, 'timeline_corrupt');
+    assert.equal(error?.line, 3);
+    return true;
+  };
+  const zero = { id: 0, event: '数字零号', legacy: { retain: true } };
+  const anonymous = { event: '无编号邻居', unknown: { retain: 7 } };
+  const one = { id: 1, event: '一号', extra: '保留' };
+  const corruptOriginal = `${JSON.stringify(zero)}\n\n{broken\n${JSON.stringify(anonymous)}\n${JSON.stringify(one)}\n`;
+  await fsp.writeFile(timelineFile, corruptOriginal);
+  const forbiddenMutations = [
+    () => novelData.updateTimelineEvent(entry.dir, 1, { event: '不应写入' }),
+    () => novelData.replaceTimelineEvent(entry.dir, 1, { id: 1, event: '不应替换' }),
+    () => novelData.replaceTimelineEvent(entry.dir, 'new-event', { id: 'new-event', event: '不能授权创建' }),
+    () => novelData.replaceTimelineEvent(entry.dir, 1, null),
+    () => novelData.dedupeTimeline(entry.dir),
+    () => novelData.syncTimelineEventsForChapter(entry.dir, 'chapter-001.md', []),
+  ];
+  for (const mutation of forbiddenMutations) {
+    await assert.rejects(mutation, assertTimelineCorrupt);
+    assert.equal(await fsp.readFile(timelineFile, 'utf8'), corruptOriginal);
+  }
+  await assert.rejects(readResource(entry, 'timeline:all'), assertTimelineCorrupt);
+  const missingEventPreview = await prepareChanges(entry, {
+    reason: '缺失目标可以预览但不能应用损坏基线',
+    changes: [{ resourceRef: 'timeline:event:another-new-event', mode: 'create', content: { id: 'another-new-event', event: '不应创建' } }],
+  });
+  await assert.rejects(() => applyPrepared(entry, missingEventPreview), assertTimelineCorrupt);
+  assert.equal(await fsp.readFile(timelineFile, 'utf8'), corruptOriginal);
+  await assert.rejects(prepareChanges(entry, {
+    reason: '损坏全量基线不能授权创建',
+    changes: [{ resourceRef: 'timeline:all', mode: 'create', content: [zero] }],
+  }), assertTimelineCorrupt);
+  assert.equal(await fsp.readFile(timelineFile, 'utf8'), corruptOriginal);
+
+  // Full native mirrors omit only the corrupt whole-timeline resource. Other
+  // owned resources remain readable and editable.
+  const workspace = await syncNativeNovelWorkspace(entry, path.join(tmp, 'native-workspaces'));
+  assert.equal(workspace.snapshots.has('timeline:all'), false);
+  const chapterMirror = workspace.snapshots.get('chapter:chapter-001.md');
+  assert(chapterMirror);
+  assert.equal(await fsp.readFile(path.join(workspace.root, chapterMirror.relativePath), 'utf8'), chapterMirror.content);
+  await novelData.writeChapterWithMeta(entry.dir, 'chapter-001.md', '时间线损坏时仍可编辑章节。', {}, { baseContent: chapterMirror.content });
+  assert.equal((await readResource(entry, 'chapter:chapter-001.md')).content, '时间线损坏时仍可编辑章节。');
+
+  const invalidUtf8Original = Buffer.concat([
+    Buffer.from('{"id":0,"title":"ok"}\r\n\r\n{"id":"z","title":"'),
+    Buffer.from([0xff]),
+    Buffer.from('"}'),
+  ]);
+  await fsp.writeFile(timelineFile, invalidUtf8Original);
+  await assert.rejects(novelData.updateTimelineEvent(entry.dir, 0, { title: '不应写入' }), assertTimelineCorrupt);
+  assert.deepEqual(await fsp.readFile(timelineFile), invalidUtf8Original);
+  await assert.rejects(readResource(entry, 'timeline:all'), assertTimelineCorrupt);
+  const binaryAppend = await novelData.appendTimelineEvent(entry.dir, { id: 'binary-append', event: '保留原始字节' });
+  assert.deepEqual(await fsp.readFile(timelineFile), Buffer.concat([
+    invalidUtf8Original,
+    Buffer.from(`\n${JSON.stringify(binaryAppend)}\n`),
+  ]));
+
+  const replacementCharacter = String.fromCodePoint(0xfffd);
+  const goodReplacementRecord = { id: 'z', title: replacementCharacter };
+  await fsp.writeFile(timelineFile, `${JSON.stringify({ id: 0, title: 'ok' })}\r\n\r\n${JSON.stringify(goodReplacementRecord)}`);
+  const editedReplacement = await novelData.updateTimelineEvent(entry.dir, 0, { title: '可编辑' });
+  assert.equal(editedReplacement.title, '可编辑');
+  assert((await fsp.readFile(timelineFile)).includes(Buffer.from('可编辑')));
+  const goodReplacementRows = await novelData.listTimeline(entry.dir);
+  assert.equal(goodReplacementRows.find(row => row.id === 'z').title, replacementCharacter);
+
+  // An explicit complete replacement is intentionally allowed to replace the
+  // corrupt file, without turning corrupt baselines into missing files.
+  await fsp.writeFile(timelineFile, corruptOriginal);
+  const replacement = await novelData.replaceTimeline(entry.dir, [zero, anonymous, one]);
+  assert.equal(replacement.length, 3);
+  assert.equal(replacement[0].id, 0);
+  assert.equal((await novelData.listTimeline(entry.dir)).length, 3);
+
+  // Structural reads accept no-ID objects and targeted rewrites preserve
+  // unrelated legacy records and their order.
+  await fsp.writeFile(timelineFile, `${JSON.stringify(zero)}\n\n${JSON.stringify(anonymous)}\n${JSON.stringify(one)}\n`);
+  assert.equal((await novelData.updateTimelineEvent(entry.dir, 1, { event: '一号已修改' })).id, 1);
+  const targetedRows = (await fsp.readFile(timelineFile, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line));
+  assert.deepEqual(targetedRows[0], zero);
+  assert.deepEqual(targetedRows[1], anonymous);
+  assert.deepEqual(targetedRows.map(row => row.id), [0, undefined, 1]);
+
+  // Appending supplies one missing separator and never rewrites old bytes.
+  const appendA = { id: 'append-a', event: '甲' };
+  const appendB = { id: 'append-b', event: '乙', legacy: 7 };
+  const withoutNewline = `${JSON.stringify(appendA)}\n${JSON.stringify(appendB)}`;
+  await fsp.writeFile(timelineFile, withoutNewline);
+  const appendC = await novelData.appendTimelineEvent(entry.dir, { id: 'append-c', description: '丙' });
+  assert.equal(await fsp.readFile(timelineFile, 'utf8'), `${withoutNewline}\n${JSON.stringify(appendC)}\n`);
+  assert.deepEqual((await novelData.listTimeline(entry.dir)).map(row => row.id), ['append-a', 'append-b', 'append-c']);
+
+  const damagedPrefix = `${JSON.stringify(appendA)}\n{broken`;
+  await fsp.writeFile(timelineFile, damagedPrefix);
+  const appendAfterDamage = await novelData.appendTimelineEvent(entry.dir, { id: 'append-after-damage', description: '追加而不修复' });
+  const damagedAppendBytes = `${damagedPrefix}\n${JSON.stringify(appendAfterDamage)}\n`;
+  assert.equal(await fsp.readFile(timelineFile, 'utf8'), damagedAppendBytes);
+  assert.deepEqual((await novelData.listTimeline(entry.dir)).map(row => row.id), ['append-a', 'append-after-damage']);
+  await assert.rejects(novelData.appendTimelineEvent(entry.dir, { id: 'append-a', event: '重复' }), /already exists/);
+  assert.equal(await fsp.readFile(timelineFile, 'utf8'), damagedAppendBytes);
+
+  await fsp.rm(timelineFile);
+  const firstAppend = await novelData.appendTimelineEvent(entry.dir, { id: 'first-append', description: '缺失文件' });
+  assert.equal(await fsp.readFile(timelineFile, 'utf8'), `${JSON.stringify(firstAppend)}\n`);
 
   const beforeStale = await readResource(entry, 'chapter:chapter-001.md');
   const stalePrepared = await prepareChanges(entry, { reason: '陈旧版本测试', changes: [{ resourceRef: 'chapter:chapter-001.md', baseHash: beforeStale.sourceHash, mode: 'replace', content: '不应写入。' }] });

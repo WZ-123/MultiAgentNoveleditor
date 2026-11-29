@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { isUtf8 } = require('node:buffer');
 const fsp = fs.promises;
 const storage = require('./projectTransactions');
 
@@ -50,17 +51,30 @@ async function appendJsonl(file, line) {
   return storage.appendFile(file, JSON.stringify(line) + '\n');
 }
 
-async function readJsonl(file, { onError, validate } = {}) {
+async function readJsonl(file, { onError, validate, validateUtf8 = false } = {}) {
   try {
-    const text = await fsp.readFile(file, 'utf8');
+    const bytes = await fsp.readFile(file);
     const values = [];
-    for (const [index, line] of text.split('\n').entries()) {
+    let start = 0;
+    let lineNumber = 1;
+    while (start < bytes.length) {
+      const newline = bytes.indexOf(0x0a, start);
+      const end = newline < 0 ? bytes.length : newline;
+      const rawLine = bytes.subarray(start, end);
+      const currentLine = lineNumber;
+      start = newline < 0 ? bytes.length : newline + 1;
+      lineNumber += 1;
+      if (validateUtf8 && !isUtf8(rawLine)) {
+        onError?.({ line: currentLine, code: 'invalid_utf8', message: `第 ${currentLine} 行 UTF-8 编码无效` });
+        continue;
+      }
+      const line = rawLine.toString('utf8');
       if (!line.trim()) continue;
       let value;
       try { value = JSON.parse(line); }
-      catch { onError?.({ line: index + 1, code: 'invalid_jsonl', message: `第 ${index + 1} 行 JSON 无法解析` }); continue; }
+      catch { onError?.({ line: currentLine, code: 'invalid_jsonl', message: `第 ${currentLine} 行 JSON 无法解析` }); continue; }
       const error = validate?.(value);
-      if (error) { onError?.({ line: index + 1, code: 'invalid_record', message: `第 ${index + 1} 行：${error}` }); continue; }
+      if (error) { onError?.({ line: currentLine, code: 'invalid_record', message: `第 ${currentLine} 行：${error}` }); continue; }
       if (value) values.push(value);
     }
     return values;
