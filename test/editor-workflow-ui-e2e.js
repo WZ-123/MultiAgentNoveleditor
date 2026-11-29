@@ -108,9 +108,32 @@ async function runEditorWorkflowUiE2E(win) {
     failWrites = false;
     // Dismiss an open project menu, then retry through the same visible control.
     await js(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
-    await switchTo(b.id);
+    const originalListNovels = novels.listNovels;
+    let releaseBList;
+    const bListReleased = new Promise(resolve => { releaseBList = resolve; });
+    let delayBList = true, hasPendingList = false;
+    novels.listNovels = async (...args) => {
+      if (delayBList && (await config.load()).lastNovelId === b.id) {
+        hasPendingList = true;
+        await bListReleased;
+      }
+      return originalListNovels(...args);
+    };
+    try {
+      await switchTo(b.id);
+      await wait(() => hasPendingList, 'B directory list was not delayed');
+      await openChapter();
+      assert.equal(await editor(), '乙项目原稿');
+      assert.ok(await js(() => {
+        const header = document.querySelector('[data-testid="workspace-switcher-trigger"]');
+        return !!header && header.getClientRects().length > 0 && header.innerText.includes('编辑安全验收乙');
+      }), 'switch B header waited for directory refresh');
+    } finally {
+      releaseBList();
+      hasPendingList = false;
+      novels.listNovels = originalListNovels;
+    }
     await uiWait(() => document.querySelector('[data-testid="workspace-switcher-trigger"]')?.innerText.includes('编辑安全验收乙'), 'switch B did not finish');
-    await openChapter(); assert.equal(await editor(), '乙项目原稿');
     assert.equal(await data.readChapter(a.dir, file), '恢复失败后保留的甲草稿');
     await type(''); await save(); await wait(async () => await data.readChapter(b.dir, file) === '', 'empty draft not saved');
     pass('retry_flushes_source_project_and_empty_target_draft_saves');

@@ -2,13 +2,11 @@ import { useCallback, useEffect, useState } from 'react';
 import { inspectLegacySource, migrateLegacyToNovel, resumeLegacyToNovel } from '@/services/legacyMigration.js';
 
 /**
- * Hook for the active novel and the global novel list. Re-fetches when invoked
- * directly via `refresh()`.
+ * Hook for the global novel list. Re-fetches when invoked directly via `refresh()`.
  */
-export function useNovel() {
+export function useNovel(activeNovelId) {
   const mana = typeof window !== 'undefined' ? window.mana : null;
   const [novels, setNovels] = useState([]);
-  const [active, setActive] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [migrationReport, setMigrationReport] = useState(null);
@@ -21,12 +19,8 @@ export function useNovel() {
     }
     setLoading(true);
     try {
-      const [list, current] = await Promise.all([
-        mana.novel.list(),
-        mana.novel.active(),
-      ]);
+      const list = await mana.novel.list();
       setNovels(list || []);
-      setActive(current || null);
       setError('');
     } catch (e) {
       setError(e?.message || String(e));
@@ -57,13 +51,13 @@ export function useNovel() {
   }, [mana, refresh]);
 
   const importLegacy = useCallback(async (resume = false) => {
-    if (!active?.id) return;
-    const report = resume ? await resumeLegacyToNovel(active.id)
-      : await migrateLegacyToNovel(active.id, { confirmed: true, source: inspectLegacySource() });
+    if (!activeNovelId) return;
+    const report = resume ? await resumeLegacyToNovel(activeNovelId)
+      : await migrateLegacyToNovel(activeNovelId, { confirmed: true, source: inspectLegacySource() });
     setMigrationReport(report);
     await refresh();
     return report;
-  }, [active, refresh]);
+  }, [activeNovelId, refresh]);
 
   const close = useCallback(async () => {
     if (!mana?.novel) return;
@@ -91,5 +85,5 @@ export function useNovel() {
     await refresh();
   }, [mana, refresh]);
 
-  return { novels, active, loading, error, refresh, open, close, create, importExisting, remove, migrationReport, importLegacy };
+  return { novels, loading, error, refresh, open, close, create, importExisting, remove, migrationReport, importLegacy };
 }

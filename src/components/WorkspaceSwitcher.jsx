@@ -4,10 +4,10 @@ import { BookOpen } from 'lucide-react';
 import { useI18n } from '@/i18n/LanguageContext.jsx';
 import { useNovel } from '@/hooks/useNovel.js';
 
-export function WorkspaceSwitcher({ onImportExternal, onActiveNovelChanged, onBeforeActiveNovelChange }) {
+export function WorkspaceSwitcher({ activeNovel: active, onImportExternal, onActiveNovelChanged, onBeforeActiveNovelChange }) {
   const { t } = useI18n();
   const mana = typeof window !== 'undefined' ? window.mana : null;
-  const { novels, active, open, close, create, importExisting, remove, importLegacy, migrationReport } = useNovel();
+  const { novels, open, close, create, importExisting, remove, importLegacy, migrationReport } = useNovel(active?.id);
   const [busy, setBusy] = useState(false);
   const [createTitle, setCreateTitle] = useState('');
   const [createAuthorizationMode, setCreateAuthorizationMode] = useState('confirm-each-change');

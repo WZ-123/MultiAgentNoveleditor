@@ -2478,7 +2478,7 @@ function App() {
           <div className="flex shrink-0 border-l border-vscode-panel-border bg-vscode-sidebar" data-testid="editor-fixed-actions">
             <div className="px-2 flex items-center gap-3 text-xs shrink-0">
               <div className="shrink-0">
-                <WorkspaceSwitcher onBeforeActiveNovelChange={() => flushProjectSavesRef.current()} onImportExternal={() => { setInitialChapterScan(null); loadExistingNovels(); setShowImportPanel(true); }} onActiveNovelChanged={refreshActiveNovelState} />
+                <WorkspaceSwitcher activeNovel={activeNovel} onBeforeActiveNovelChange={() => flushProjectSavesRef.current()} onImportExternal={() => { setInitialChapterScan(null); loadExistingNovels(); setShowImportPanel(true); }} onActiveNovelChanged={refreshActiveNovelState} />
               </div>
               <div className="shrink-0 whitespace-nowrap">
                 <RuntimeStatusIndicator />
