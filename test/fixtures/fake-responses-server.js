@@ -22,18 +22,31 @@ function responseShape(responseId, model, status, output, usage) {
     truncation: 'disabled', usage: usage || null, user: null, metadata: {},
   };
 }
-function completedEvents({ model, text }) {
+function completedEvents({ model, text, reasoningSummary }) {
   const responseId = id('resp');
+  const hasReasoning = typeof reasoningSummary === 'string' && reasoningSummary.length > 0;
+  const reasoning = hasReasoning
+    ? { id: id('rs'), type: 'reasoning', summary: [{ type: 'summary_text', text: reasoningSummary }] }
+    : null;
   const message = { id: id('msg'), type: 'message', status: 'completed', role: 'assistant', content: [{ type: 'output_text', annotations: [], text }] };
-  const response = responseShape(responseId, model, 'completed', [message], { input_tokens: 12, output_tokens: 5, total_tokens: 17, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } });
+  const messageIndex = reasoning ? 1 : 0;
+  const response = responseShape(responseId, model, 'completed', reasoning ? [reasoning, message] : [message], { input_tokens: 12, output_tokens: 5, total_tokens: 17, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } });
   return [
     { type: 'response.created', response: responseShape(responseId, model, 'in_progress', []) },
-    { type: 'response.output_item.added', output_index: 0, item: { ...message, status: 'in_progress', content: [] } },
-    { type: 'response.content_part.added', item_id: message.id, output_index: 0, content_index: 0, part: { type: 'output_text', annotations: [], text: '' } },
-    { type: 'response.output_text.delta', item_id: message.id, output_index: 0, content_index: 0, delta: text, logprobs: [] },
-    { type: 'response.output_text.done', item_id: message.id, output_index: 0, content_index: 0, text, logprobs: [] },
-    { type: 'response.content_part.done', item_id: message.id, output_index: 0, content_index: 0, part: message.content[0] },
-    { type: 'response.output_item.done', output_index: 0, item: message },
+    ...(reasoning ? [
+      { type: 'response.output_item.added', output_index: 0, item: { ...reasoning, summary: [] } },
+      { type: 'response.reasoning_summary_part.added', item_id: reasoning.id, output_index: 0, summary_index: 0, part: { type: 'summary_text', text: '' } },
+      { type: 'response.reasoning_summary_text.delta', item_id: reasoning.id, output_index: 0, summary_index: 0, delta: reasoningSummary },
+      { type: 'response.reasoning_summary_text.done', item_id: reasoning.id, output_index: 0, summary_index: 0, text: reasoningSummary },
+      { type: 'response.reasoning_summary_part.done', item_id: reasoning.id, output_index: 0, summary_index: 0, part: reasoning.summary[0] },
+      { type: 'response.output_item.done', output_index: 0, item: reasoning },
+    ] : []),
+    { type: 'response.output_item.added', output_index: messageIndex, item: { ...message, status: 'in_progress', content: [] } },
+    { type: 'response.content_part.added', item_id: message.id, output_index: messageIndex, content_index: 0, part: { type: 'output_text', annotations: [], text: '' } },
+    { type: 'response.output_text.delta', item_id: message.id, output_index: messageIndex, content_index: 0, delta: text, logprobs: [] },
+    { type: 'response.output_text.done', item_id: message.id, output_index: messageIndex, content_index: 0, text, logprobs: [] },
+    { type: 'response.content_part.done', item_id: message.id, output_index: messageIndex, content_index: 0, part: message.content[0] },
+    { type: 'response.output_item.done', output_index: messageIndex, item: message },
     { type: 'response.completed', response },
   ];
 }
@@ -149,7 +162,7 @@ async function createFakeResponsesServer(options = {}) {
           ? toolEvents({ model: body.model, toolName: selected.toolName, namespace: selected.namespace, arguments: selected.arguments })
         : options.toolName && !hasToolOutput(body.input)
           ? toolEvents({ model: body.model, toolName: options.toolName, namespace: options.namespace })
-          : completedEvents({ model: body.model, text: selected?.text || options.text || 'FAKE_RESPONSES_OK' });
+          : completedEvents({ model: body.model, text: selected?.text || options.text || 'FAKE_RESPONSES_OK', reasoningSummary: selected?.reasoningSummary });
       response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
       for (const event of events) {
         if (response.destroyed) break;

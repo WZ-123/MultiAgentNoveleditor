@@ -198,7 +198,12 @@ function verifyPackagedResponses(executable, resourcesRoot) {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', MANA_USER_DATA_ROOT: path.join(temp, 'data') },
     });
     const result = JSON.parse(fs.readFileSync(evidence, 'utf8'));
-    assert.deepEqual(result, { fakeProviderMcpTurn: true, cancellation: true });
+    assert.deepEqual(result, {
+      fakeProviderMcpTurn: true,
+      cancellation: true,
+      reasoningRedacted: true,
+      reasoningRedaction: { ui: true, feedback: true, diagnostics: true },
+    });
     return result;
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });

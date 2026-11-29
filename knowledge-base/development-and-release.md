@@ -63,6 +63,8 @@
 
 ## 发布边界
 
+发布回执的 `reasoningRedacted` 覆盖用户界面（含桌面和配对客户端）、提交的反馈和可分享的诊断。每一项都需要独立的包内证据。测试须在同一原生回合实际收到合成的私有推理标记和公开回复，再从对外入口读回数据，验证私有内容已去除、公开内容仍可用。读旧运行或重试已持久化的反馈也适用此规则。本机私有原生会话历史可为恢复保留原始内容。此范围由产品负责人于 2026-11-30 确认。
+
 [build-release](../scripts/build-release.js)、[verify-release-package](../scripts/verify-release-package.js)、[聚合器](../scripts/aggregate-release-receipts.js) 和 [release workflow](../.github/workflows/release.yml) 是当前执行入口。
 
 聚合器要求 darwin-arm64、win32-x64、win32-arm64、linux-x64、linux-arm64 五个目标的有效 receipt。包内 Skill 校验当前要求七个，名单见运行契约。安装包架构、sidecar、hash、资源、签名和对应检查结果必须与 receipt 一致；unsigned 本地验证不能代替正式签名发布。

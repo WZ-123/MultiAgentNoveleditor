@@ -61,6 +61,9 @@ function validateReceipt(receipt) {
   }
   const requiredTests = ['sidecarInitialize', 'asarStructure', 'resourceSecretScan', 'fakeProviderMcpTurn', 'cancellation', 'reasoningRedacted'];
   for (const name of requiredTests) assert.equal(receipt.tests?.[name], true, `${receipt.target} failed ${name}`);
+  for (const part of ['ui', 'feedback', 'diagnostics']) {
+    assert.equal(receipt.tests?.reasoningRedaction?.[part], true, `${receipt.target} failed reasoningRedaction.${part}`);
+  }
   assert.equal(receipt.signature?.policy, 'github-actions-unsigned', `${receipt.target} signature policy drifted`);
   assert.equal(receipt.signature?.signed, false, `${receipt.target} receipt must not claim a signature`);
   if (receipt.platform === 'linux') {

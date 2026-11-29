@@ -7,7 +7,69 @@ const path = require('node:path');
 const asar = require('@electron/asar');
 const { assessMacSignature } = require('../scripts/verify-packaged-codex-runtime');
 const { assessDeepSignature } = require('../scripts/verify-release-package');
+const crypto = require('node:crypto');
+const { aggregate, EXPECTED_TARGETS } = require('../scripts/aggregate-release-receipts');
+const { completedEvents } = require('./fixtures/fake-responses-server');
 const { verifyAsar, verifyAsarFileList } = require('../scripts/verify-package');
+
+function verifyReasoningRedactionRegression() {
+  const { verifyReasoningEvidence } = require('../scripts/verify-packaged-responses');
+  const privateMarker = 'SYNTHETIC_PRIVATE_REASONING_SENTINEL';
+  const publicMarker = 'SYNTHETIC_PUBLIC_CONTROL';
+  const fixture = {
+    privateMarker,
+    publicMarker,
+    nativeReasoning: `synthetic native notification retains ${privateMarker}`,
+    ui: {
+      events: [{ type: 'response.output_text.done', text: `${publicMarker}:ui.events` }],
+      runState: { status: 'completed', output: { text: `${publicMarker}:ui.runState` } },
+      conversationState: { messages: [{ role: 'assistant', content: [{ type: 'output_text', text: `${publicMarker}:ui.conversationState` }] }] },
+      history: [{ role: 'assistant', content: [{ type: 'output_text', text: `${publicMarker}:ui.history` }] }]
+    },
+    feedback: {
+      outbox: [{ id: 'synthetic-feedback', rating: 'positive', note: `${publicMarker}:feedback.outbox` }],
+      relayFields: { event: 'feedback', payload: { note: `${publicMarker}:feedback.relayFields` } }
+    },
+    diagnostics: {
+      taskLog: [{ event: 'task.completed', detail: `${publicMarker}:diagnostics.taskLog` }],
+      feedbackLogs: [{ event: 'feedback.sent', detail: `${publicMarker}:diagnostics.feedbackLogs` }]
+    }
+  };
+  assert.deepEqual(verifyReasoningEvidence(fixture), {
+    reasoningRedacted: true,
+    reasoningRedaction: { ui: true, feedback: true, diagnostics: true }
+  });
+  for (const invalidateNative of [
+    (candidate) => { delete candidate.nativeReasoning; },
+    (candidate) => { candidate.nativeReasoning = 'synthetic native notification without the private sentinel'; }
+  ]) {
+    const candidate = structuredClone(fixture);
+    invalidateNative(candidate);
+    assert.throws(() => verifyReasoningEvidence(candidate));
+  }
+  const fields = [
+    ['ui', 'events'], ['ui', 'runState'], ['ui', 'conversationState'], ['ui', 'history'],
+    ['feedback', 'outbox'], ['feedback', 'relayFields'],
+    ['diagnostics', 'taskLog'], ['diagnostics', 'feedbackLogs']
+  ];
+  for (const [surface, field] of fields) {
+    const absent = structuredClone(fixture);
+    delete absent[surface][field];
+    assert.throws(() => verifyReasoningEvidence(absent));
+
+    const noControl = structuredClone(fixture);
+    noControl[surface][field] = JSON.parse(
+      JSON.stringify(noControl[surface][field]).split(publicMarker).join('synthetic-public-without-control')
+    );
+    assert.throws(() => verifyReasoningEvidence(noControl));
+
+    const leak = structuredClone(fixture);
+    const value = leak[surface][field];
+    if (Array.isArray(value)) value.push({ nested: { marker: privateMarker } });
+    else value.nested = { marker: privateMarker };
+    assert.throws(() => verifyReasoningEvidence(leak));
+  }
+}
 
 function info({ ok = true, teamId = '', authority = '' } = {}) {
   return { ok, teamId, authority, output: `TeamIdentifier=${teamId}` };
@@ -139,7 +201,88 @@ async function verifySyntheticArchives() {
   }
 }
 
+function verifySyntheticResponsesFixture() {
+  const plain = completedEvents({ model: 'fixture', text: 'public-control' });
+  assert.deepEqual(plain.at(-1).response.output.map((item) => item.type), ['message']);
+  assert.equal(plain.find((event) => event.type === 'response.output_text.delta').output_index, 0);
+  const events = completedEvents({ model: 'fixture', text: 'public-control', reasoningSummary: 'opaque-test-token' });
+  const output = events.at(-1).response.output;
+  assert.deepEqual(output.map((item) => item.type), ['reasoning', 'message']);
+  assert.equal(output[0].summary[0].text, 'opaque-test-token');
+  const summaryEvents = events.filter((event) =>
+    event.type === 'response.reasoning_summary_text.delta' || event.type === 'response.reasoning_summary_text.done');
+  assert.deepEqual(summaryEvents.map((event) => event.item_id), [output[0].id, output[0].id]);
+  const delta = events.find((event) => event.type === 'response.output_text.delta');
+  assert.equal(delta.output_index, 1);
+  assert.equal(delta.delta, 'public-control');
+}
+
+async function verifyAggregateReasoningGate() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-receipt-gate-'));
+  const input = path.join(root, 'input');
+  const output = path.join(root, 'manifest.json');
+  const rejected = path.join(root, 'rejected.json');
+  const originals = new Map();
+  const write = (target, receipt) => fs.writeFileSync(
+    path.join(input, `verification-receipt-${target}.json`), JSON.stringify(receipt));
+  try {
+    fs.mkdirSync(input, { recursive: true });
+    for (const target of EXPECTED_TARGETS) {
+      const [platform, arch] = target.split('-');
+      const artifactName = `synthetic-artifact-${target}.bin`;
+      const bytes = Buffer.from(`unique synthetic bytes for ${target}`);
+      const hash = crypto.createHash('sha256').update(bytes).digest('hex');
+      fs.writeFileSync(path.join(input, artifactName), bytes);
+      const receipt = {
+        schemaVersion: 1, status: 'verified', signingPolicy: 'github-actions-unsigned',
+        target, platform, arch, artifactName, artifactSha256: hash,
+        appExecutableSha256: hash, codexSidecarSha256: hash, skillsSha256: hash,
+        tests: {
+          sidecarInitialize: true, asarStructure: true, resourceSecretScan: true,
+          fakeProviderMcpTurn: true, cancellation: true, reasoningRedacted: true,
+          reasoningRedaction: { ui: true, feedback: true, diagnostics: true },
+          ...(platform === 'linux' ? { appImageVerified: true } : {}),
+        },
+        signature: { policy: 'github-actions-unsigned', signed: false },
+      };
+      originals.set(target, receipt);
+      write(target, receipt);
+    }
+    const manifest = await aggregate({ input, output });
+    assert.equal(manifest.receipts.length, EXPECTED_TARGETS.length);
+    assert.deepEqual(manifest.receipts.map((receipt) => receipt.target).sort(), [...EXPECTED_TARGETS].sort());
+    const cases = [
+      ['missing reasoningRedacted', (r) => { delete r.tests.reasoningRedacted; }],
+      ['false reasoningRedacted', (r) => { r.tests.reasoningRedacted = false; }],
+      ['string reasoningRedacted', (r) => { r.tests.reasoningRedacted = 'true'; }],
+      ['missing reasoningRedaction', (r) => { delete r.tests.reasoningRedaction; }],
+      ['partial reasoningRedaction', (r) => { r.tests.reasoningRedaction = { ui: true }; }],
+    ];
+    for (const field of ['ui', 'feedback', 'diagnostics']) {
+      cases.push(
+        [`missing ${field}`, (r) => { delete r.tests.reasoningRedaction[field]; }],
+        [`false ${field}`, (r) => { r.tests.reasoningRedaction[field] = false; }],
+        [`string ${field}`, (r) => { r.tests.reasoningRedaction[field] = 'true'; }]);
+    }
+    for (const target of EXPECTED_TARGETS) {
+      const original = originals.get(target);
+      for (const [label, mutate] of cases) {
+        const receipt = structuredClone(original);
+        mutate(receipt);
+        write(target, receipt);
+        assert.equal(fs.existsSync(rejected), false);
+        await assert.rejects(aggregate({ input, output: rejected }), `${target}: ${label}`);
+        assert.equal(fs.existsSync(rejected), false);
+        write(target, structuredClone(original));
+      }
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 async function run() {
+  verifyReasoningRedactionRegression();
   const local = assessMacSignature(
     info({ teamId: 'not set' }),
     info({ teamId: '2DC432GLL2', authority: 'OpenAI release signature' }),
@@ -194,6 +337,8 @@ async function run() {
       `nested builder output must be rejected: ${nestedOutput}`
     );
   }
+  verifySyntheticResponsesFixture();
+  await verifyAggregateReasoningGate();
   await verifySyntheticArchives();
   console.log('TEST_PASS codex-package-signature-regression');
 }
