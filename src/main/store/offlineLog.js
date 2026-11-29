@@ -261,8 +261,6 @@ async function syncEntry(novelId, entryId) {
       receipt = await require('./projectTransactions').transaction(target.dir, async () => {
         const prepared = await prepareChanges(target, { reason: `offline ${entryId}`, changes: [change] });
         const candidate = prepared.resources[0];
-        indexed.expectedHash = candidate.afterHash;
-        await _writeIndex(index);
         if (change.mode === 'delete') {
           await deleteResource(target, change.resourceRef).catch(error => {
             if (error.code === 'unsupported_resource_deletion') throw new Error(`unsupported offline deletion: ${change.resourceRef}`);

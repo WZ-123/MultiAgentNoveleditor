@@ -67,6 +67,7 @@ const provider = { sendMessage: async ({ messages, abortSignal, inspectResult, m
     return { content: [{ type: 'text', text: typeof output === 'string' ? output : JSON.stringify(output) }] };
   } finally { active--; }
 } };
+let offlineIndexWrites = 0, offlineIndexWritesInProjectTransaction = 0, offlineProjectTransactionDepth = 0;
 const originalLoad = Module._load;
 Module._load = function(request, parent, isMain) {
   if (request === 'electron') return { ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) }, webContents: { getAllWebContents: () => [] } };
@@ -83,6 +84,23 @@ Module._load = function(request, parent, isMain) {
     if(tool==='fetch_web')capturedSources.push(text);
     return {url:'https://example.invalid/测试原作',title:'正确角色',text};
   })};
+  if (parent?.filename.endsWith('offlineLog.js') && request === './jsonStore') {
+    const store = originalLoad.call(this, request, parent, isMain);
+    return { ...store, writeJson: async (file, ...args) => {
+      if (String(file) === path.join(process.env.MANA_USER_DATA_ROOT, 'offline-logs', 'index.json')) {
+        offlineIndexWrites++;
+        if (offlineProjectTransactionDepth > 0) offlineIndexWritesInProjectTransaction++;
+      }
+      return store.writeJson(file, ...args);
+    } };
+  }
+  if (parent?.filename.endsWith('offlineLog.js') && request === './projectTransactions') {
+    const transactions = originalLoad.call(this, request, parent, isMain);
+    return { ...transactions, transaction: (dir, callback, options) => transactions.transaction(dir, async (...args) => {
+      offlineProjectTransactionDepth++;
+      try { return await callback(...args); } finally { offlineProjectTransactionDepth--; }
+    }, options) };
+  }
   return originalLoad.call(this, request, parent, isMain);
 };
 const data = require('../src/main/store/novelData');
@@ -273,6 +291,30 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     assert.deepEqual(await offline.syncEntry(novel.id, pending.id), receipt);
     assert.equal(await data.readStyleMemory(novel.dir), '再次编辑');
     await invoke('networkStatus:set', { status: 'online' });
+  });
+  await test('offline sync writes its index only after the project transaction and retry preserves later edits', async () => {
+    const target = await novels.createNovel({ dir: path.join(root, 'offline-index-lock-order') });
+    const { hash } = require('../src/main/codex-runtime/contracts');
+    await data.writeStyleMemory(target.dir, '事务前文风');
+    const entry = await offline.appendEntry({ novelId: target.id, type: 'style', change: { resourceRef: 'style:memory', mode: 'replace', baseHash: hash('事务前文风'), content: '离线提交文风' } });
+    offlineIndexWrites = 0;
+    offlineIndexWritesInProjectTransaction = 0;
+
+    const receipt = await offline.syncEntry(target.id, entry.id);
+    assert.equal(receipt.status, 'committed');
+    assert.equal(offlineIndexWritesInProjectTransaction, 0);
+    assert.equal(offlineProjectTransactionDepth, 0);
+    assert.equal(offlineIndexWrites, 1);
+    const index = JSON.parse(await fs.readFile(path.join(process.env.MANA_USER_DATA_ROOT, 'offline-logs', 'index.json'), 'utf8'));
+    const indexed = index.entries.find((candidate) => candidate.id === entry.id);
+    assert.equal(indexed.synced, true);
+    assert.deepEqual(indexed.receipt, receipt);
+    assert.equal(Object.hasOwn(indexed, 'expectedHash'), false);
+
+    await data.writeStyleMemory(target.dir, '提交后的用户修改');
+    assert.deepEqual(await offline.syncEntry(target.id, entry.id), receipt);
+    assert.equal(offlineIndexWrites, 1);
+    assert.equal(await data.readStyleMemory(target.dir), '提交后的用户修改');
   });
   await test('pending offline writes share the project transaction with normal saves and retain durable receipts', async () => {
     const target = await novels.createNovel({ dir: path.join(root, 'offline-shared') });
