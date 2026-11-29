@@ -104,6 +104,8 @@ function buildGraph(directory = projectRoot) {
   const violations = [];
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   const runtimeDependencies = new Set(Object.keys(manifest.dependencies || {}));
+  const rendererRuntimeImports = new Map();
+  const sharedRuntimeImports = new Set();
   for (const [file, deps] of graph) {
     const owner = layer(file);
     const source = fs.readFileSync(path.join(root, file), 'utf8');
@@ -114,13 +116,20 @@ function buildGraph(directory = projectRoot) {
     }
     for (const { name, commonjs } of readImports(source, file)) {
       if (!name.startsWith('.') && !name.startsWith('@/')) {
+        const parts = name.split('/');
+        const packageName = name.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
         const hostOnly = isBuiltin(name) || name === 'electron' || name.startsWith('electron/');
         const uiFramework = /^(?:react|react-dom|react-native|@heroui\/react)(?:\/|$)/u.test(name);
+        if (runtimeDependencies.has(packageName)) {
+          if (owner === 'renderer' && !rendererRuntimeImports.has(packageName)) {
+            rendererRuntimeImports.set(packageName, file + ' → ' + name);
+          } else if (['domain', 'host'].includes(owner)) {
+            sharedRuntimeImports.add(packageName);
+          }
+        }
         if ((['domain', 'renderer'].includes(owner) && hostOnly) || (owner === 'domain' && uiFramework)) {
           violations.push(file + ' → ' + name);
         } else if (['domain', 'host'].includes(owner) && !(owner === 'host' && hostOnly)) {
-          const parts = name.split('/');
-          const packageName = name.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
           if (!runtimeDependencies.has(packageName)) violations.push(file + ' → ' + name);
         }
         continue;
@@ -142,6 +151,11 @@ function buildGraph(directory = projectRoot) {
       if (owner !== layer(dep) && !(layer(dep) === 'domain' && ['renderer', 'host'].includes(owner))) {
         violations.push(file + ' → ' + dep);
       }
+    }
+  }
+  for (const [packageName, reference] of rendererRuntimeImports) {
+    if (!sharedRuntimeImports.has(packageName)) {
+      violations.push(reference + ' (renderer-only production dependency)');
     }
   }
   return { graph, violations };

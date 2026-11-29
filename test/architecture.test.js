@@ -36,10 +36,13 @@ try {
     'package.json': JSON.stringify({
       dependencies: {
         '@scope/declared': '1.0.0',
+        '@scope/renderer-only': '1.0.0',
         'declared-package': '1.0.0',
+        'shared-package': '1.0.0',
       },
       devDependencies: {
         json5: '2.2.3',
+        'renderer-dev-only': '1.0.0',
       },
     }),
     'main.js': "require('./src/main/host')",
@@ -51,9 +54,9 @@ try {
     'src/main/persisted-first.js': 'const fingerprint = x => x + 1n;',
     'src/main/persisted-second.js': 'const fingerprint = x => x + 1n; const variant = x => x + 2n;',
     'mcp-server-entry.js': '',
-    'src/main/host.js': "require('@/domain/core.mjs'); require('../domain/core'); require('../domain/core.mjs'); require('json5/lib/parse'); require('declared-package/subpath'); require('@scope/declared/subpath'); require('node:fs'); require('electron'); require('electron/main')",
+    'src/main/host.js': "require('@/domain/core.mjs'); require('../domain/core'); require('../domain/core.mjs'); require('json5/lib/parse'); require('declared-package/subpath'); require('@scope/declared/subpath'); require('shared-package'); require('node:fs'); require('electron'); require('electron/main')",
     'src/domain/core.mjs': "import 'react/jsx-runtime'; import 'undeclared-package/subpath'; import 'declared-package'; import '../main/host.js'",
-    'src/app.jsx': "import '@/domain/core'; import 'node:fs'; import './main/host'; import './choice'; import './main/policy.json'; import '@/domain/schema'",
+    'src/app.jsx': "import '@/domain/core'; import '@scope/renderer-only/subpath'; import 'shared-package/subpath'; import 'renderer-dev-only/subpath'; import 'node:fs'; import './main/host'; import './choice'; import './main/policy.json'; import '@/domain/schema'",
     'src/main/policy.json': '{}',
     'src/domain/schema.json': '[]',
     'src/choice.mjs': '',
@@ -81,6 +84,7 @@ try {
   assert.ok(graph.get('src/main/host.js').has('src/domain/core.mjs'));
   assert.deepEqual(violations.sort(), [
     'relay-worker/src/index.js → src/domain/core.mjs',
+    'src/app.jsx → @scope/renderer-only/subpath (renderer-only production dependency)',
     'src/app.jsx → node:fs',
     'src/app.jsx → src/main/host.js',
     'src/app.jsx → src/main/policy.json',
