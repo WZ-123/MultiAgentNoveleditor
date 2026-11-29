@@ -125,6 +125,7 @@ async function runSourceAuthorityUi(win) {
     assert.ok((await fs.readdir(emptyDir)).includes('novel.json'));
     pass('genuinely_empty_directory_initializes_once');
 
+    checks += await require('./app-settings-ui-cases').runAppSettingsUiCases(win);
     await fs.writeFile(path.join(out,'receipt.json'),JSON.stringify({checks,passed:true,muted:win.webContents.isAudioMuted(),at:new Date().toISOString()},null,2));
     console.log(`TEST_SUMMARY ${checks}/${checks} passed, 0 failed`); console.log('TEST_DONE');
     return {failed:0};

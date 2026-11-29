@@ -1,86 +1,82 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '@/i18n/LanguageContext.jsx';
+import { useAppSettingsForm } from '@/hooks/useAppSettingsForm.js';
 import { HardDrive, Trash2 } from 'lucide-react';
+
+async function loadStorageSettings() {
+  const cfg = await window.mana.config.getApp();
+  return {
+    chatMaxMB: cfg.storageQuota.chatHistoryMaxMB,
+    offlineMaxMB: cfg.storageQuota.offlineLogMaxMB,
+  };
+}
+
+function saveStorageSettings(values) {
+  return window.mana.config.setApp({
+    storageQuota: {
+      chatHistoryMaxMB: Math.max(10, Math.floor(values.chatMaxMB)),
+      offlineLogMaxMB: Math.max(10, Math.floor(values.offlineMaxMB)),
+    },
+  });
+}
 
 export function StorageSettings() {
   const { t } = useI18n();
   const mana = typeof window !== 'undefined' ? window.mana : null;
-
-  const [chatMaxMB, setChatMaxMB] = useState(200);
-  const [offlineMaxMB, setOfflineMaxMB] = useState(100);
+  const { draft, ready, saving, saved, error, update, submit } = useAppSettingsForm({
+    load: loadStorageSettings,
+    save: saveStorageSettings,
+  });
   const [chatStats, setChatStats] = useState({ totalBytes: 0, threadCount: 0 });
   const [offlineStats, setOfflineStats] = useState({ totalBytes: 0 });
-  const [savedFlash, setSavedFlash] = useState(false);
   const [loading, setLoading] = useState(true);
+  const mountedRef = useRef(true);
+  const disabled = !ready || saving;
 
   useEffect(() => {
-    loadConfig();
+    mountedRef.current = true;
     loadStats();
+    return () => { mountedRef.current = false; };
   }, []);
 
-  async function loadConfig() {
-    if (!mana?.config) return;
-    try {
-      const cfg = await mana.config.getApp();
-      if (cfg?.storageQuota) {
-        setChatMaxMB(cfg.storageQuota.chatHistoryMaxMB ?? 200);
-        setOfflineMaxMB(cfg.storageQuota.offlineLogMaxMB ?? 100);
-      }
-    } catch (err) {
-      console.error('[StorageSettings] loadConfig failed', err);
-    }
-  }
-
   async function loadStats() {
+    if (!mountedRef.current) return;
     setLoading(true);
     try {
+      let nextChatStats = { totalBytes: 0, threadCount: 0 };
+      let nextOfflineStats = { totalBytes: 0 };
       if (mana?.chatHistory?.getStorageStats) {
-        const s = await mana.chatHistory.getStorageStats();
-        setChatStats(s || { totalBytes: 0, threadCount: 0 });
+        nextChatStats = await mana.chatHistory.getStorageStats() || nextChatStats;
       }
       if (mana?.offlineLog?.getStorageStats) {
-        const s = await mana.offlineLog.getStorageStats();
-        setOfflineStats(s || { totalBytes: 0 });
+        nextOfflineStats = await mana.offlineLog.getStorageStats() || nextOfflineStats;
       }
+      if (!mountedRef.current) return;
+      setChatStats(nextChatStats);
+      setOfflineStats(nextOfflineStats);
     } catch (err) {
-      console.error('[StorageSettings] loadStats failed', err);
+      if (mountedRef.current) console.error('[StorageSettings] loadStats failed', err);
     }
-    setLoading(false);
+    if (mountedRef.current) setLoading(false);
   }
 
-  const onSave = useCallback(async () => {
-    if (!mana?.config) return;
-    try {
-      await mana.config.setApp({
-        storageQuota: {
-          chatHistoryMaxMB: Math.max(10, Math.floor(chatMaxMB)),
-          offlineLogMaxMB: Math.max(10, Math.floor(offlineMaxMB)),
-        },
-      });
-      setSavedFlash(true);
-      setTimeout(() => setSavedFlash(false), 1500);
-    } catch (err) {
-      console.error('[StorageSettings] save failed', err);
-    }
-  }, [chatMaxMB, offlineMaxMB, mana]);
-
   const onEnforceChat = async () => {
-    if (!mana?.chatHistory) return;
+    if (!ready || saving || !mana?.chatHistory) return;
     try {
-      const r = await mana.chatHistory.enforceQuota(chatMaxMB * 1024 * 1024);
+      const r = await mana.chatHistory.enforceQuota(draft.chatMaxMB * 1024 * 1024);
       await loadStats();
-      window.alert(`已清理 ${r.deleted} 个旧对话`);
+      if (mountedRef.current) window.alert(`已清理 ${r.deleted} 个旧对话`);
     } catch (err) {
       console.error('[StorageSettings] enforce chat quota failed', err);
     }
   };
 
   const onEnforceOffline = async () => {
-    if (!mana?.offlineLog) return;
+    if (!ready || saving || !mana?.offlineLog) return;
     try {
-      const r = await mana.offlineLog.enforceQuota(offlineMaxMB * 1024 * 1024);
+      const r = await mana.offlineLog.enforceQuota(draft.offlineMaxMB * 1024 * 1024);
       await loadStats();
-      window.alert(`已清理 ${r.deleted} 个旧日志文件`);
+      if (mountedRef.current) window.alert(`已清理 ${r.deleted} 个旧日志文件`);
     } catch (err) {
       console.error('[StorageSettings] enforce offline quota failed', err);
     }
@@ -107,8 +103,9 @@ export function StorageSettings() {
               type="number"
               min={10}
               className="bg-vscode-sidebar border border-vscode-panel-border rounded px-2 py-1.5 text-gray-200"
-              value={chatMaxMB}
-              onChange={(e) => setChatMaxMB(parseInt(e.target.value) || 0)}
+              value={draft?.chatMaxMB ?? ''}
+              disabled={disabled}
+              onChange={(e) => update({ chatMaxMB: parseInt(e.target.value) || 0 })}
             />
           </label>
           <div className="text-gray-500">
@@ -122,6 +119,7 @@ export function StorageSettings() {
           type="button"
           className="flex items-center gap-1 text-rose-400 hover:text-rose-300"
           onClick={onEnforceChat}
+          disabled={disabled}
         >
           <Trash2 size={12} />
           立即清理超出上限的对话
@@ -141,8 +139,9 @@ export function StorageSettings() {
               type="number"
               min={10}
               className="bg-vscode-sidebar border border-vscode-panel-border rounded px-2 py-1.5 text-gray-200"
-              value={offlineMaxMB}
-              onChange={(e) => setOfflineMaxMB(parseInt(e.target.value) || 0)}
+              value={draft?.offlineMaxMB ?? ''}
+              disabled={disabled}
+              onChange={(e) => update({ offlineMaxMB: parseInt(e.target.value) || 0 })}
             />
           </label>
           <div className="text-gray-500">
@@ -156,6 +155,7 @@ export function StorageSettings() {
           type="button"
           className="flex items-center gap-1 text-rose-400 hover:text-rose-300"
           onClick={onEnforceOffline}
+          disabled={disabled}
         >
           <Trash2 size={12} />
           立即清理超出上限的日志
@@ -166,10 +166,12 @@ export function StorageSettings() {
         <button
           type="button"
           className="px-3 py-1.5 bg-blue-700 text-white rounded hover:bg-blue-600"
-          onClick={onSave}
+          onClick={submit}
+          disabled={disabled}
         >
-          {savedFlash ? '已保存' : '保存设置'}
+          {saved ? '已保存' : '保存设置'}
         </button>
+        {error && <span role="alert" className="text-rose-400">{error}</span>}
       </div>
     </div>
   );

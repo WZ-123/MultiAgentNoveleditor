@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
 import { Globe, Sparkles, Users } from 'lucide-react';
+import { useAppSettingsForm } from '@/hooks/useAppSettingsForm.js';
 
 const ENGINES = [
   { id: 'auto', label: '自动（智能路由）', desc: '根据原作文化圈自动选择最优搜索源' },
@@ -9,28 +9,24 @@ const ENGINES = [
   { id: 'all', label: '全部搜索源', desc: '使用所有可用源，最全面但较慢' },
 ];
 
+async function loadSearchSettings() {
+  const cfg = await window.mana.config.getApp();
+  return { engine: cfg.searchEngine, concurrency: cfg.enrichmentConcurrency };
+}
+
+function saveSearchSettings(values) {
+  return window.mana.config.setApp({
+    searchEngine: values.engine,
+    enrichmentConcurrency: values.concurrency,
+  });
+}
+
 export function SearchSettings() {
-  const mana = typeof window !== 'undefined' ? window.mana : null;
-  const [engine, setEngine] = useState('auto');
-  const [concurrency, setConcurrency] = useState(10);
-  const [saved, setSaved] = useState(false);
-
-  useEffect(() => {
-    if (!mana?.config?.getApp) return;
-    mana.config.getApp().then((cfg) => {
-      if (cfg?.searchEngine) setEngine(cfg.searchEngine);
-      if (cfg?.enrichmentConcurrency != null) setConcurrency(cfg.enrichmentConcurrency);
-    }).catch(() => {});
-  }, [mana]);
-
-  const onSave = useCallback(async () => {
-    if (!mana?.config?.setApp) return;
-    try {
-      await mana.config.setApp({ searchEngine: engine, enrichmentConcurrency: concurrency });
-      setSaved(true);
-      setTimeout(() => setSaved(false), 1500);
-    } catch { /* ignore */ }
-  }, [mana, engine, concurrency]);
+  const { draft, ready, saving, saved, error, update, submit } = useAppSettingsForm({
+    load: loadSearchSettings,
+    save: saveSearchSettings,
+  });
+  const disabled = !ready || saving;
 
   return (
     <div className="text-xs space-y-3 max-w-xl">
@@ -54,8 +50,9 @@ export function SearchSettings() {
                 type="radio"
                 name="searchEngine"
                 value={e.id}
-                checked={engine === e.id}
-                onChange={() => setEngine(e.id)}
+                checked={draft?.engine === e.id}
+                disabled={disabled}
+                onChange={() => update({ engine: e.id })}
                 className="mt-0.5"
               />
               <div>
@@ -76,11 +73,12 @@ export function SearchSettings() {
             min={1}
             max={30}
             step={1}
-            value={concurrency}
-            onChange={(e) => setConcurrency(Number(e.target.value))}
+            value={draft?.concurrency ?? 1}
+            disabled={disabled}
+            onChange={(e) => update({ concurrency: Number(e.target.value) })}
             className="flex-1 accent-blue-500"
           />
-          <span className="text-gray-300 font-mono w-8 text-right">{concurrency}</span>
+          <span className="text-gray-300 font-mono w-8 text-right">{draft?.concurrency ?? ''}</span>
         </div>
         <div className="text-gray-500 text-[10px] mt-1">
           同时搜索的角色数量。数值越大速度越快，但对网络和搜索引擎负载越高。
@@ -94,13 +92,17 @@ export function SearchSettings() {
         搜索时会自动附加作品名（如「碧蓝航线:爱宕」），避免同名角色混淆。
       </div>
 
-      <button
-        type="button"
-        onClick={onSave}
-        className="px-3 py-1.5 bg-blue-700 text-white rounded hover:bg-blue-600 text-xs"
-      >
-        {saved ? '已保存' : '保存搜索设置'}
-      </button>
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          onClick={submit}
+          disabled={disabled}
+          className="px-3 py-1.5 bg-blue-700 text-white rounded hover:bg-blue-600 text-xs"
+        >
+          {saved ? '已保存' : '保存搜索设置'}
+        </button>
+        {error && <span role="alert" className="text-rose-400">{error}</span>}
+      </div>
     </div>
   );
 }
