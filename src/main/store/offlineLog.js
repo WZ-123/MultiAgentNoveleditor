@@ -231,6 +231,42 @@ async function enforceQuota(maxBytes) {
 // that proof and must never become overwrite payloads.
 const { ResourceLockService } = require('./resourceLockService');
 const syncLocks = new ResourceLockService();
+async function _commitPendingEntry(novelId, entryId, entry) {
+  const change = entry.change;
+  if (!change || !['create', 'replace', 'delete', 'patch'].includes(change.mode) || !change.resourceRef || !change.baseHash) {
+    throw new Error(`unsupported or incomplete offline operation: ${entry.type}/${entry.action}`);
+  }
+  const prefix = { character: 'character:', chapter: 'chapter:', world: 'world:', style: 'style:', timeline: 'timeline:', outline: 'outline:', asset: 'asset:' }[entry.type];
+  if (!prefix || !change.resourceRef.startsWith(prefix)) throw new Error('offline operation target/type mismatch');
+  const novels = require('./novels');
+  const { hash } = require('../codex-runtime/contracts');
+  const { prepareChanges } = require('../mcp/mutationService');
+  const { readResource, writeResource, deleteResource } = require('../mcp/novelResources');
+  return novels.withProjectIdentity(novelId, async () => {
+    const target = await novels.getNovelById(novelId);
+    if (!target) throw new Error('offline target novel is missing');
+    // Logical offline changes use the same domain stores inside the shared
+    // project transaction. They do not enter the independent writing queue.
+    return require('./projectTransactions').transaction(target.dir, async () => {
+      const prepared = await prepareChanges(target, { reason: `offline ${entryId}`, changes: [change] });
+      const candidate = prepared.resources[0];
+      if (change.mode === 'delete') {
+        await deleteResource(target, change.resourceRef).catch(error => {
+          if (error.code === 'unsupported_resource_deletion') throw new Error(`unsupported offline deletion: ${change.resourceRef}`);
+          throw error;
+        });
+      } else {
+        await writeResource(target, change.resourceRef, candidate.after);
+      }
+      const current = await readResource(target, change.resourceRef).catch((error) => {
+        if (change.mode === 'delete' && ['ENOENT', 'context_incomplete'].includes(error.code)) return { sourceHash: hash(null) };
+        throw error;
+      });
+      if (current.sourceHash !== candidate.afterHash) throw new Error('offline storage readback mismatch');
+      return { entryId, novelId, status: 'committed', resourceRef: change.resourceRef, afterHash: candidate.afterHash };
+    }, { id: `offline-${entryId}`, fingerprint: hash(change) });
+  });
+}
 async function syncEntry(novelId, entryId) {
   if (!novelId) throw new Error('offline sync requires a bound novel');
   return syncLocks.withLocks(['offline-index'], async () => {
@@ -244,38 +280,7 @@ async function syncEntry(novelId, entryId) {
     if (entry.persistence === 'local_committed') {
       receipt = { entryId, novelId, status: 'already_saved_locally', payloadHash: entry.payloadHash, acknowledgedAt: new Date().toISOString() };
     } else {
-      const change = entry.change;
-      if (!change || !['create', 'replace', 'delete', 'patch'].includes(change.mode) || !change.resourceRef || !change.baseHash) {
-        throw new Error(`unsupported or incomplete offline operation: ${entry.type}/${entry.action}`);
-      }
-      const prefix = { character: 'character:', chapter: 'chapter:', world: 'world:', style: 'style:', timeline: 'timeline:', outline: 'outline:', asset: 'asset:' }[entry.type];
-      if (!prefix || !change.resourceRef.startsWith(prefix)) throw new Error('offline operation target/type mismatch');
-      const novels = require('./novels');
-      const target = await novels.getNovelById(novelId);
-      if (!target) throw new Error('offline target novel is missing');
-      // Logical offline changes use the same domain stores inside the shared
-      // project transaction. They do not enter the independent writing queue.
-      const { hash } = require('../codex-runtime/contracts');
-      const { prepareChanges } = require('../mcp/mutationService');
-      const { readResource, writeResource, deleteResource } = require('../mcp/novelResources');
-      receipt = await require('./projectTransactions').transaction(target.dir, async () => {
-        const prepared = await prepareChanges(target, { reason: `offline ${entryId}`, changes: [change] });
-        const candidate = prepared.resources[0];
-        if (change.mode === 'delete') {
-          await deleteResource(target, change.resourceRef).catch(error => {
-            if (error.code === 'unsupported_resource_deletion') throw new Error(`unsupported offline deletion: ${change.resourceRef}`);
-            throw error;
-          });
-        } else {
-          await writeResource(target, change.resourceRef, candidate.after);
-        }
-        const current = await readResource(target, change.resourceRef).catch((error) => {
-          if (change.mode === 'delete' && ['ENOENT', 'context_incomplete'].includes(error.code)) return { sourceHash: hash(null) };
-          throw error;
-        });
-        if (current.sourceHash !== candidate.afterHash) throw new Error('offline storage readback mismatch');
-        return { entryId, novelId, status: 'committed', resourceRef: change.resourceRef, afterHash: candidate.afterHash };
-      }, { id: `offline-${entryId}`, fingerprint: hash(change) });
+      receipt = await _commitPendingEntry(novelId, entryId, entry);
     }
     await markSynced([entryId], { [entryId]: receipt });
     return receipt;
