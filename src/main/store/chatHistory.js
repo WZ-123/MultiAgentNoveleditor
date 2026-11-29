@@ -21,6 +21,7 @@ const fs = require('node:fs').promises;
 const path = require('node:path');
 const { paths, generateId } = require('./paths');
 const { readJson, writeJson } = require('./jsonStore');
+const quotaTarget = require('./storageQuota');
 const clientEvents = require('../events/clientEvents');
 const tree = require('./chatTree');
 const lockfile = require('proper-lockfile');
@@ -662,11 +663,10 @@ async function getStorageStats() {
 }
 
 async function enforceQuota(maxBytes) {
-  if (!maxBytes || maxBytes <= 0) return { deleted: 0 };
-  const targetBytes = Math.floor(maxBytes * 0.9);
   return withFileLock(path.join(threadsDir(), 'quota'), async () => {
     const stats = await getStorageStats();
-    if (stats.totalBytes <= targetBytes) return { deleted: 0 };
+    const targetBytes = quotaTarget(stats.totalBytes, maxBytes);
+    if (targetBytes === null) return { deleted: 0 };
 
     let deleted = 0;
     const threads = await listThreads();

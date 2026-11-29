@@ -6,6 +6,7 @@ const path = require('node:path');
 async function main() {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'mana-chat-contract-'));
   process.env.MANA_USER_DATA_ROOT = path.join(tmp, 'data');
+  await require('./storage-quota-contract')();
   const novels = require('../src/main/store/novels');
   const history = require('../src/main/store/chatHistory');
   const modelConfig = require('../src/main/modelConfig');
