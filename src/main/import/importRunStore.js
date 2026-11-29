@@ -17,11 +17,20 @@ class ImportRunStore {
     const names = await fs.readdir(this.root).catch((e) => { if (e.code === 'ENOENT') return []; throw e; });
     return Promise.all(names.filter((n) => n.endsWith('.json')).map((n) => readJson(path.join(this.root, n), null)));
   }
-  findByImportId(id) { return storage.exclusive(this.root, async () => {
-    const found = (await this._list()).filter((r) => r?.importId === id);
-    if (found.length > 1) throw state.error('同一导入存在多个运行身份，请核对', 'recovery_required', true);
-    return found[0] || null;
-  }); }
+  findByImportIds(ids) {
+    const wanted = new Set((ids || []).filter((id) => id !== null && id !== undefined));
+    if (!wanted.size) return Promise.resolve(new Map());
+    return storage.exclusive(this.root, async () => {
+      const found = new Map();
+      for (const run of await this._list()) {
+        if (!run || run.importId === null || run.importId === undefined || !wanted.has(run.importId)) continue;
+        if (found.has(run.importId)) throw state.error('同一导入存在多个运行身份，请核对', 'recovery_required', true);
+        found.set(run.importId, run);
+      }
+      return found;
+    });
+  }
+  findByImportId(id) { return this.findByImportIds([id]).then((runs) => runs.get(id) || null); }
   listActive() { return storage.exclusive(this.root, async () => (await this._list()).filter((r) => r && (ACTIVE_STATES.has(r.state) || r.state === 'failed' && r.retryable)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))); }
   create(input = {}) { return storage.transaction(this.root, async () => {
     if (input.importId) { const old = await this.findByImportId(input.importId); if (old) return old; }

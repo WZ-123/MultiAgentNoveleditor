@@ -78,7 +78,8 @@ function registerImportIpc() {
   // Parse files without creating a staging project
   ipcMain.handle('mana:import:parseFiles', safeIpc(async (_e, { filePaths }) => {
     const result = await fileParser.parseNovelFiles(filePaths);
-    return result;
+    const duplicate = await stagingProject.findDuplicateSource(result.metadata?.sourceCapture?.fingerprint);
+    return { ...result, duplicate };
   }));
 
   // Check for duplicate import based on file fingerprint

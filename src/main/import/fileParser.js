@@ -13,6 +13,8 @@ const fs = require('node:fs').promises;
 const path = require('node:path');
 const chatboxParser = require('./chatboxParser');
 const chatboxDraftExtractor = require('./chatboxDraftExtractor');
+const { contentHashExact } = require('../store/resourceIdentity');
+const { captureParsed } = require('./sourceFingerprint');
 
 const CHAPTER_PATTERNS = [
   /^第[一二三四五六七八九十百千万零〇\d]+回(?:\s|[:：]|$)/u,
@@ -88,58 +90,44 @@ function splitIntoChapters(text) {
 
 // ---------- EPUB parser ----------
 
-async function parseEpub(filePath) {
-  const Epub = require('epub');
-  return new Promise((resolve, reject) => {
-    const epub = new Epub(filePath);
-    const chapters = [];
+async function parseEpub(bytes) {
+  const { EPub } = require('epub');
+  const epub = new EPub(bytes);
+  await epub.parse();
+  const chapters = [];
 
-    epub.on('end', () => {
-      const items = epub.flow || [];
-      let pending = items.length;
-      if (pending === 0) {
-        resolve({ chapters, metadata: { title: epub.metadata?.title, author: epub.metadata?.creator } });
-        return;
-      }
+  for (const item of epub.flow || []) {
+    let text;
+    try {
+      text = await epub.getChapter(item.id);
+    } catch {
+      continue;
+    }
+    if (!text) continue;
+    const plain = text
+      .replace(/<[^>]+>/g, '')
+      .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+      .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, ' ')
+      .replace(/\s+/g, ' ').trim();
+    if (plain.length > 50) {
+      chapters.push({
+        title: item.title || `章节 ${chapters.length + 1}`,
+        content: plain,
+      });
+    }
+  }
 
-      for (const item of items) {
-        epub.getChapter(item.id, (err, text) => {
-          if (!err && text) {
-            const plain = text
-              .replace(/<[^>]+>/g, '')
-              .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
-              .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, ' ')
-              .replace(/\s+/g, ' ').trim();
-            if (plain.length > 50) {
-              chapters.push({
-                title: item.title || `章节 ${chapters.length + 1}`,
-                content: plain,
-              });
-            }
-          }
-          pending--;
-          if (pending === 0) {
-            resolve({
-              chapters,
-              metadata: { title: epub.metadata?.title, author: epub.metadata?.creator },
-            });
-          }
-        });
-      }
-    });
-
-    epub.on('error', reject);
-    epub.parse();
-  });
+  return {
+    chapters,
+    metadata: { title: epub.metadata?.title, author: epub.metadata?.creator },
+  };
 }
 
-// ---------- Public API ----------
-
-async function parseNovelFile(filePath) {
+async function parseCapturedNovelFile(filePath, bytes) {
   const ext = path.extname(filePath).toLowerCase();
-  if (ext === '.epub') return parseEpub(filePath);
+  if (ext === '.epub') return parseEpub(bytes);
 
-  const text = await fs.readFile(filePath, 'utf8');
+  const text = bytes.toString('utf8');
   if ((ext === '.html' || ext === '.htm') && chatboxParser.isLikelyChatboxHtml(text)) {
     const transcript = chatboxParser.parseChatboxHtml(text);
     if (!transcript.messages.some((msg) => String(msg.content || '').trim())) {
@@ -165,18 +153,34 @@ async function parseNovelFile(filePath) {
     };
   }
 
-  const chapters = splitIntoChapters(text);
-  return { chapters, metadata: {} };
+  return { chapters: splitIntoChapters(text), metadata: {} };
+}
+
+// ---------- Public API ----------
+
+async function parseNovelFile(filePath) {
+  const bytes = await fs.readFile(filePath);
+  const result = await parseCapturedNovelFile(filePath, bytes);
+  return captureParsed(
+    [filePath],
+    [contentHashExact(bytes)],
+    result,
+  );
 }
 
 async function parseNovelFiles(filePaths) {
   const allChapters = [];
   let metadata = {};
   const mergedImportMeta = {};
-  const sorted = [...filePaths].sort((a, b) => a.localeCompare(b));
+  const orderedPerFileHashes = new Array(filePaths.length);
+  const sorted = filePaths.map((fp, selectionIndex) => ({ fp, selectionIndex }))
+    .sort((a, b) => a.fp.localeCompare(b.fp) || a.selectionIndex - b.selectionIndex);
 
-  for (const [sourceIndex, fp] of sorted.entries()) {
-    const result = await parseNovelFile(fp);
+  for (const [sourceIndex, source] of sorted.entries()) {
+    const { fp, selectionIndex } = source;
+    const bytes = await fs.readFile(fp);
+    orderedPerFileHashes[selectionIndex] = contentHashExact(bytes);
+    const result = await parseCapturedNovelFile(fp, bytes);
     if (result.metadata?.title && !metadata.title) metadata = { ...result.metadata, analysisHints: metadata.analysisHints || '' };
     if (result.metadata?.analysisHints) {
       metadata.analysisHints = [metadata.analysisHints, `# 导入来源 ${sourceIndex + 1} · ${path.basename(fp)}\n\n${result.metadata.analysisHints}`].filter(Boolean).join('\n\n---\n\n');
@@ -196,7 +200,10 @@ async function parseNovelFiles(filePaths) {
   }
 
   if (mergedImportMeta.sourceType) metadata.importMeta = mergedImportMeta;
-  return { chapters: allChapters, metadata };
+  return captureParsed(filePaths, orderedPerFileHashes, {
+    chapters: allChapters,
+    metadata,
+  });
 }
 
 module.exports = { parseNovelFile, parseNovelFiles, splitIntoChapters };

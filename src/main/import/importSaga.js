@@ -7,6 +7,7 @@ const work = require('./importWork');
 const analysisTasks = require('../../domain/importAnalysisTasks.json');
 const { paths } = require('../store/paths');
 const { publishCompletedImport } = require('../events/importCompletion');
+const { trustedFingerprint } = require('./sourceFingerprint');
 const TERMINAL = state.TERMINAL;
 const errorWithCode = state.error;
 class ImportSagaService {
@@ -41,10 +42,17 @@ class ImportSagaService {
   async start(input = {}) {
     const sourceFiles = [...(input.filePaths || input.sourceFiles || [])];
     if (!sourceFiles.length && !input.parsed) throw errorWithCode('import source files are required', 'invalid_import_input');
+    const preview = input.parsed && {
+      chapters: input.parsed.chapters || [],
+      metadata: { ...input.parsed.metadata, ...input.metadata }
+    };
+    const inputFingerprint = sourceFiles.length
+      ? (preview ? trustedFingerprint(sourceFiles, preview) : '')
+      : input.inputFingerprint;
     const runId = `import-run-${randomUUID()}`, token = randomUUID();
     const release = await work.acquire(this.store, runId, token);
     let run;
-    try { run = await this.store.create({ runId, work: { kind: 'parse', token, generation: 1 }, request: { parsed: input.parsed || null, metadata: input.metadata || {} }, sourceFiles, targetNovelId: input.targetNovelId, target: input.target }); }
+    try { run = await this.store.create({ runId, work: { kind: 'parse', token, generation: 1 }, request: { parsed: input.parsed || null, metadata: input.metadata || {} }, sourceFiles, targetNovelId: input.targetNovelId, target: input.target, inputFingerprint }); }
     catch (e) { await release(); throw e; }
     return this._sourceWork(run, input, release);
   }
@@ -55,11 +63,18 @@ class ImportSagaService {
     const pending = (async () => {
       try {
         if (run.state === 'picked') {
-          const duplicate = run.sourceFiles.length ? await this.staging.checkDuplicateImport(run.sourceFiles) : { fingerprint: input.inputFingerprint || '' };
-          const parsed = input.parsed || run.request?.parsed || await this._deadline(run.runId, 'parse', () => this.fileParser.parseNovelFiles(run.sourceFiles));
-          run = await this.store.command(run.runId, 'parsed', { parsed: { chapters: parsed.chapters || [], metadata: { ...parsed.metadata, ...run.request?.metadata } }, fingerprint: duplicate.fingerprint }, { token: run.work.token });
+          let parsed = input.parsed || run.request?.parsed;
+          const fresh = !parsed;
+          if (fresh) {
+            parsed = await this._deadline(run.runId, 'parse', () => this.fileParser.parseNovelFiles(run.sourceFiles));
+          }
+          parsed = { chapters: parsed.chapters || [], metadata: { ...parsed.metadata, ...run.request?.metadata } };
+          const fingerprint = fresh
+            ? (run.sourceFiles.length ? trustedFingerprint(run.sourceFiles, parsed) : '')
+            : (run.inputFingerprint || '');
+          run = await this.store.command(run.runId, 'parsed', { parsed, fingerprint }, { token: run.work.token });
         }
-        const staged = await this.staging.createStagingProject({ runId: run.runId, sourceFiles: run.sourceFiles, chapters: run.parsed.chapters, metadata: run.parsed.metadata, targetNovelId: run.targetNovelId });
+        const staged = await this.staging.createStagingProject({ runId: run.runId, sourceFiles: run.sourceFiles, chapters: run.parsed.chapters, metadata: run.parsed.metadata, targetNovelId: run.targetNovelId, inputFingerprint: run.inputFingerprint });
         return await this._command(run.runId, 'staged', staged, { token: run.work.token });
       } catch (e) { return this._fail(run, e); } finally { await release(); }
     })();

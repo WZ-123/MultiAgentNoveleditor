@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { ImportRunStore } = require('../src/main/import/importRunStore');
 const { ImportSagaService } = require('../src/main/import/importSaga');
+const realFileParser = require('../src/main/import/fileParser');
 
 async function run() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mana-import-saga-'));
@@ -18,7 +19,6 @@ async function run() {
   let promotionCalls = 0;
   const conflicts = new Map();
   const staging = {
-    checkDuplicateImport: async () => ({ isDuplicate: false, fingerprint: 'fingerprint-1' }),
     createStagingProject: async ({ chapters, targetNovelId }) => {
       const importId = `import-${++importSeq}`;
       staged.set(importId, { importId, chapters, characters: [], world: { lore: '' }, outline: '', novelMeta: { importMeta: { targetNovelId } } });
@@ -62,10 +62,14 @@ async function run() {
   });
 
   try {
+    const actualSource = path.join(root, 'book.md');
+    fs.writeFileSync(actualSource, '# 书\n\n## 一\n\n正文\n', 'utf8');
+    const realParsed = await realFileParser.parseNovelFiles([actualSource]);
     const service = makeService();
-    let snapshot = await service.start({ filePaths: ['/source/book.md'] });
+    let snapshot = await service.start({ filePaths: [actualSource], parsed: realParsed });
     assert.equal(snapshot.state, 'staged');
-    assert.equal(snapshot.inputFingerprint, 'fingerprint-1');
+    assert.ok(snapshot.inputFingerprint);
+    assert.equal(snapshot.inputFingerprint, realParsed.metadata.sourceCapture.fingerprint);
     assert.deepEqual(snapshot.checkpoints.map((item) => item.phase), ['parsed', 'staged']);
 
     snapshot = await service.resume(snapshot.runId);

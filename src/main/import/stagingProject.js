@@ -23,6 +23,7 @@ module.exports = {
   getStagingProject: staging.getStagingProject,
   listStagingProjects: staging.listStagingProjects,
   checkDuplicateImport: staging.checkDuplicateImport,
+  findDuplicateSource: staging.findDuplicateSource,
   getPromotion: staging.getPromotion,
   discardStagingProject,
   cleanupExpiredProjects: () => staging.cleanupExpiredProjects(cancelImport),

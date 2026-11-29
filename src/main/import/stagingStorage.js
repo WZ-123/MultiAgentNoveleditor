@@ -16,11 +16,15 @@
 
 const fs = require('node:fs').promises;
 const path = require('node:path');
-const crypto = require('node:crypto');
 const { paths, generateId } = require('../store/paths');
 const { readJson, writeJson } = require('../store/jsonStore');
 const storage = require('../store/projectTransactions');
 const { contentHashExact } = require('../store/resourceIdentity');
+const {
+  fingerprintFiles,
+  trustedFingerprint,
+  isSourceFingerprint,
+} = require('./sourceFingerprint');
 
 const STAGING_DIR = 'import-staging';
 const STAGING_REGISTRY = 'staging-registry.json';
@@ -85,39 +89,10 @@ async function _ensureNovelLayout(np) {
 
 // ---------- Fingerprint ----------
 
-const FINGERPRINT_HEAD_BYTES = 1024;
-
-async function _computeFingerprint(filePaths) {
-  if (!filePaths || filePaths.length === 0) return '';
-  const parts = [];
-  for (const fp of filePaths) {
-    let size = 0;
-    let head = '';
-    try {
-      const stat = await fs.stat(fp);
-      size = stat.size;
-      const fd = await fs.open(fp, 'r');
-      try {
-        const buf = Buffer.alloc(Math.min(FINGERPRINT_HEAD_BYTES, size));
-        await fd.read(buf, 0, buf.length, 0);
-        head = buf.toString('base64').slice(0, 256);
-      } finally {
-        await fd.close();
-      }
-    } catch {
-      // If file can't be read, use path only
-    }
-    parts.push(`${fp}:${size}:${head}`);
-  }
-  return crypto.createHash('sha256').update(parts.join('|')).digest('hex');
-}
-
-async function checkDuplicateImport(filePaths) {
-  const fingerprint = await _computeFingerprint(filePaths);
-  if (!fingerprint) return { isDuplicate: false };
-
-  const active = await listStagingProjects();
-  const match = active.find((p) => p.sourceFingerprint === fingerprint);
+async function findDuplicateSource(fingerprint) {
+  if (!isSourceFingerprint(fingerprint)) return { isDuplicate: false };
+  const active = await listStagingProjects(fingerprint);
+  const match = active[0];
   if (match) {
     return {
       isDuplicate: true,
@@ -130,10 +105,16 @@ async function checkDuplicateImport(filePaths) {
   return { isDuplicate: false, fingerprint };
 }
 
+async function checkDuplicateImport(filePaths) {
+  return findDuplicateSource(await fingerprintFiles(filePaths));
+}
+
 // ---------- CRUD ----------
 
-async function createStagingProject({ sourceFiles, chapters, metadata, targetNovelId, runId }) {
-  const fingerprint = await _computeFingerprint(sourceFiles || []);
+async function createStagingProject({ sourceFiles, chapters, metadata, targetNovelId, runId, inputFingerprint }) {
+  const fingerprint = sourceFiles?.length && isSourceFingerprint(inputFingerprint)
+    ? inputFingerprint
+    : trustedFingerprint(sourceFiles || [], { chapters: chapters || [], metadata });
   await _ensureStagingDir();
   const importId = generateId('import');
   const now = new Date().toISOString();
@@ -281,10 +262,21 @@ async function getStagingProject(importId) {
   };
 }
 
-async function listStagingProjects() {
+async function listStagingProjects(fingerprint) {
   const registry = await _readRegistry();
   const store = new (require('./importRunStore').ImportRunStore)();
-  const projects = await Promise.all((registry.projects || []).map(async (p) => ({ ...p, status: projectedStatus(await store.findByImportId(p.id), p.status) })));
+  const candidates = (registry.projects || []).filter((p) => fingerprint === undefined || p.sourceFingerprint === fingerprint);
+  const runs = await store.findByImportIds(candidates.map((p) => p.id));
+  const projects = await Promise.all(candidates.map(async (p) => {
+    const run = runs.get(p.id);
+    const project = { ...p, status: projectedStatus(run, p.status) };
+    if (project.status === 'active' && !run && !isSourceFingerprint(p.sourceFingerprint)) {
+      // Unclaimed eligibility is optional; unreadable legacy metadata must not hide this row.
+      const saved = await readJson(path.join(projectDir(p.id), 'novel.json'), null).catch(() => null);
+      if (saved && !saved.importMeta?.runId) project.unclaimed = true;
+    }
+    return project;
+  }));
   return projects
     .filter((p) => p.status === 'active')
     .sort((a, b) => new Date(b.importedAt) - new Date(a.importedAt));
@@ -442,7 +434,7 @@ async function cleanupPromotion(importId) {
 const recordCancelRequest = (id) => require('./promotionTransactions').requestCancel(id);
 
 module.exports = {
-  createStagingProject, getStagingProject, listStagingProjects, checkDuplicateImport,
+  createStagingProject, getStagingProject, listStagingProjects, checkDuplicateImport, findDuplicateSource,
   markDiscarded: id => storage.exclusive(paths().root, () =>
     storage.transaction(projectDir(id), () => discardStagingProject(id))),
   updateStagingStatus, cleanupExpiredProjects,

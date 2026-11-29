@@ -73,9 +73,20 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
 
   useEffect(() => {
     let cancelled = false;
-    if (isOpen && mana?.import?.listRuns) mana.import.listRuns().then((runs) => {
-      if (!cancelled) setRecoverableRuns(runs);
-    }).catch((err) => { if (!cancelled) setError(err.message); });
+    if (isOpen && mana?.import?.listRuns) {
+      const staging = mana.import.listStaging ? mana.import.listStaging().catch(() => []) : Promise.resolve([]);
+      Promise.all([mana.import.listRuns(), staging]).then(([runs, stages]) => {
+        if (cancelled) return;
+        const activeImportIds = new Set(runs.map((run) => run.importId));
+        const unclaimed = stages.filter((stage) => stage.unclaimed === true && !activeImportIds.has(stage.id)).map((stage) => ({
+          runId: stage.id,
+          target: { title: stage.title },
+          sourceFiles: stage.sourceFiles,
+          state: stage.status,
+        }));
+        setRecoverableRuns(runs.concat(unclaimed));
+      }).catch((err) => { if (!cancelled) setError(err.message); });
+    }
     return () => { cancelled = true; };
   }, [isOpen, mana]);
 
@@ -161,15 +172,12 @@ export function ImportNovelPanel({ isOpen, onClose, existingNovels, activeNovelI
         setProjectName(fallbackTitle.replace(/[/\\?%*:|"<>]/g, ''));
       }
 
-      // Check for duplicate import
-      if (mana?.import?.checkDuplicate) {
-        const dup = await mana.import.checkDuplicate(filePaths);
-        if (dup?.isDuplicate) {
-          setDuplicateInfo(dup);
-          setStep('duplicate');
-          setLoading(false);
-          return;
-        }
+      const dup = result.duplicate;
+      if (dup?.isDuplicate) {
+        setDuplicateInfo(dup);
+        setStep('duplicate');
+        setLoading(false);
+        return;
       }
 
       setStep('target');
