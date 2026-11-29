@@ -1,0 +1,26 @@
+[
+  [
+    {
+      "file": "src/main/codex-runtime/narrativeRuntime.js",
+      "name": "onStarted"
+    },
+    {
+      "file": "src/main/codex-runtime/roleplayPostwrite.js",
+      "name": "onStarted"
+    }
+  ],
+  [
+    {
+      "file": "src/main/import/networkFetch.js",
+      "name": "_useSystemProxy"
+    },
+    {
+      "file": "src/main/store/secrets.js",
+      "name": "isAvailable"
+    },
+    {
+      "file": "src/main/store/secrets.js",
+      "name": "allowInsecurePlaintext"
+    }
+  ]
+]

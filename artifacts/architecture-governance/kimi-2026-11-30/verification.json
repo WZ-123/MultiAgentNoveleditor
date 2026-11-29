@@ -1,0 +1,164 @@
+{
+  "date": "2026-11-30",
+  "branch": "codex/kimi-architecture-audit",
+  "baseline": "9d4b6759124633de00e603f166b03c45bf84402d",
+  "verifiedSource": "855127e95a449d359e0bdb76d8a85e75deea34be",
+  "sourceAndTestCommits": 23,
+  "architecture": {
+    "baseline": {
+      "modules": 263,
+      "localEdges": 771,
+      "cyclicEdges": 0,
+      "crossFileExactDuplicateGroups": 8
+    },
+    "fixedSource": {
+      "modules": 261,
+      "localEdges": 816,
+      "cyclicEdges": 0,
+      "violations": 0,
+      "crossFileExactDuplicateGroups": 2
+    },
+    "duplicateCountingMethod": "Same final AST scanner on both source trees, including named expression-bodied arrows.",
+    "dependencyGraph": "dependencies.dot",
+    "remainingExactMatches": "duplicates.json"
+  },
+  "fixedSourceVerification": {
+    "node": "24.19.0",
+    "unitCommand": "npm test -- test:unit",
+    "unitFilesPassed": 137,
+    "codeQualityIssues": 0,
+    "relayTests": [
+      "relay-v2-core-regression",
+      "relay-platform-adapter-contract"
+    ],
+    "importUI": {
+      "passed": 34,
+      "cases": [
+        "IMPORT_UI1_file_to_durable_analyzing_snapshot",
+        "IMPORT_UI_complete_analysis_waits_for_explicit_create_without_staging_web_research",
+        "IMPORT_UI2_review_promote_and_open_reaches_completed",
+        "IMPORT_UI_DESIGN3_chatbox_preview_restore_and_official_source_audit_readback",
+        "IMPORT_UI3_disk_manifest_and_registry_readback",
+        "IMPORT_UI_DESIGN4_expanded_original_preview_is_available_before_any_staging_write",
+        "IMPORT_UI4_offline_confirmation_preserves_2000_char_body_and_style",
+        "IMPORT_UI5_partial_analysis_is_visible_and_requires_review",
+        "IMPORT_UI_DESIGN1_empty_and_malformed_AI_results_leave_conflict_pending",
+        "IMPORT_UI_DESIGN2_late_AI_cannot_override_user_choice",
+        "IMPORT_UI_STRICT_review_choice_must_acknowledge_before_final_commit",
+        "IMPORT_UI6_new_character_and_places_save_with_stale_review_and_durable_saga_receipt",
+        "IMPORT_UI7_failed_regeneration_keeps_visible_and_saved_cards",
+        "IMPORT_UI8_regeneration_review_reject_and_approve_matches_official_readback",
+        "IMPORT_UI9_real_analyzer_fact_review_blocks_early_save_and_restores_choices_after_reload",
+        "IMPORT_UI10_reviewed_facts_promote_with_selected_value_and_official_readback",
+        "IMPORT_UI_outline_legacy_and_canonical_master_match_MCP_after_approved_save",
+        "IMPORT_UI11_web_candidates_require_identity_and_field_decisions_before_visible_official_save",
+        "IMPORT_UI_enrichment_save_closes_reopens_and_pending_review_survives_restart",
+        "IMPORT_UI12_pending_offline_preview_commits_full_payload_with_durable_receipt",
+        "IMPORT_UI_OFFLINE_formal_switch_requeries_snapshot_and_stale_actions_cannot_close_next_project",
+        "IMPORT_UI_OFFLINE_repeated_online_offline_and_discard_stay_bound_to_visible_project",
+        "IMPORT_UI13_existing_event_and_place_rejection_preserves_formal_data",
+        "IMPORT_UI14_interrupted_promotion_reload_restore_resume_same_project_and_receipt",
+        "IMPORT_UI15_cancel_after_commit_reports_actual_project_and_receipt",
+        "IMPORT_UI16_cancel_before_commit_creates_no_formal_project",
+        "IMPORT_UI17_complete_analysis_explicit_promotion_cancel_keeps_the_cancelled_view",
+        "IMPORT_UI18_durable_cancel_before_decision_wins_after_target_reservation",
+        "IMPORT_UI19_alternative_name_keeps_original_rejected_fields_through_formal_readback",
+        "IMPORT_UI20_failed_preparation_cancel_has_one_visible_and_durable_terminal",
+        "IMPORT_UI21_pending_compatibility_merge_cannot_write_after_acknowledged_cancellation",
+        "IMPORT_UI22_decided_merge_cancellation_reports_saved_data_and_original_receipt",
+        "IMPORT_UI23_pre_staging_checkpoint_reload_keeps_source_metadata_and_formal_receipt",
+        "IMPORT_UI24_completed_existing_recovery_uses_formal_receipt_without_staging_or_editor_success"
+      ]
+    },
+    "manualDraftUI": {
+      "passed": 17,
+      "cases": [
+        "manual_drafts_ui switch_type_retains_original_draft_without_cross_resource_write",
+        "manual_drafts_ui project_switch_keeps_independent_drafts",
+        "manual_drafts_ui concurrent_addition_survives_advanced_save",
+        "manual_drafts_ui conflict_preserves_disk_and_editable_draft",
+        "manual_drafts_ui form_no_input_roundtrip_preserves_all_structured_values",
+        "manual_drafts_ui partial_write_failure_rolls_back_and_same_draft_retries",
+        "manual_drafts_ui imported_timeline_noop_save_preserves_facts_and_sources",
+        "manual_drafts_ui numeric_zero_timeline_edit_and_reordering_preserves_legacy_type_and_sources",
+        "manual_drafts_ui save_receipt_preserves_new_input_and_advances_baseline",
+        "manual_drafts_ui history_preview_restores_approved_immutable_snapshot",
+        "manual_drafts_ui late_load_cannot_overwrite_other_resource",
+        "manual_drafts_ui late_save_receipt_reconciles_origin_without_clearing_other_project",
+        "manual_drafts_ui late_history_preview_does_not_replace_selected_snapshot",
+        "manual_drafts_ui history_restore_rejects_concurrent_target_change",
+        "manual_drafts_ui history_conflict_recovers_through_explicit_disk_choice",
+        "manual_drafts_ui history_restore_preserves_new_native_input_and_following_autosave",
+        "manual_drafts_ui lan_http_clients_share_atomic_version_and_project_checks"
+      ]
+    },
+    "pairedBrowser": [
+      "all chapters",
+      "selected chapter",
+      "declined model switch",
+      "confirmed model switch"
+    ],
+    "desktopRevisedImport": true,
+    "electronUI": "Hidden and muted. Synthetic books. File picker and external analysis replaced in desktop import.",
+    "vite": {
+      "chunks": 22,
+      "entryBytes": 186926,
+      "largestChunkBytes": 537280
+    }
+  },
+  "fixedPackage": {
+    "command": "npm run build -- --mac --arm64 --dir",
+    "target": "darwin-arm64",
+    "electron": "43.4.0",
+    "nativeRuntime": "0.166.0",
+    "runtimeInitialized": true,
+    "runtimeSha256": "39acf979729dd290f9a24ee38b2914e036c91b65952872e28ae2a6b88a7db7c1",
+    "releaseSigned": false,
+    "relayConfig": "local staging placeholder",
+    "asar": {
+      "bytes": 20551654,
+      "entries": 3754,
+      "sha256": "dc478dd00809f2d4f38772d07530be341aba01bfc8e04b7603e332b87ec3a8c8"
+    },
+    "archiveComparedToSourceAndRenderer": {
+      "unpackedFiles": 49,
+      "hostAndDomainFiles": 205,
+      "rendererFiles": 24,
+      "runtimeDependencies": 8,
+      "mismatches": []
+    },
+    "archivedImportIpc": {
+      "markdown": 1,
+      "epub": 2,
+      "json5": true,
+      "ipcRegistration": true,
+      "retiredFilesAbsent": 5
+    },
+    "archivedRendererPreloadAndHost": "Electron 43.4.0 loaded the archive HTML, preload and import handlers in a muted hidden window. A multilingual filename passed from the synthetic picker through preview, review, and promotion. Final chapter bytes matched the source.",
+    "packagedNativeRuntimeAgainstLocalSimulatedProvider": {
+      "fakeProviderMcpTurn": true,
+      "cancellation": true
+    },
+    "buildNotices": [
+      "Repeated references to transitive dependencies",
+      "Default Electron icon",
+      "macOS production signing skipped"
+    ]
+  },
+  "comparisonBuilds": {
+    "originalAsarBytes": 423823823,
+    "rendererScopeOnlyAsarBytes": 135376875,
+    "invalidIntermediateAsarBytes": 20550417,
+    "invalidIntermediateReason": "Missing src/main/import/sourceFingerprint.js. The strengthened archive verifier and the packaged import IPC both rejected it.",
+    "controlledRendererManifestComparison": {
+      "before": 24,
+      "after": 24,
+      "identical": true
+    }
+  },
+  "releaseCoverageLimits": [
+    "No signed production artifact",
+    "No native Windows or Linux run",
+    "No live Relay or external writing provider acceptance"
+  ]
+}
