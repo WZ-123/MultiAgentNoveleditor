@@ -254,6 +254,19 @@ async function run() {
   assert.equal((await readResource(entry, 'chapter:chapter-001.md')).content, crashBefore, 'prepared crash transaction must recover before later writes');
   const recoveredWal = await readJson(path.join(process.env.MANA_USER_DATA_ROOT, 'mutation-service', 'wal.json'), null);
   assert.equal(recoveredWal.transactions.find((item) => item.transactionId === 'simulated-crash').status, 'rolled_back');
+
+  // A nonwritten world dependency is checked again inside the formal transaction.
+  await novelData.writeWorld(entry.dir, { lore: '正式事务依赖的原始世界设定。' });
+  const raceWorld = await readResource(entry, 'world:lore');
+  const racePrepared = await prepareChanges(entry, {
+    reason: '验证提交前依赖冲突',
+    changes: [{ resourceRef: 'chapter:chapter-race.md', mode: 'create', content: '不能写入。' }],
+  });
+  racePrepared.dependencies = [{ resourceRef: raceWorld.resourceRef, hash: raceWorld.sourceHash }];
+  await novelData.writeWorld(entry.dir, { lore: '最后一刻的用户修改。' });
+  await assert.rejects(() => applyPrepared(entry, racePrepared), error => error.code === 'preparation_dependency_changed');
+  await assert.rejects(fsp.stat(path.join(entry.dir, 'chapters/chapter-race.md')), error => error.code === 'ENOENT');
+  assert.equal((await novelData.readWorld(entry.dir)).lore, '最后一刻的用户修改。');
   console.log('novel-mcp-mutation: ok');
 }
 

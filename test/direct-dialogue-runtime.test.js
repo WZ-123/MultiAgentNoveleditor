@@ -42,6 +42,30 @@ async function main(){
    }
    assert.equal(received.length,3);assert.equal(await data.readChapter(novel.dir,'chapter-024.md'),'原始正文。');
   });
+  await test('legacy new-writing and exact-edit requests keep the original input on the selected native model',async()=>{
+   const nativeBefore=received.length;
+   const requests=[
+    '传统写作模式写下一章，只让林岚参与，先读取前章与角色资料。',
+    '修改 chapter:chapter-024.md，只把“原始正文。”改成“原始修改。”'
+   ];
+   for(const text of requests){
+    const before=received.length;
+    const run=await start('legacy-direct-'+before,text);
+    assert.equal(received.length,before+1);
+    const nativeTurn=received.at(-1);
+    assert.equal(nativeTurn.input[0].text,text);
+    assert.equal(nativeTurn.model,route.model.id);
+    assert.equal(nativeTurn.outputSchema,undefined);
+    assert.equal(run.preparationStage,undefined);
+    const saved=await runs.get(run.runId);
+    assert.equal(saved.preparationStage,undefined);
+    assert.ok(!saved.writingPreparations||Object.keys(saved.writingPreparations).length===0);
+    await finish(run);
+   }
+   assert.equal(received.length,nativeBefore+2);
+   await assert.rejects(fs.stat(path.join(novel.dir,'chapters/chapter-025.md')),e=>e.code==='ENOENT');
+   assert.equal(await data.readChapter(novel.dir,'chapter-024.md'),'原始正文。');
+  });
   await test('roleplay mode preserves normal chat scope until an enactment starts',async()=>{
    const rp=require('../src/main/codex-runtime/roleplaySession');
    const run=await start('roleplay-maintenance','修改角色卡人设',{executionMode:'roleplay'});

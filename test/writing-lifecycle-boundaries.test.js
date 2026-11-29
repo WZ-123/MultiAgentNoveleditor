@@ -63,6 +63,45 @@ test('a preparation checkpoint failure releases its cancellation controller and 
   assert.equal(run.preparationStage.phase, 'failed');
 });
 
+test('unstructured preparation prose fails without another author or a native commit', async t => {
+  const { entry } = await fixture(t);
+  const chapterPath = path.join(entry.dir, 'chapters/chapter-001.md');
+  const originalRaw = await fs.readFile(chapterPath, 'utf8');
+  const calls = [];
+  const events = [];
+  const service = {
+    preparationControllers: new Map(),
+    activeRuns: new Map(),
+    _checkpointRun: async () => {},
+    _emitEvent: event => { events.push(event); },
+    runOneShot: async options => {
+      calls.push(options);
+      return { text: '这只是 unstructured prose，不是候选 JSON。', modelId: 'fixture' };
+    }
+  };
+  const run = {
+    runId: 'unstructured-preparation',
+    conversationId: 'unstructured-conversation',
+    entry,
+    items: [],
+    committedResources: [],
+    taskConstraints: normalizeTaskConstraints({ operation: 'write' }),
+    route: { model: { id: 'fixture' }, connection: {} }
+  };
+  service.activeRuns.set(run.runId, run);
+
+  await assert.rejects(stage.prepareStage(service, run, { text: '写下一章。' }), SyntaxError);
+  assert.equal(run.preparationStage.phase, 'failed');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].readOnly, true);
+  assert.equal(calls[0].purpose, 'writing_preparation');
+  assert.equal(events.some(event => event.type === 'writing_preparation_completed'), false);
+  assert.equal(events.some(event => event.type === 'writing_commit_started'), false);
+  assert.equal(service.preparationControllers.size, 0);
+  assert.equal(await fs.readFile(chapterPath, 'utf8'), originalRaw);
+  await assert.rejects(fs.stat(path.join(entry.dir, 'chapters/chapter-002.md')), error => error.code === 'ENOENT');
+});
+
 test('stopping during context delivery prevents the preparation model call', async t => {
   const { entry } = await fixture(t);
   const context = require('../src/main/codex-runtime/writingContext');

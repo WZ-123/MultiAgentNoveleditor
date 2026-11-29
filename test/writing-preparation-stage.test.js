@@ -24,6 +24,8 @@ async function main() {
     const novel=await require('../src/main/store/novels').createNovel({title:'阶段交接',dir:path.join(root,'novel')});
     await data.writeCharacter(novel.dir,{id:'lin',name:'林岚'});
     await data.writeCharacterMemory(novel.dir,{characterId:'lin',factsKnown:[{id:'old',summary:'旧事实'}]});
+    const originalWorld={lore:'阶段交接的原始世界设定。'};
+    await data.writeWorld(novel.dir,originalWorld);
     const workspace=await syncNativeNovelWorkspace(novel,path.join(root,'workspaces'));
     const constraints=normalizeTaskConstraints({operation:'write',wordCountScope:'new_writing',participantCharacterRefs:['character:lin'],participantScopeFixed:true,memoryUpdateRequired:true,memoryScopeBound:true,atomicMemoryWithChapter:true,requiredWriteResourceRefs:['character-memory:lin']});
     const record={runId:'stage-parent',novelId:novel.id,status:'running',version:1,persistence:'one-shot',startedAt:new Date().toISOString(),workspaceRoot:workspace.root,taskConstraints:constraints,savedResources:[]};
@@ -107,6 +109,20 @@ async function main() {
       const material=(await runs.get(run.runId)).writingPreparations[frozen.preparationId];
       const evidence=material.expectedResources.map(expected=>({resourceRef:expected.resourceRef,afterHash:expected.mirrorHash,beforeHash:material.changes.find(c=>c.resourceRef===expected.resourceRef).baseHash==='absent'?require('../src/main/codex-runtime/contracts').hash(null):material.changes.find(c=>c.resourceRef===expected.resourceRef).baseHash}));
       await stage.assertCommitCandidate(run,evidence);
+      const worldDependency=run.preparationStage.dependencies.find(dependency=>dependency.resourceRef==='world:lore');
+      assert.ok(worldDependency,'the canonical world must be a delivered preparation dependency');
+      const originalWorldResource=await readResource(novel,'world:lore');
+      assert.equal(worldDependency.hash,originalWorldResource.sourceHash);
+      assert.equal(material.expectedResources.some(expected=>expected.resourceRef==='world:lore'),false,'the world is read, not written by this candidate');
+      try {
+        await data.writeWorld(novel.dir,{lore:'阶段交接期间并发修改的世界设定。'});
+        await assert.rejects(stage.assertCommitCandidate(run,evidence),e=>e.code==='preparation_dependency_changed');
+        await assert.rejects(fs.stat(path.join(novel.dir,'chapters/chapter-002.md')),e=>e.code==='ENOENT');
+        assert.deepEqual(await readResource(novel,memory.resourceRef),memory,'a rejected dependency race cannot commit memory');
+        assert.equal((await data.readWorld(novel.dir)).lore,'阶段交接期间并发修改的世界设定。');
+      } finally {
+        await data.writeWorld(novel.dir,originalWorld);
+      }
       await assert.rejects(stage.assertCommitCandidate(run,[{...evidence[0],afterHash:'invented'},evidence[1]]),e=>e.code==='preparation_content_mismatch');
       const oldRevision=run.preparationStage.candidate.revision;run.preparationStage.candidate.revision--;
       await assert.rejects(stage.assertCommitCandidate(run,evidence),e=>e.code==='preparation_revision_changed');run.preparationStage.candidate.revision=oldRevision;
