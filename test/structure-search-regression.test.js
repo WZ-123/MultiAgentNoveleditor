@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const novels = require('../src/main/store/novels');
 const data = require('../src/main/store/novelData');
 const search = require('../src/main/search/searchEngine');
 const tx = require('../src/main/store/projectTransactions');
@@ -15,6 +16,8 @@ let failed = 0, passed = 0;
 async function check(name, fn) { try { await fn(); passed++; console.log('PASS', name); } catch (e) { failed++; console.error('FAIL', name, e.stack); } }
 (async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mana-structure-search-'));
+  const originalUserDataRoot = process.env.MANA_USER_DATA_ROOT;
+  process.env.MANA_USER_DATA_ROOT = path.join(root, 'user-data');
   async function fixture(name) {
     const dir = path.join(root, name); require('../src/main/store/paths').ensureNovelLayout(dir);
     await writeJson(path.join(dir, 'novel.json'), { id: name, title: name, structure });
@@ -123,6 +126,66 @@ async function check(name, fn) { try { await fn(); passed++; console.log('PASS',
       assert.equal(await data.readChapter(dir, 'chapter-001.md'), '原正文');
       assert.equal(await data.readChapter(dir, 'chapter-003.md'), '并发新正文');
     });
+    await check('volume deletion survives concurrent title and chapter naming saves', async () => {
+      const id = 'settings-race';
+      const dir = await fixture(id);
+      await novels.createNovel({ title: id, dir });
+      const metaFile = path.join(dir, 'novel.json');
+      const title = '删除期间保存的新标题';
+      const chapterNaming = { rule: 'Chapter {n}', separator: ' - ' };
+      const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
+      const bounded = async (promise, label) => {
+        let timer;
+        try {
+          return await Promise.race([promise, new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), 5000);
+          })]);
+        } finally { clearTimeout(timer); }
+      };
+      const deleteAtMeta = deferred(), deleteRelease = deferred();
+      const titleAtProjectGate = deferred(), titleAtWrite = deferred();
+      const originalWrite = tx.writeFile, originalExclusive = tx.exclusive;
+      let deleting = true, captureProjectGate = false;
+      tx.writeFile = async (file, value, ...args) => {
+        if (file === metaFile) {
+          const meta = JSON.parse(String(value));
+          if (meta.title === title) titleAtWrite.resolve();
+          else if (deleting) {
+            deleteAtMeta.resolve();
+            await deleteRelease.promise;
+          }
+        }
+        return originalWrite(file, value, ...args);
+      };
+      tx.exclusive = (root, fn) => {
+        if (captureProjectGate && root === dir) titleAtProjectGate.resolve();
+        return originalExclusive(root, fn);
+      };
+      try {
+        const deletion = data.deleteStructure(dir, request());
+        await bounded(deleteAtMeta.promise, 'volume deletion metadata write');
+        captureProjectGate = true;
+        const titleSave = novels.saveNovelMeta(id, { title });
+        const namingSave = novels.setChapterNamingRule(id, chapterNaming.rule, chapterNaming.separator);
+        await bounded(Promise.race([titleAtProjectGate.promise, titleAtWrite.promise]), 'title save to reach the project boundary');
+        captureProjectGate = false;
+        deleting = false;
+        deleteRelease.resolve();
+        await deletion;
+        await Promise.all([titleSave, namingSave]);
+        const saved = JSON.parse(await fs.readFile(metaFile, 'utf8'));
+        assert.deepEqual(saved.structure.volumes.map(volume => volume.id), ['v2']);
+        assert.equal(saved.title, title);
+        assert.deepEqual(saved.chapterNaming, chapterNaming);
+        await assert.rejects(fs.access(path.join(dir, 'chapters/chapter-001.md')));
+        assert.equal((await novels.listNovels()).find(entry => entry.id === id).title, title);
+      } finally {
+        deleting = false;
+        deleteRelease.resolve();
+        tx.writeFile = originalWrite;
+        tx.exclusive = originalExclusive;
+      }
+    });
     await check('legacy tree deletion validates the reconstructed membership before upgrading', async () => {
       const dir = await fixture('legacy'); const legacy = { volumes: [{ name: '旧卷', sections: [{ name: '旧节' }] }] };
       await writeJson(path.join(dir, 'novel.json'), { id: 'legacy', structure: legacy });
@@ -213,6 +276,10 @@ async function check(name, fn) { try { await fn(); passed++; console.log('PASS',
         assert.equal((await search.searchNovel(root, '无匹配', { categories: ['characters'] })).status, 'complete');
       } finally { Object.assign(data, originals); }
     });
-  } finally { await fs.rm(root, { recursive: true, force: true }); }
+  } finally {
+    if (originalUserDataRoot === undefined) delete process.env.MANA_USER_DATA_ROOT;
+    else process.env.MANA_USER_DATA_ROOT = originalUserDataRoot;
+    await fs.rm(root, { recursive: true, force: true });
+  }
   console.log(`TEST_SUMMARY ${passed}/${passed + failed} passed, ${failed} failed`); if (failed) process.exitCode = 1;
 })();

@@ -167,16 +167,19 @@ async function saveNovelMeta(id, patch) {
   const reg = await loadRegistry();
   const resolved = await resolveRegisteredNovel(reg, id);
   if (!resolved) throw new Error(`novel not found: ${id}`);
-  const { entry, meta } = resolved;
-  const np = novelPaths(entry.dir);
-  const next = { ...meta, ...patch, id, updatedAt: new Date().toISOString() };
-  await writeJson(np.novelMeta, next);
-  // mirror title to registry
-  if (patch?.title) {
-    const list = reg.novels.map((n) => (n.id === id ? { ...n, title: patch.title } : n));
-    await saveRegistry({ ...reg, novels: list });
-  }
-  return next;
+  const { entry } = resolved;
+  return require('./projectTransactions').exclusive(entry.dir, async () => {
+    const meta = await readNovelMetadata(entry.dir, { expectedId: id });
+    const np = novelPaths(entry.dir);
+    const next = { ...meta, ...patch, id, updatedAt: new Date().toISOString() };
+    await writeJson(np.novelMeta, next);
+    // mirror title to registry
+    if (patch?.title) {
+      const list = reg.novels.map((n) => (n.id === id ? { ...n, title: patch.title } : n));
+      await saveRegistry({ ...reg, novels: list });
+    }
+    return next;
+  });
 }
 
 async function removeFromRegistry(id) {
@@ -256,15 +259,8 @@ async function getChapterNamingRule(id) {
  * @returns {Promise<{rule: string, separator: string}>}
  */
 async function setChapterNamingRule(id, rule, separator) {
-  const reg = await loadRegistry();
-  const resolved = await resolveRegisteredNovel(reg, id);
-  if (!resolved) throw new Error(`novel not found: ${id}`);
-  const np = novelPaths(resolved.entry.dir);
-  const meta = resolved.meta;
   const cfg = { rule, separator: separator || DEFAULT_NAMING.separator };
-  meta.chapterNaming = cfg;
-  meta.updatedAt = new Date().toISOString();
-  await writeJson(np.novelMeta, meta);
+  await saveNovelMeta(id, { chapterNaming: cfg });
   return cfg;
 }
 
