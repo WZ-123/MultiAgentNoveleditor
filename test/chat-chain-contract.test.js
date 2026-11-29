@@ -120,6 +120,39 @@ async function main() {
   assert.equal((await history.getThread(t.id)).messages.find(m => m.runtimeTaskRunId === 'crashed').text, '崩溃前检查点');
   await assert.rejects(recovered.resolveConfirmation({ runId: 'crashed', confirmationId: 'expired', accept: true }), /过期|不存在|失效/u);
   await recovered.dispose();
+
+  for (const thread of await history.listThreads()) await history.deleteThread(thread.id);
+  const quotaThreads = [];
+  for (const [index, marker] of ['甲', '乙', '丙', '丁'].entries()) {
+    const thread = await history.createThread({ title: `配额对话${marker}`, novelId: a.id });
+    const text = `${marker}${'原始正文'.repeat(256)}`;
+    await history.appendMessage(thread.id, history.createMessage({ role: 'user', text }));
+    quotaThreads.push({ id: thread.id, text });
+    if (index < 3) await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  const quotaDir = path.join(process.env.MANA_USER_DATA_ROOT, 'chat-threads');
+  const beforeQuota = await history.getStorageStats();
+  const oldestBytes = (await fs.stat(path.join(quotaDir, `${quotaThreads[0].id}.json`))).size;
+  const limit = Math.floor((beforeQuota.totalBytes - oldestBytes) / 0.9) + 1;
+  const targetBytes = Math.floor(limit * 0.9);
+  assert.ok(targetBytes < beforeQuota.totalBytes, 'quota fixture must require deletion');
+  assert.ok(targetBytes >= beforeQuota.totalBytes - oldestBytes, 'quota fixture must require only one deletion');
+  const receipts = await Promise.all([
+    history.enforceQuota(limit),
+    history.enforceQuota(limit),
+    history.enforceQuota(limit),
+  ]);
+  assert.deepEqual(receipts.map(receipt => receipt.deleted).sort((x, y) => x - y), [0, 0, 1]);
+  assert.equal(await history.getThread(quotaThreads[0].id), null);
+  const survivors = quotaThreads.slice(1);
+  assert.deepEqual((await history.listThreads()).map(thread => thread.id), survivors.map(thread => thread.id).reverse());
+  for (const expected of survivors) {
+    const stored = await history.getThread(expected.id);
+    assert.equal(stored.messages.length, 1);
+    assert.equal(stored.messages[0].text, expected.text);
+  }
+  const quotaIndex = JSON.parse(await fs.readFile(path.join(quotaDir, 'index.json'), 'utf8'));
+  assert.deepEqual(quotaIndex.threads.map(thread => thread.id), survivors.map(thread => thread.id));
   console.log('chat-chain-contract: ok');
 }
 main().catch(e => { console.error(e); process.exitCode = 1; });

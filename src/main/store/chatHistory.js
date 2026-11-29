@@ -91,15 +91,18 @@ async function _writeIndex(index) {
   await writeJson(indexPath(), index);
 }
 
-// Thread files have separate queues, but all threads share one index.
-function withIndexLock(action) {
-  const file = indexPath();
+function withFileLock(file, action) {
   return enqueueThreadMutation(file, async () => {
     await _ensureThreadsDir();
     const release = await lockfile.lock(file, {realpath:false, retries:{retries:80,minTimeout:20,maxTimeout:150}});
-    try { return await action(await _readIndex()); }
+    try { return await action(); }
     finally { await release(); }
   });
+}
+
+// Thread files have separate queues, but all threads share one index.
+function withIndexLock(action) {
+  return withFileLock(indexPath(), async () => action(await _readIndex()));
 }
 
 function indexEntry(thread) {
@@ -661,27 +664,29 @@ async function getStorageStats() {
 async function enforceQuota(maxBytes) {
   if (!maxBytes || maxBytes <= 0) return { deleted: 0 };
   const targetBytes = Math.floor(maxBytes * 0.9);
-  let stats = await getStorageStats();
-  if (stats.totalBytes <= targetBytes) return { deleted: 0 };
+  return withFileLock(path.join(threadsDir(), 'quota'), async () => {
+    const stats = await getStorageStats();
+    if (stats.totalBytes <= targetBytes) return { deleted: 0 };
 
-  let deleted = 0;
-  const threads = await listThreads();
-  // Oldest first (listThreads returns newest first, so reverse)
-  const oldestFirst = [...threads].reverse();
+    let deleted = 0;
+    const threads = await listThreads();
+    // Oldest first (listThreads returns newest first, so reverse)
+    const oldestFirst = [...threads].reverse();
 
-  for (const t of oldestFirst) {
-    if (stats.totalBytes <= targetBytes) break;
-    try {
-      await enqueueBranchMutation(t.id, 'quota', async () => {
-      const p = threadPath(t.id);
-      const stat = await fs.stat(p);
-      await deleteThreadFile(t.id);
-      stats.totalBytes -= stat.size;
-      deleted += 1;
-      });
-    } catch { /* ignore */ }
-  }
-  return { deleted };
+    for (const t of oldestFirst) {
+      if (stats.totalBytes <= targetBytes) break;
+      try {
+        await enqueueBranchMutation(t.id, 'quota', async () => {
+          const p = threadPath(t.id);
+          const stat = await fs.stat(p);
+          await deleteThreadFile(t.id);
+          stats.totalBytes -= stat.size;
+          deleted += 1;
+        });
+      } catch { /* ignore */ }
+    }
+    return { deleted };
+  });
 }
 
 module.exports = {
