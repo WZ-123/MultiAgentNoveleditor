@@ -4,7 +4,7 @@ const repo=path.resolve(__dirname,'..'),output=process.env.MANA_INTERLEAVING_ART
 async function runStructureSearchUi(win){
  const data=require(path.join(repo,'src/main/store/novelData')),novels=require(path.join(repo,'src/main/store/novels')),bridge=require(path.join(repo,'src/main/lan/ipcBridge'));
  win.webContents.on('console-message',(_e,level,message)=>{if(level>=2)console.log('RENDERER',message);});
- const originalRead=data.readChapter; const originalSnapshot=data.readChapterWithMeta; const originalRevision=data.createChapterRevision,originalWrite=data.writeChapterWithMeta,originalSave=data.saveChapterWithRevision,originalDelete=data.deleteChapter; const evidence=[],controls=[];
+ const originalRead=data.readChapter; const originalSnapshot=data.readChapterWithMeta; const originalWrite=data.writeChapterWithMeta,originalSave=data.saveChapterWithRevision,originalWithRegisteredNovel=novels.withRegisteredNovel; const evidence=[],controls=[];
  const sleep=ms=>new Promise(r=>setTimeout(r,ms));
  const js=async(fn,...args)=>{const r=await win.webContents.executeJavaScript(`(async()=>{try{return {value:await (${fn.toString()})(...${JSON.stringify(args)})}}catch(e){return {error:e.stack}}})()`);if(r.error)throw Error(r.error);return r.value;};
  const wait=async(fn,label)=>{const end=Date.now()+18000;while(Date.now()<end){if(await fn())return;await sleep(60);}throw Error(label);};
@@ -54,14 +54,14 @@ async function runStructureSearchUi(win){
   assert.equal(await js(()=>window.__manaChapterEditorView?.state.doc.toString()),creatingDraft);assert.equal(await js(()=>!!document.querySelector('[data-testid="editor-save-conflict"]')),false);await shot('pending-recreation-refresh-keeps-typing');
   controls.push({id:'pending-local-recreation-refresh',deletedViaFileBridge:deletedSnapshot,formal:await originalSnapshot(oldList.dir,'chapter-003.md'),editor:creatingDraft});await writeResults();console.log('TEST_PASS pending local recreation and refresh preserve typing');data.saveChapterWithRevision=originalSave;
   let deleteEntered;const deletionReady=new Promise(r=>deleteEntered=r),deletionGate=new Promise(r=>releaseDelete=r);let deleteHeld=false;
-  data.deleteChapter=async(dir,name,...args)=>{const receipt=await originalDelete(dir,name,...args);if(dir===oldList.dir&&name==='chapter-001.md'&&!deleteHeld){deleteHeld=true;deleteEntered();await deletionGate;}return receipt;};
+  novels.withRegisteredNovel=async(id,operation,...args)=>{const receipt=await originalWithRegisteredNovel(id,operation,...args);if(id===oldList.id&&receipt?.deleted===true&&receipt.name==='chapter-001.md'&&!deleteHeld){deleteHeld=true;deleteEntered();await deletionGate;}return receipt;};
   await js(()=>{window.confirm=()=>true;});await js(()=>document.querySelector('[data-chapter-file="chapter-001.md"]').parentElement.querySelector('button[title="删除章节"]').click());await deletionReady;
   await js(()=>[...document.querySelectorAll('[data-section-id="s2"] button')].find(b=>b.textContent==='+章').click());
   await wait(()=>js(()=>!!document.querySelector('[data-chapter-file="chapter-004.md"]')),'concurrent new chapter');const concurrentDraft='删除回执期间新建的正文';await js(v=>{const e=window.__manaChapterEditorView;e.dispatch({changes:{from:0,to:e.state.doc.length,insert:v}});},concurrentDraft);
   await wait(async()=>(await originalSnapshot(oldList.dir,'chapter-004.md')).content===concurrentDraft,'new chapter formal before delete receipt');releaseDelete();await wait(()=>js(()=>!document.querySelector('[data-chapter-file="chapter-001.md"]')),'single delete reflected');await sleep(250);
   assert.equal(await js(()=>!!document.querySelector('[data-chapter-file="chapter-004.md"]')),true);assert.equal((await originalSnapshot(oldList.dir,'chapter-001.md')).exists,false);assert.equal((await originalSnapshot(oldList.dir,'chapter-004.md')).content,concurrentDraft);
   const singleDeleteMeta=JSON.parse(await fs.readFile(path.join(oldList.dir,'novel.json'),'utf8'));assert.equal(singleDeleteMeta.structure.volumes.flatMap(v=>v.sections.flatMap(s=>s.chapterFiles)).includes('chapter-004.md'),true);await shot('single-delete-receipt-preserves-new-chapter');
-  controls.push({id:'single-delete-late-receipt-keeps-concurrent-creation',formal:await originalSnapshot(oldList.dir,'chapter-004.md'),metadata:singleDeleteMeta});await writeResults();console.log('TEST_PASS late single-delete receipt preserves concurrent creation');data.deleteChapter=originalDelete;
+  controls.push({id:'single-delete-late-receipt-keeps-concurrent-creation',formal:await originalSnapshot(oldList.dir,'chapter-004.md'),metadata:singleDeleteMeta});await writeResults();console.log('TEST_PASS late single-delete receipt preserves concurrent creation');novels.withRegisteredNovel=originalWithRegisteredNovel;
 
 
 
@@ -102,6 +102,6 @@ async function runStructureSearchUi(win){
   assert.equal(finalEditor,'导航命中二');evidence.push({id:'RI-04',clickedOrder:['chapter-001.md','chapter-002.md'],beforeRelease:'导航命中二',afterRelease:finalEditor,formal:[await originalSnapshot(navigation.dir,'chapter-001.md'),await originalSnapshot(navigation.dir,'chapter-002.md')],fixed:finalEditor==='导航命中二'});await writeResults();console.log('TEST_PASS RI-04 latest search navigation wins');data.readChapterWithMeta=originalSnapshot;
   console.log('TEST_SUMMARY 4/4 fixed interleaving counterexamples passed, 0 failed');console.log('TEST_DONE');return {failed:0};
  }catch(e){await writeResults();await fs.writeFile(path.join(output,'failure.txt'),e.stack);await shot('probe-failure').catch(()=>{});throw e;}
- finally{releaseRead();releaseCreation();releaseDelete();data.deleteChapter=originalDelete;data.saveChapterWithRevision=originalSave;data.readChapter=originalRead;data.readChapterWithMeta=originalSnapshot;win.webContents.send=originalSend;}
+ finally{releaseRead();releaseCreation();releaseDelete();novels.withRegisteredNovel=originalWithRegisteredNovel;data.saveChapterWithRevision=originalSave;data.readChapter=originalRead;data.readChapterWithMeta=originalSnapshot;win.webContents.send=originalSend;}
 }
 module.exports={runStructureSearchUi};

@@ -393,6 +393,65 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
       await bounded(Promise.allSettled([committing, moving].filter(Boolean)), 'concurrent operation cleanup');
     }
   });
+  await test('desktop writes hold novel identity across directory moves and fail after deregistration', async () => {
+    const target = await novels.createNovel({ dir: path.join(root, 'desktop-write-move-old') });
+    const movedDir = path.join(root, 'desktop-write-move-new');
+    await data.writeStyleMemory(target.dir, '旧文风');
+    await fs.cp(target.dir, movedDir, { recursive: true });
+    let ready, release;
+    const entered = new Promise((resolve) => { ready = resolve; });
+    const pause = new Promise((resolve) => { release = resolve; });
+    const bounded = (promise, label) => {
+      let timer;
+      return Promise.race([
+        promise,
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out: ${label}`)), 2000); }),
+      ]).finally(() => clearTimeout(timer));
+    };
+    const originalWriteStyleMemory = data.writeStyleMemory;
+    data.writeStyleMemory = async (...args) => {
+      ready();
+      await pause;
+      return originalWriteStyleMemory(...args);
+    };
+    let editing, moving;
+    try {
+      editing = invoke('novel:writeStyleMemory', { id: target.id, text: '迁移前一稿' });
+      await bounded(entered, 'desktop write entry');
+      let moveSettled = false;
+      moving = novels.importExistingNovel(movedDir).then((result) => { moveSettled = true; return result; });
+      let timer;
+      const moveState = await Promise.race([
+        moving.then(() => 'settled', () => 'settled'),
+        new Promise((resolve) => { timer = setTimeout(() => resolve('blocked'), 50); }),
+      ]).finally(() => clearTimeout(timer));
+      assert.equal(moveState, 'blocked');
+      assert.equal(moveSettled, false);
+      assert.equal((await novels.getNovelById(target.id)).dir, target.dir);
+      release();
+      await bounded(editing, 'desktop write completion');
+      await bounded(moving, 'directory move completion');
+      assert.equal((await novels.getNovelById(target.id)).dir, movedDir);
+      assert.equal(await data.readStyleMemory(target.dir), '迁移前一稿');
+      assert.equal(await data.readStyleMemory(movedDir), '旧文风');
+
+      data.writeStyleMemory = originalWriteStyleMemory;
+      await invoke('novel:writeStyleMemory', { id: target.id, text: '迁移后二稿' });
+      assert.equal(await data.readStyleMemory(movedDir), '迁移后二稿');
+      assert.equal(await data.readStyleMemory(target.dir), '迁移前一稿');
+
+      await novels.removeFromRegistry(target.id);
+      await assert.rejects(
+        invoke('novel:writeStyleMemory', { id: target.id, text: '删除后不得写入' }),
+        new RegExp(`novel not found: ${target.id}`)
+      );
+      assert.equal(await data.readStyleMemory(movedDir), '迁移后二稿');
+    } finally {
+      release();
+      data.writeStyleMemory = originalWriteStyleMemory;
+      await bounded(Promise.allSettled([editing, moving].filter(Boolean)), 'concurrent desktop write cleanup');
+    }
+  });
   await test('offline replay edits the existing master outline and only the identified timeline event', async () => {
     const novel = await novels.createNovel({ dir: path.join(root, 'offline-legacy') });
     const { readResource } = require('../src/main/mcp/novelResources');

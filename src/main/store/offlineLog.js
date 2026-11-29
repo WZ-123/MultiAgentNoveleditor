@@ -242,9 +242,7 @@ async function _commitPendingEntry(novelId, entryId, entry) {
   const { hash } = require('../codex-runtime/contracts');
   const { prepareChanges } = require('../mcp/mutationService');
   const { readResource, writeResource, deleteResource } = require('../mcp/novelResources');
-  return novels.withProjectIdentity(novelId, async () => {
-    const target = await novels.getNovelById(novelId);
-    if (!target) throw new Error('offline target novel is missing');
+  return novels.withRegisteredNovel(novelId, async (target) => {
     // Logical offline changes use the same domain stores inside the shared
     // project transaction. They do not enter the independent writing queue.
     return require('./projectTransactions').transaction(target.dir, async () => {
@@ -265,7 +263,7 @@ async function _commitPendingEntry(novelId, entryId, entry) {
       if (current.sourceHash !== candidate.afterHash) throw new Error('offline storage readback mismatch');
       return { entryId, novelId, status: 'committed', resourceRef: change.resourceRef, afterHash: candidate.afterHash };
     }, { id: `offline-${entryId}`, fingerprint: hash(change) });
-  });
+  }, 'offline target novel is missing');
 }
 async function syncEntry(novelId, entryId) {
   if (!novelId) throw new Error('offline sync requires a bound novel');
