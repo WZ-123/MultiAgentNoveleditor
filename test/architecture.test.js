@@ -21,6 +21,15 @@ const path = require('node:path');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mana-module-boundaries-'));
 try {
   const sources = {
+    'package.json': JSON.stringify({
+      dependencies: {
+        '@scope/declared': '1.0.0',
+        'declared-package': '1.0.0',
+      },
+      devDependencies: {
+        json5: '2.2.3',
+      },
+    }),
     'main.js': "require('./src/main/host')",
     'preload.js': '',
     'src/main/first.js': 'const first = function (x) { return x + 1n; };',
@@ -28,8 +37,8 @@ try {
     'src/main/third.js': 'async function third(x) { return x + 1n; }',
     'src/main/arrow.js': 'const arrow = x => { return x + 1n; };',
     'mcp-server-entry.js': '',
-    'src/main/host.js': "require('@/domain/core.mjs'); require('../domain/core'); require('../domain/core.mjs')",
-    'src/domain/core.mjs': "import 'react/jsx-runtime'; import '../main/host.js'",
+    'src/main/host.js': "require('@/domain/core.mjs'); require('../domain/core'); require('../domain/core.mjs'); require('json5/lib/parse'); require('declared-package/subpath'); require('@scope/declared/subpath'); require('node:fs'); require('electron'); require('electron/main')",
+    'src/domain/core.mjs': "import 'react/jsx-runtime'; import 'undeclared-package/subpath'; import 'declared-package'; import '../main/host.js'",
     'src/app.jsx': "import '@/domain/core'; import 'node:fs'; import './main/host'; import './choice'; import './main/policy.json'; import '@/domain/schema'",
     'src/main/policy.json': '{}',
     'src/domain/schema.json': '[]',
@@ -57,6 +66,8 @@ try {
     'src/app.jsx → src/main/policy.json',
     'src/domain/core.mjs → react/jsx-runtime',
     'src/domain/core.mjs → src/main/host.js',
+    'src/domain/core.mjs → undeclared-package/subpath',
+    'src/main/host.js → json5/lib/parse',
     'src/main/host.js → missing ../domain/core',
     'src/main/host.js → missing @/domain/core.mjs',
   ]);

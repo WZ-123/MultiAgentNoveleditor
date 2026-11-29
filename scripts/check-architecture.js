@@ -102,6 +102,8 @@ function buildGraph(directory = projectRoot) {
   const root = fs.realpathSync(directory);
   const graph = new Map(productionFiles(root).map(file => [file, new Set()]));
   const violations = [];
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const runtimeDependencies = new Set(Object.keys(manifest.dependencies || {}));
   for (const [file, deps] of graph) {
     const owner = layer(file);
     const source = fs.readFileSync(path.join(root, file), 'utf8');
@@ -116,6 +118,10 @@ function buildGraph(directory = projectRoot) {
         const uiFramework = /^(?:react|react-dom|react-native|@heroui\/react)(?:\/|$)/u.test(name);
         if ((['domain', 'renderer'].includes(owner) && hostOnly) || (owner === 'domain' && uiFramework)) {
           violations.push(file + ' → ' + name);
+        } else if (['domain', 'host'].includes(owner) && !(owner === 'host' && hostOnly)) {
+          const parts = name.split('/');
+          const packageName = name.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
+          if (!runtimeDependencies.has(packageName)) violations.push(file + ' → ' + name);
         }
         continue;
       }
