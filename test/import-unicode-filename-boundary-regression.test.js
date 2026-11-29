@@ -13,11 +13,13 @@ async function run() {
     const { parseNovelFile } = require('../src/main/import/fileParser');
     const staging = require('../src/main/import/stagingProject');
     const source = path.join(root, '第01章 空格-月🌙-한글-日本語.txt');
-    fs.writeFileSync(source, '# 月下相逢\n\n莉音抬头。', 'utf8');
+    const sourceText = '# 月下相逢\n\n莉音抬头。';
+    fs.writeFileSync(source, sourceText, 'utf8');
     const parsed = await parseNovelFile(source);
-    assert.equal(parsed.chapters.length, 1);
-    assert.equal(parsed.chapters[0].title, '月下相逢');
+    assert.deepEqual(parsed.chapters, [{ title: '', content: sourceText, confident: false }]);
     const created = await staging.createStagingProject({ sourceFiles: [source], chapters: parsed.chapters, metadata: { title: 'Unicode 导入' } });
+    const rawChapterPath = path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging', created.importId, 'chapters', 'chapter-001.md');
+    assert.deepEqual(fs.readFileSync(rawChapterPath), Buffer.from(sourceText, 'utf8'));
     const restored = await staging.getStagingProject(created.importId);
     assert.deepEqual(restored.novelMeta.importMeta.sourceFiles, [source]);
     assert.equal(restored.chapters[0].title, '月下相逢');

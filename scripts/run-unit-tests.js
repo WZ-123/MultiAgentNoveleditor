@@ -58,6 +58,8 @@ const tests = [
   'test/character-card-parsing.test.js',
   'test/frontmatter-title-regression.test.js',
   'test/import-semantic-boundaries.test.js',
+  'test/import-zero-byte-boundary-regression.test.js',
+  'test/import-unicode-filename-boundary-regression.test.js',
   'test/import-conflict-disk-characters.test.js',
   'test/import-identity-review.test.js',
   'test/existing-chapter-scan.test.js',

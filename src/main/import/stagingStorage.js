@@ -200,14 +200,12 @@ async function getStagingProject(importId) {
     for (const f of files.sort()) {
       if (f.endsWith('.md')) {
         const content = await fs.readFile(path.join(np.chapters, f), 'utf8');
-        // An empty source file is represented by an intentionally blank Markdown
-        // heading (`# \n\n`).  Accept that heading as a real header as well:
-        // the former `\s+(.+)` parser missed it and surfaced the literal `#` as
-        // chapter body text when a staging project was reopened.
+        // A raw empty file and a blank Markdown heading (`# \n\n`) both have
+        // empty titles; nonempty untitled content keeps the filename fallback.
         const titleMatch = content.match(/^#[ \t]*(.*)\r?\n/);
         chapterFiles.push({
           fileName: f,
-          title: titleMatch ? titleMatch[1].trim() : f,
+          title: content === '' ? '' : titleMatch ? titleMatch[1].trim() : f,
           content: content.slice(titleMatch ? titleMatch[0].length : 0).trim(),
         });
       }
