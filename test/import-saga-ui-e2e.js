@@ -220,6 +220,14 @@ async function runImportSagaUiRegressionTest(mainWindow) {
         const button = (text) => text === '小说' ? document.querySelector('[data-testid="workspace-switcher-trigger"]') : [...document.querySelectorAll('button')].find((item) => visible(item) && item.textContent.includes(text));
         const wait = async (predicate, message) => { const start = Date.now(); while (Date.now() - start < 15000) { const found = predicate(); if (found) return found; await sleep(80); } throw new Error(message); };
         const click = async (text) => { const target = await wait(() => button(text) && !button(text).disabled && button(text), 'button unavailable: ' + text); target.click(); await sleep(150); };
+        const switchNovel = async (id, title) => {
+          await click('小说');
+          const row = await wait(() => { const item = document.querySelector('[data-novel-id=' + JSON.stringify(id) + ']'); return item && visible(item) && item; }, 'project row unavailable: ' + title);
+          const target = await wait(() => { const item = row.querySelector('[data-testid="switch-novel"]'); return item && visible(item) && !item.disabled && item; }, 'switch button unavailable: ' + title);
+          target.click();
+          await wait(() => !visible(row) && document.querySelector('[data-testid="workspace-switcher-trigger"]')?.textContent.includes(title), 'formal project switch did not finish: ' + title);
+          await sleep(150);
+        };
         const closeImport = async () => { const title = [...document.querySelectorAll('span')].find((item) => visible(item) && item.textContent === '导入外部小说'); title?.parentElement.parentElement.querySelector('button')?.click(); await wait(() => ![...document.querySelectorAll('span')].some((item) => visible(item) && item.textContent === '导入外部小说'), 'import panel did not close'); };
         ${code}
       })()`, true);
@@ -552,6 +560,66 @@ async function runImportSagaUiRegressionTest(mainWindow) {
     const pendingReceipt = await offlineApi.syncEntry(factNovel.id, pendingOffline.id);
     if (pendingReceipt.status !== 'committed') throw new Error('pending offline receipt missing');
     pass('IMPORT_UI12_pending_offline_preview_commits_full_payload_with_durable_receipt');
+
+    const scopedA = await offlineApi.appendEntry({ novelId: factNovel.id, type: 'style', action: 'save', targetName: '离线快照仅属甲项目', persistence: 'local_committed', payload: { content: '甲项目记录' } });
+    const scopedB = await offlineApi.appendEntry({ novelId: registered.id, type: 'character', action: 'save', targetName: '离线快照仅属乙项目', persistence: 'local_committed', payload: { content: '乙项目记录' } });
+    await flow(`
+      window.dispatchEvent(new Event('offline')); await window.mana.networkStatus.set('offline');
+      window.dispatchEvent(new Event('online'));
+      await wait(() => document.body.innerText.includes('离线快照仅属甲项目'), 'online snapshot for project A missing');
+      if (document.body.innerText.includes('离线快照仅属乙项目')) throw new Error('project A dialog contains project B data');
+      const dialog = button('确认保存记录')?.closest('.fixed.inset-0') || button('确认并提交待保存变更')?.closest('.fixed.inset-0');
+      window.__offlineScopedStale = { close: dialog?.querySelector('button'), confirm: button('确认保存记录') || button('确认并提交待保存变更') };
+      await window.mana.novel.open(${JSON.stringify(registered.id)});
+      await wait(() => document.querySelector('[data-testid="workspace-switcher-trigger"]')?.textContent.includes(${JSON.stringify(registered.title)}) && document.body.innerText.includes('离线快照仅属乙项目'), 'external project switch did not query project B');
+      if (document.body.innerText.includes('离线快照仅属甲项目')) throw new Error('project A data survived in project B dialog');
+      window.__offlineScopedStale.close?.click(); window.__offlineScopedStale.confirm?.click(); await sleep(250);
+      if (!document.body.innerText.includes('离线快照仅属乙项目') || !document.querySelector('[data-testid="workspace-switcher-trigger"]')?.textContent.includes(${JSON.stringify(registered.title)})) throw new Error('stale project A action closed project B dialog or changed the current project');
+      window.dispatchEvent(new Event('online')); await sleep(200);
+      if (!document.body.innerText.includes('离线快照仅属乙项目')) throw new Error('repeated online check replaced the current project snapshot');
+    `);
+    if (!(await offlineApi.listUnsyncedEntries(factNovel.id)).some(entry => entry.id === scopedA.id) || !(await offlineApi.listUnsyncedEntries(registered.id)).some(entry => entry.id === scopedB.id)) throw new Error('stale project A action changed offline records');
+    await screenshot('offline-project-scoped-switch');
+    pass('IMPORT_UI_OFFLINE_formal_switch_requeries_snapshot_and_stale_actions_cannot_close_next_project');
+
+    await flow(`
+      await click('稍后处理'); window.dispatchEvent(new Event('online')); window.dispatchEvent(new Event('online')); await sleep(250);
+      if (document.body.innerText.includes('检测到离线编辑记录')) throw new Error('repeated online checks revived a dismissed dialog');
+      await switchNovel(${JSON.stringify(factNovel.id)}, ${JSON.stringify(factNovel.title)});
+      await wait(() => document.body.innerText.includes('离线快照仅属甲项目'), 'switch back to project A did not load its own snapshot');
+      await window.mana.novel.close();
+      await wait(() => document.querySelector('[data-testid="workspace-switcher-trigger"]')?.textContent.includes('未选择小说'), 'workspace switcher did not show no selected novel');
+      await wait(() => !document.body.innerText.includes('检测到离线编辑记录'), 'closing the project did not dismiss the offline dialog');
+      window.dispatchEvent(new Event('offline')); await window.mana.networkStatus.set('offline'); await sleep(250);
+      window.dispatchEvent(new Event('online')); await sleep(250);
+      if (document.body.innerText.includes('检测到离线编辑记录') || document.body.innerText.includes('离线快照仅属甲项目') || document.body.innerText.includes('离线快照仅属乙项目')) throw new Error('online checks displayed records with no project open');
+    `);
+    if (!(await offlineApi.listUnsyncedEntries(factNovel.id)).some(entry => entry.id === scopedA.id) || !(await offlineApi.listUnsyncedEntries(registered.id)).some(entry => entry.id === scopedB.id)) throw new Error('online checks with no project open changed offline records');
+    await flow(`
+      await window.mana.novel.open(${JSON.stringify(factNovel.id)});
+      await wait(() => document.querySelector('[data-testid="workspace-switcher-trigger"]')?.textContent.includes(${JSON.stringify(factNovel.title)}) && document.body.innerText.includes('离线快照仅属甲项目'), 'reopened project A did not load its own snapshot');
+      window.dispatchEvent(new Event('offline')); await window.mana.networkStatus.set('offline');
+      await wait(() => !document.body.innerText.includes('检测到离线编辑记录'), 'offline event left a project dialog active');
+      window.dispatchEvent(new Event('online'));
+      await wait(() => document.body.innerText.includes('离线快照仅属甲项目'), 'online recovery did not create a fresh project A snapshot');
+      window.confirm = () => true; await click('丢弃');
+      await wait(() => !document.body.innerText.includes('检测到离线编辑记录'), 'project A discard did not close its own dialog');
+    `);
+    if ((await offlineApi.listUnsyncedEntries(factNovel.id)).some(entry => entry.id === scopedA.id)) throw new Error('project A discard did not remove its own record');
+    if (!(await offlineApi.listUnsyncedEntries(registered.id)).some(entry => entry.id === scopedB.id)) throw new Error('project A discard removed project B data');
+    await flow(`
+      await switchNovel(${JSON.stringify(registered.id)}, ${JSON.stringify(registered.title)});
+      await wait(() => document.body.innerText.includes('离线快照仅属乙项目'), 'project B snapshot missing before discard');
+      window.confirm = () => true; await click('丢弃');
+      await wait(() => !document.body.innerText.includes('检测到离线编辑记录'), 'project B discard did not close');
+      await switchNovel(${JSON.stringify(factNovel.id)}, ${JSON.stringify(factNovel.title)});
+      await wait(() => document.querySelector('[data-testid="workspace-switcher-trigger"]')?.textContent.includes(${JSON.stringify(factNovel.title)}), 'formal switch back to project A did not finish');
+      if (document.body.innerText.includes('检测到离线编辑记录')) throw new Error('empty project snapshot revived an old dialog');
+      delete window.__offlineScopedStale;
+    `);
+    if ((await offlineApi.listUnsyncedEntries(registered.id)).some(entry => entry.id === scopedB.id)) throw new Error('project B discard did not remove its own record');
+    pass('IMPORT_UI_OFFLINE_repeated_online_offline_and_discard_stay_bound_to_visible_project');
+
     const stagingApi = require(path.join(root, 'src/main/import/stagingStorage'));
     const runsApi = new (require(path.join(root, 'src/main/import/importRunStore')).ImportRunStore)();
     const promotionApi = require(path.join(root, 'src/main/import/promotionTransactions'));

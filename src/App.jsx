@@ -191,10 +191,8 @@ function App() {
   const [saveConflict, setSaveConflict] = useState(null);
   const structureDeletionRef = useRef(null);
 
-  // ---- Online/offline & sync dialog ----
+  // ---- Online/offline ----
   const [isOnline, setIsOnline] = useState(navigator.onLine);
-  const [showSyncDialog, setShowSyncDialog] = useState(false);
-  const [syncNovelId, setSyncNovelId] = useState(null);
 
   // ---- Import novel panel ----
   const [showImportPanel, setShowImportPanel] = useState(false);
@@ -562,27 +560,6 @@ function App() {
       window.removeEventListener('offline', onOffline);
     };
   }, []);
-
-  // When coming back online, check for unsynced offline entries
-  useEffect(() => {
-    if (!isOnline) return;
-    const mana = window.mana;
-    if (!mana?.offlineLog?.listUnsynced) return;
-    (async () => {
-      try {
-        // Get active novel id from mcp client via novel:active
-        const activeNovel = await mana.novel.active();
-        const novelId = activeNovel?.id || null;
-        const unsynced = await mana.offlineLog.listUnsynced(novelId);
-        if (unsynced && unsynced.length > 0) {
-          setSyncNovelId(novelId);
-          setShowSyncDialog(true);
-        }
-      } catch (err) {
-        console.error('[App] check unsynced failed', err);
-      }
-    })();
-  }, [isOnline]);
 
   const chapterEntries = useMemo(() => {
     const entries = [];
@@ -2848,11 +2825,13 @@ function App() {
         </div>
       )}
 
-      {showSyncDialog && (
-        <OfflineSyncDialog
-          novelId={syncNovelId}
-          onClose={() => setShowSyncDialog(false)}
-        />
+      {isOnline && activeNovelId && (
+        <React.Suspense fallback={null}>
+          <OfflineSyncDialog
+            key={activeNovelId}
+            novelId={activeNovelId}
+          />
+        </React.Suspense>
       )}
 
       {showImportPanel && (
