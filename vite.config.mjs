@@ -8,9 +8,8 @@ const root = path.dirname(fileURLToPath(import.meta.url))
 function manualChunks(id) {
   if (!id.includes('node_modules')) return undefined
   if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) return 'vendor-react'
-  if (id.includes('/@heroui/') || id.includes('/framer-motion/')) return 'vendor-ui'
+  if (id.includes('/@heroui/')) return 'vendor-ui'
   if (id.includes('/@codemirror/') || id.includes('/@lezer/')) return 'vendor-editor'
-  if (id.includes('/@xyflow/')) return 'vendor-flow'
   if (id.includes('/react-markdown/') || id.includes('/remark-') || id.includes('/micromark') || id.includes('/mdast-')) return 'vendor-markdown'
   if (id.includes('/diff-match-patch/')) return 'vendor-diff'
   return 'vendor-misc'
