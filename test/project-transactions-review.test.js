@@ -80,6 +80,88 @@ async function resolveAll(root, reviewId, overrides = {}) {
       assert.equal((await data.listCharacters(legacyEnrich)).length, 1);
       await assert.rejects(fs.access(path.join(legacyEnrich, 'characters/a:b.json')));
     });
+    await test('copied transaction histories reject old identities without blocking fresh edits', async () => {
+      const transactions = require('../src/main/store/projectTransactions');
+      const source = path.join(root, 'history-source');
+      const copy = path.join(root, 'history-copy');
+      const committedId = 'reviewed-history';
+      const rolledBackId = 'rolled-back-history';
+      const rolledBackFingerprint = 'rolled-back-fingerprint';
+      const document = path.join(source, 'document.txt');
+      ensureNovelLayout(source);
+      await fs.writeFile(document, 'before');
+      const originalPlan = {
+        id: committedId,
+        changes: [{
+          relative: 'document.txt',
+          before: 'before',
+          beforeHash: transactions.hash('before'),
+          after: 'reviewed'
+        }]
+      };
+      const originalReceipt = await transactions.commitPlan(source, originalPlan);
+      await assert.rejects(transactions.transaction(source, async () => {
+        await transactions.writeFile(path.join(source, 'rolled-back.txt'), 'discard');
+        throw new Error('intentional rollback');
+      }, { id: rolledBackId, fingerprint: rolledBackFingerprint }), /intentional rollback/);
+      const journalFile = (directory, id) => path.join(directory, '.mana', 'transactions', transactions.hash(id) + '.json');
+      const journalBytes = (directory) => Promise.all([committedId, rolledBackId].map((id) => fs.readFile(journalFile(directory, id))));
+      const originals = await journalBytes(source);
+      const committedFingerprint = JSON.parse(originals[0]).fingerprint;
+      await fs.cp(source, copy, { recursive: true });
+      await transactions.transaction(copy, async () => {
+        await transactions.writeFile(path.join(copy, 'fresh.txt'), 'copy fresh');
+      }, { id: 'copy-fresh' });
+      assert.equal(await fs.readFile(path.join(copy, 'fresh.txt'), 'utf8'), 'copy fresh');
+      assert.equal(await fs.readFile(document, 'utf8'), 'reviewed');
+      assert.deepEqual(await journalBytes(copy), originals);
+      assert.deepEqual(await journalBytes(source), originals);
+      assert.deepEqual(await transactions.commitPlan(source, originalPlan), originalReceipt);
+      await fs.writeFile(document, 'source changed');
+      assert.deepEqual(await transactions.commitPlan(source, originalPlan), originalReceipt);
+      await assert.rejects(transactions.commitPlan(source, {
+        ...originalPlan,
+        changes: [{ ...originalPlan.changes[0], after: 'different' }]
+      }), /transaction id reused with different content/);
+      assert.equal(await fs.readFile(document, 'utf8'), 'source changed');
+      assert.deepEqual(await journalBytes(source), originals);
+      const copyDocument = path.join(copy, 'document.txt');
+      let calls = 0;
+      const retryCommitted = () => transactions.transaction(copy, async () => {
+        calls += 1;
+        await transactions.writeFile(copyDocument, 'must not run');
+      }, { id: committedId, fingerprint: committedFingerprint });
+      await assert.rejects(retryCommitted(), /transaction identity mismatch/);
+      assert.equal(calls, 0);
+      await assert.rejects(transactions.committedReceipt(copy, originalPlan), (error) => {
+        assert.equal(error.code, 'recovery_required');
+        return true;
+      });
+      await assert.rejects(transactions.transaction(copy, async () => {
+        calls += 1;
+        await transactions.writeFile(copyDocument, 'must not run either');
+      }, { id: rolledBackId, fingerprint: rolledBackFingerprint }), /transaction identity mismatch/);
+      assert.equal(calls, 0);
+      assert.equal(await fs.readFile(copyDocument, 'utf8'), 'reviewed');
+      assert.deepEqual(await journalBytes(copy), originals);
+      assert.deepEqual(await journalBytes(source), originals);
+      const committedCopyJournal = journalFile(copy, committedId);
+      const windowsJournal = JSON.parse(await fs.readFile(committedCopyJournal, 'utf8'));
+      windowsJournal.root = 'C:\\history\\novel';
+      await fs.writeFile(committedCopyJournal, JSON.stringify(windowsJournal, null, 2) + '\n');
+      const windowsBytes = await fs.readFile(committedCopyJournal);
+      await assert.rejects(retryCommitted(), /transaction identity mismatch/);
+      await transactions.transaction(copy, async () => {
+        await transactions.writeFile(path.join(copy, 'windows-fresh.txt'), 'written');
+      }, { id: 'windows-fresh' });
+      assert.equal(await fs.readFile(path.join(copy, 'windows-fresh.txt'), 'utf8'), 'written');
+      assert.deepEqual(await fs.readFile(committedCopyJournal), windowsBytes);
+      assert.equal(await fs.readFile(document, 'utf8'), 'source changed');
+      assert.equal(await fs.readFile(copyDocument, 'utf8'), 'reviewed');
+      assert.deepEqual(await journalBytes(source), originals);
+      assert.deepEqual(await journalBytes(copy), [windowsBytes, originals[1]]);
+    });
+
     await test('reviewed UTF-8 plans compare exact bytes and preserve replacement characters and BOMs', async () => {
       const dir = path.join(root, 'exact-before-bytes'); ensureNovelLayout(dir);
       const file = path.join(dir, 'replacement.txt');
@@ -172,6 +254,66 @@ async function resolveAll(root, reviewId, overrides = {}) {
       await assert.rejects(reviews.finish(dir, review.id, true), { code: 'stale_import_review' });
       assert.equal((await data.readCharacter(dir, 'a')).age, '21');
     });
+    const makeInvalidJournalSource = async (transactions, name) => {
+      const directory = path.join(root, name); ensureNovelLayout(directory);
+      const document = path.join(directory, 'document.txt');
+      const options = { id: name + '-id', fingerprint: name + '-fingerprint' };
+      await fs.writeFile(document, 'before');
+      await transactions.transaction(directory, () => transactions.writeFile(document, 'after'), options);
+      const journalFile = path.join(directory, '.mana', 'transactions', transactions.hash(options.id) + '.json');
+      return { directory, document, options, journalFile };
+    };
+
+    await test('prepared and writing journals reject a fresh identity without recovering either root', async () => {
+      const transactions = require('../src/main/store/projectTransactions');
+      const source = await makeInvalidJournalSource(transactions, 'invalid-state-source');
+      const sourceJournal = await fs.readFile(source.journalFile);
+      for (const state of ['prepared', 'writing']) {
+        const directory = path.join(root, 'invalid-' + state);
+        await fs.cp(source.directory, directory, { recursive: true });
+        const document = path.join(directory, 'document.txt');
+        const journalFile = path.join(directory, '.mana', 'transactions', transactions.hash(source.options.id) + '.json');
+        const journal = JSON.parse(await fs.readFile(journalFile, 'utf8'));
+        journal.state = state;
+        journal.entries[0].state = state === 'prepared' ? 'intent' : 'applied';
+        await fs.writeFile(journalFile, JSON.stringify(journal));
+        const journalBytes = await fs.readFile(journalFile);
+        let called = false;
+        await assert.rejects(transactions.transaction(directory, async () => {
+          called = true;
+          await transactions.writeFile(document, 'unexpected');
+        }, { id: 'fresh-' + state, fingerprint: 'fresh-' + state }), /transaction identity mismatch/);
+        assert.equal(called, false);
+        assert.deepEqual(await fs.readFile(journalFile), journalBytes);
+        assert.equal(await fs.readFile(document, 'utf8'), 'after');
+        assert.equal(await fs.readFile(source.document, 'utf8'), 'after');
+        assert.deepEqual(await fs.readFile(source.journalFile), sourceJournal);
+      }
+    });
+
+    await test('committed journal with a malformed stored id rejects the same-id transaction unchanged', async () => {
+      const transactions = require('../src/main/store/projectTransactions');
+      const source = await makeInvalidJournalSource(transactions, 'malformed-id-source');
+      const directory = path.join(root, 'malformed-id-copy');
+      await fs.cp(source.directory, directory, { recursive: true });
+      const document = path.join(directory, 'document.txt');
+      const journalFile = path.join(directory, '.mana', 'transactions', transactions.hash(source.options.id) + '.json');
+      const journal = JSON.parse(await fs.readFile(journalFile, 'utf8'));
+      journal.root = await fs.realpath(directory);
+      journal.id = 'matches-neither-filename-nor-caller';
+      journal.state = 'committed';
+      await fs.writeFile(journalFile, JSON.stringify(journal));
+      const journalBytes = await fs.readFile(journalFile);
+      let called = false;
+      await assert.rejects(transactions.transaction(directory, async () => {
+        called = true;
+        await transactions.writeFile(document, 'unexpected');
+      }, source.options), /transaction identity mismatch/);
+      assert.equal(called, false);
+      assert.deepEqual(await fs.readFile(journalFile), journalBytes);
+      assert.equal(await fs.readFile(document, 'utf8'), 'after');
+    });
+
     await test('real process death after rename recovers before any ordinary save and exact-plan retry is idempotent', async () => {
       const dir = path.join(root, 'crash'); ensureNovelLayout(dir);
       await fs.writeFile(path.join(dir, 'a.txt'), 'old-a'); await fs.writeFile(path.join(dir, 'b.txt'), 'old-b');

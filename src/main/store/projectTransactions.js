@@ -62,8 +62,20 @@ async function recover(root) {
     const journal = path.join(root, '.mana', 'transactions', name);
     await assertContainedFile(root, journal);
     const tx = JSON.parse(await fs.readFile(journal, 'utf8'));
-    if (tx.root !== root || !Array.isArray(tx.entries)) throw new Error('transaction identity mismatch');
-    if (!['committed', 'rolled_back'].includes(tx.state)) await rollback(tx);
+    if (
+      !Array.isArray(tx.entries) ||
+      typeof tx.root !== 'string' ||
+      !(path.posix.isAbsolute(tx.root) || path.win32.isAbsolute(tx.root)) ||
+      typeof tx.id !== 'string' ||
+      !tx.id ||
+      name !== `${hash(tx.id)}.json`
+    ) {
+      throw new Error('transaction identity mismatch');
+    }
+    const closed = ['committed', 'rolled_back'].includes(tx.state);
+    if (closed) continue;
+    if (tx.root !== root) throw new Error('transaction identity mismatch');
+    await rollback(tx);
   }
 }
 async function locked(root, fn) {
@@ -98,6 +110,7 @@ async function transaction(root, fn, options = {}) {
     if (previous) {
       const old = JSON.parse(previous);
       if (old.fingerprint !== tx.fingerprint) throw new Error('transaction id reused with different content');
+      if (old.root !== tx.root || old.id !== tx.id) throw new Error('transaction identity mismatch');
       if (old.state === 'committed') return old.result;
     }
     return context.run(tx, async () => {
