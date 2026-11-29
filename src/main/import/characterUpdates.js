@@ -19,7 +19,7 @@ function mergeEdited(base, candidate, current, location = '', conflicts = []) {
   conflicts.push({ field: location, base, candidate, current });
   return current;
 }
-async function prepareRegeneration(root, extract, fullText) {
+async function prepareRegeneration(root, extract, fullText, publishReview) {
   const captured = await require('../store/projectTransactions').transaction(root, async () => {
   const initial = await data.listCharacters(root);
   const files = (await fs.readdir(path.join(root, 'characters'))).filter((file) => file.endsWith('.json') && !file.endsWith('.memory.json')).sort();
@@ -59,8 +59,9 @@ async function prepareRegeneration(root, extract, fullText) {
   }
   // An omitted or same-named extraction is not authorization to delete a card.
   // Existing IDs not explicitly represented by candidates remain intact.
-  const review = await require('./reviewStore').create(root, { kind: 'regeneration', candidates, files, sourceBaselines: baselines, fields: require('./reviewStore').fieldsForChanges(changes),
+  const publish = () => require('./reviewStore').create(root, { kind: 'regeneration', candidates, files, sourceBaselines: baselines, fields: require('./reviewStore').fieldsForChanges(changes),
     plan: { changes, state: 'prepared' } });
+  const review = publishReview ? await publishReview(publish) : await publish();
   return { ...review, reviewId: review.id, characters: candidates.length, removed: changes.filter((c) => c.after === null).length, needReview: true };
 }
 async function commitRegeneration(root, id, approved) {

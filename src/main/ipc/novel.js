@@ -71,6 +71,13 @@ function safeIpc(handler) {
   };
 }
 
+function publishAtCapturedRoot(id, root, operation, movedError) {
+  return novelsStore.withRegisteredNovel(id, target => {
+    if (target.dir !== root) throw new Error(movedError);
+    return operation();
+  });
+}
+
 async function maybeLogOffline({ type, action, targetId, targetName, payload, novelId }) {
   if (!networkStatus.isOffline()) return;
   try {
@@ -432,10 +439,12 @@ function registerNovelIpc() {
       const result = await require('../import/styleRegeneration').prepare(np.root, {
         chapterNames: options.chapterNames, coverage:options.coverage,
         onProgress: notify,
-        publishReview: operation => novelsStore.withRegisteredNovel(id, async (target) => {
-          if (target.dir !== np.root) throw new Error('总结期间项目位置已变化，请重新打开后总结');
-          return operation();
-        }),
+        publishReview: operation => publishAtCapturedRoot(
+          id,
+          np.root,
+          operation,
+          '总结期间项目位置已变化，请重新打开后总结'
+        ),
       });
       notify({ state: 'review', reviewId: result.reviewId });
       return result;
@@ -524,7 +533,12 @@ function registerNovelIpc() {
     );
     await progressQueue;
 
-    const saved = await characterUpdates.saveEnrichment(np.root, characters, enriched, { runId: resolvedRunId, abortSignal: controller.signal });
+    const saved = await publishAtCapturedRoot(
+      id,
+      np.root,
+      () => characterUpdates.saveEnrichment(np.root, characters, enriched, { runId: resolvedRunId, abortSignal: controller.signal }),
+      '角色补全期间项目位置已变化，请重新打开后补全'
+    );
     const written = saved.written;
 
     await eventBus.emit({
@@ -566,7 +580,9 @@ function registerNovelIpc() {
       return { needConfirm: true, wordCount, wordCountWan, isLong: wordCount > 100000 };
     }
 
-    return { ...await characterUpdates.prepareRegeneration(np.root, extractCharacters, fullText), wordCount, wordCountWan };
+    return { ...await characterUpdates.prepareRegeneration(np.root, extractCharacters, fullText, operation =>
+      publishAtCapturedRoot(id, np.root, operation, '角色重建期间项目位置已变化，请重新打开后重建')
+    ), wordCount, wordCountWan };
   }));
 
   // ---- Search across novel project ----

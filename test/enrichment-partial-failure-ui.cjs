@@ -10,7 +10,7 @@ async function runStructureSearchUi(win) {
   const js = async (fn, ...args) => win.webContents.executeJavaScript(`(${fn.toString()})(...${JSON.stringify(args)})`);
   const wait = async (fn, label) => { const end = Date.now() + 20000; while (Date.now() < end) { if (await fn()) return; await sleep(60); } throw Error(label); };
   const click = async selector => { await wait(() => js(s => !!document.querySelector(s), selector), 'missing ' + selector); await js(s => document.querySelector(s).click(), selector); };
-  const clickText = async text => { await wait(() => js(t => [...document.querySelectorAll('button')].some(b => b.textContent.trim() === t), text), 'missing ' + text); await js(t => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === t).click(), text); };
+  const clickText = async text => { await wait(() => js(t => [...document.querySelectorAll('button')].some(b => b.textContent.trim() === t && !b.disabled), text), 'missing ' + text); await js(t => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === t).click(), text); };
   const reload = () => new Promise(resolve => { win.webContents.once('did-finish-load', resolve); win.webContents.reload(); });
   const shot = async name => { await sleep(700); await win.capturePage(); await sleep(150); await fs.writeFile(path.join(output, name + '.png'), (await win.capturePage()).toPNG()); };
   try {
