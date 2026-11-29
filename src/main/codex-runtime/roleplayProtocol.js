@@ -1,8 +1,8 @@
 'use strict';
 const crypto=require('node:crypto');
 const {contractError}=require('./contracts');
-const object=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
-const string={type:'string'},bool={type:'boolean'},array=items=>({type:'array',items});
+const {strictObject:object,arrayOf:array}=require('./structuredOutputSchema');
+const string={type:'string'},bool={type:'boolean'};
 const choice=values=>({type:'string',enum:values.length?values:['__none__']});
 const refs=values=>({...array(choice(values)),...(!values.length?{maxItems:0}:{})});
 const fail=(code,message,details)=>{throw contractError(message,code,details);};

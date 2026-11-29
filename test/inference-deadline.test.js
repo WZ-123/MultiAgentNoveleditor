@@ -1,6 +1,35 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const policy=require('../src/main/codex-runtime/inferencePolicy');
+const {strictObject,arrayOf}=require('../src/main/codex-runtime/structuredOutputSchema');
+const roleplayProtocol=require('../src/main/codex-runtime/roleplayProtocol');
+
+test('structured output schemas are strict, fresh, and shared with roleplay protocol',()=>{
+  const properties={zeta:{type:'string'},alpha:{type:'integer'}};
+  const schema=strictObject(properties);
+  assert.equal(schema.type,'object');
+  assert.deepEqual(Object.keys(schema),['type','properties','required','additionalProperties']);
+  assert.equal(schema.properties,properties);
+  assert.equal(schema.additionalProperties,false);
+  assert.deepEqual(schema.required,['zeta','alpha']);
+  const next=strictObject(properties);
+  assert.notEqual(next,schema);
+  assert.notEqual(next.required,schema.required);
+  const items={type:'string'};
+  const arraySchema=arrayOf(items);
+  assert.equal(arraySchema.type,'array');
+  assert.deepEqual(Object.keys(arraySchema),['type','items']);
+  assert.equal(arraySchema.items,items);
+  assert.equal(roleplayProtocol.object,strictObject);
+  assert.equal(roleplayProtocol.array,arrayOf);
+});
+
+test('structured output schema helpers have no duplicate implementations',()=>{
+  const groups=require('../scripts/check-architecture').duplicateFunctions();
+  for(const group of groups){
+    assert.equal(group.some(({file,name})=>file==='src/main/codex-runtime/structuredOutputSchema.js'&&(name==='strictObject'||name==='arrayOf')),false);
+  }
+});
 test('new custom-provider tasks leave the single retry to the host without redefining reserved subscription providers',async()=>{
  const {CodexSessionService}=require('../src/main/codex-runtime/codexSessionService'),service={},base={connection:{kind:'api',templateId:'kimi-coding',name:'fixture',baseUrl:'https://api.kimi.com/coding/v1',auth:{mode:'bearer'}},model:{id:'k3.1-pro'}};
  for(const version of [undefined,1]){

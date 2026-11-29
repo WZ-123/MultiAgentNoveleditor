@@ -23,9 +23,8 @@ const {resolveRoleplayProfile}=require('../../domain/roleplayProfiles.mjs');
 // Advance only after the technical and quality comparison receipts are read.
 const DEFAULT_CREATION_PROTOCOL_VERSION=1;
 const { strictCloneJson: clone } = require('../../domain/json.mjs');
-const object=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
+const {strictObject:object,arrayOf:array}=require('./structuredOutputSchema');
 const string={type:'string'};
-const array=items=>({type:'array',items});
 const bool={type:'boolean'};
 const categories=['factsKnown','emotionalMemory','relationshipDeltas','unresolvedIntentions','privateMisbeliefs'];
 const memoryChecks=Object.freeze({

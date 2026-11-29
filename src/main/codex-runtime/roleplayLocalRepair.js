@@ -1,6 +1,6 @@
 'use strict';
 const { strictCloneJson: clone } = require('../../domain/json.mjs');
-const object=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
+const {strictObject:object}=require('./structuredOutputSchema');
 const routingSchema=object({route:{type:'string',enum:['local_expression','replay']},reason:{type:'string'}});
 const routingInstructionsV7='你核对一个角色自己的未发布提案是否只需局部表达修正。依据actorPacket、previousProposal及ownReview中的实际修订目标；不能忽略核验指出的错误，只重新评价旧提案本身是否合理。ownReview是核验给路由器的意见，不是人物的新知识，也不直接交给人物。只有措辞过度具体化、重复或表达错误，且修正不改变关键动作、结果、选择、意图、已知信息和人物关系时返回local_expression。改变是否说谎、发言透露的信息、行动目标或策略属于replay；需要新增个人指导、增加新见闻、修正已发生事实或无法判断时也返回replay。reason仅简短结论，不输出推理过程。';
 const routingInstructions='你核对一个角色自己的未发布提案是否只需局部表达修正。只依据actorPacket和previousProposal，不知道全局剧情。只有措辞过度具体化、重复或表达错误，且修正不改变关键动作、结果、选择、意图、已知信息和人物关系时返回local_expression。需要改变关键行为、增加新见闻、修正已发生事实或无法判断时返回replay。reason仅简短结论，不输出推理过程。';

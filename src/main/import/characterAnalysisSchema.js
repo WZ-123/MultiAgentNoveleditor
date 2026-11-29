@@ -1,8 +1,7 @@
 'use strict';
 // Native structured output keeps large character patches valid JSON. Evidence and
 // identity decisions still undergo the same source/host checks and human review.
-const object=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
-const array=items=>({type:'array',items});
+const {strictObject:object,arrayOf:array}=require('../codex-runtime/structuredOutputSchema');
 const string={type:'string'},integer={type:'integer'},nullableString={anyOf:[string,{type:'null'}]};
 const ranges=array(array(integer)),evidence=object({ranges});
 const fields=['name','aliases','gender','age','role','appearance','personality','background','quotes','relationships','storyArc','protagonist','sourceWork','originalName'];

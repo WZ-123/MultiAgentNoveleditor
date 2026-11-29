@@ -7,7 +7,7 @@ const {contractError}=require('./contracts');
 const version=2;
 const kinds=['respond','attempt','accept','decline','delegate','wait','withdraw','read'];
 const dependencies=['none','other_response','external_result','chosen_wait'];
-const object=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
+const {strictObject:object}=require('./structuredOutputSchema');
 const string={type:'string'};
 const fail=message=>{throw contractError(message,'roleplay_response_invalid');};
 const enabled=s=>s?.protocolVersion===7&&[1,2].includes(s.agencyVersion);

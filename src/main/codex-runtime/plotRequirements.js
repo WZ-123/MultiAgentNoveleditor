@@ -2,8 +2,8 @@
 // A source-bound contract shared by the chat handoff, director and writer.
 // Interpretation belongs to the model; offsets, identities and versions to host.
 const {contractError}=require('./contracts');
-const object=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
-const string={type:'string'},array=items=>({type:'array',items});
+const {strictObject:object,arrayOf:array}=require('./structuredOutputSchema');
+const string={type:'string'};
 const kinds=['background','behavior','result','psychology','plan','relationship','order','prohibition','open'];
 const memoryDelivery=object({policy:{type:'string',enum:['update','preserve','unspecified']},sourceIndex:{type:'integer',minimum:0},quote:string,occurrence:{type:'integer',minimum:0}});
 const schema=object({delivery:object({memory:memoryDelivery}),requirements:array(object({key:string,sourceIndex:{type:'integer',minimum:0},quote:string,occurrence:{type:'integer',minimum:0},subjectRefs:array(string),objectRefs:array(string),kind:{type:'string',enum:kinds},meaning:string,condition:string,timeScope:string,sceneScope:string,strength:{type:'string',enum:['must','direction','suggestion','open']},temporal:{type:'string',enum:['established','current','future','unspecified'],description:'established: past events/background only; current: the author explicitly specifies this character state at the present/opening of the requested scene; future: a later action or outcome. Past feelings do not imply current feelings. Keep conditions.'},authority:{type:'string',enum:['author','character_wish']},dependencies:array(string),conflicts:array(string)}))});

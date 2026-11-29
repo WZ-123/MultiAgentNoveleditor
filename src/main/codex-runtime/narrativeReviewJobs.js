@@ -120,7 +120,7 @@ async function requestReview(run,entry,{signal,timeoutMs=REVIEW_RENDEZVOUS_TIMEO
   throw Object.assign(new Error('语义审查没有返回结果；本版本不自动重试'),{code:'narrative_review_timeout'});
 }
 
-const object=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
+const {strictObject:object}=require('./structuredOutputSchema');
 const array=(items,minItems=0)=>({type:'array',items,minItems});
 const string={type:'string'};
 function makeReviewSchema(bundle) {

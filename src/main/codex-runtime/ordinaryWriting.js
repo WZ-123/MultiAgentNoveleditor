@@ -3,9 +3,8 @@ const {MAX_PATCH_RESOURCES}=require('./limits');
 
 // The ordinary chat entrance uses the same preparation adapter as every other
 // caller. This module only describes its input, never executes or saves prose.
-const object = properties => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
+const {strictObject:object,arrayOf:array}=require('./structuredOutputSchema');
 const string = { type: 'string' };
-const array = items => ({ type: 'array', items });
 const memoryEntry = object({ summary: string });
 const schema = object({
   participantCharacterRefs: array(string),

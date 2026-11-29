@@ -1,5 +1,7 @@
 'use strict';
 const VERSION=2;
+const strictObject=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
+const arrayOf=items=>({type:'array',items});
 // Runtime reference membership remains authoritative in the caller's ORIGINAL
 // schema. Avoid compiling a new wire grammar for each random event/binding ID.
 const volatile=/(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b[0-9a-f]{64}\b)/iu;
@@ -58,4 +60,4 @@ function shapeErrors(value,schema,path='$'){
  }
  return errors;
 }
-module.exports={VERSION,forRoute,references,referenceErrors,promptMode,shapeErrors};
+module.exports={VERSION,strictObject,arrayOf,forRoute,references,referenceErrors,promptMode,shapeErrors};

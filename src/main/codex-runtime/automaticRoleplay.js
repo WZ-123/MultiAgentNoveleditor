@@ -8,7 +8,7 @@ const version=4;
 const narrative=require('./narrativeState'),narrativeRuntime=require('./narrativeRuntime');
 function actorName(actor){try{return JSON.parse(actor.card.content).name||actor.characterRef;}catch{return actor.characterRef;}}
 const {jsonDigest:digest}=require('../jsonDigest');
-const object=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
+const {strictObject:object}=require('./structuredOutputSchema');
 function replaySceneScopes(scene,index){
  const number=index+1,digits='零一二三四五六七八九';
  const scopes=['','本场','本场景','这场','当前场','当前场景','当前小剧场','本小剧场',scene.id,scene.requestQuote,`第${number}场`,`第${number}个小剧场`];
