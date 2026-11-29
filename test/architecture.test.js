@@ -36,6 +36,8 @@ try {
     'src/main/second.js': 'function second(x) { /* same */ return x + 1n; }',
     'src/main/third.js': 'async function third(x) { return x + 1n; }',
     'src/main/arrow.js': 'const arrow = x => { return x + 1n; };',
+    'src/main/persisted-first.js': 'const fingerprint = x => x + 1n;',
+    'src/main/persisted-second.js': 'const fingerprint = x => x + 1n; const variant = x => x + 2n;',
     'mcp-server-entry.js': '',
     'src/main/host.js': "require('@/domain/core.mjs'); require('../domain/core'); require('../domain/core.mjs'); require('json5/lib/parse'); require('declared-package/subpath'); require('@scope/declared/subpath'); require('node:fs'); require('electron'); require('electron/main')",
     'src/domain/core.mjs': "import 'react/jsx-runtime'; import 'undeclared-package/subpath'; import 'declared-package'; import '../main/host.js'",
@@ -51,9 +53,15 @@ try {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, content);
   }
-  assert.deepEqual(duplicateFunctions(root), [[
-    { file: 'src/main/first.js', name: 'first' }, { file: 'src/main/second.js', name: 'second' },
-  ]]);
+  assert.deepEqual(duplicateFunctions(root), [
+    [
+      { file: 'src/main/first.js', name: 'first' }, { file: 'src/main/second.js', name: 'second' },
+    ],
+    [
+      { file: 'src/main/persisted-first.js', name: 'fingerprint' },
+      { file: 'src/main/persisted-second.js', name: 'fingerprint' },
+    ],
+  ]);
   const { graph, violations } = buildGraph(root);
   assert.ok(graph.get('src/app.jsx').has('src/domain/core.mjs'));
   assert.ok(graph.get('src/app.jsx').has('src/domain/schema.json'));

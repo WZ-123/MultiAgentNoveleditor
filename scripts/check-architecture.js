@@ -84,7 +84,7 @@ function duplicateFunctions(directory = projectRoot) {
     const code = fs.readFileSync(path.join(directory, file), 'utf8');
     visitSource(code, file, (node, parent) => {
       if (!['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type)
-          || node.body.type !== 'BlockStatement') return;
+          || (node.type !== 'ArrowFunctionExpression' && node.body.type !== 'BlockStatement')) return;
       const name = node.id?.name || (parent?.type === 'VariableDeclarator' ? parent.id?.name : parent?.key?.name);
       if (!name) return;
       const key = JSON.stringify([node.type === 'ArrowFunctionExpression', node.async, Boolean(node.generator), node.params, node.body], (field, value) => {
