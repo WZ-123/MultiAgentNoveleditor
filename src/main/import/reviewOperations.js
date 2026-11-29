@@ -33,7 +33,7 @@ function unique(values) {
   return keys;
 }
 function bindFields(changes, fields) {
-  const operationId = (relative, binding) => require('node:crypto').createHash('sha256').update(JSON.stringify([relative, binding.collection, binding.entityKey])).digest('hex');
+  const operationId = (relative, binding) => require('../jsonDigest').jsonDigest([relative, binding.collection, binding.entityKey]);
   return fields.map((field) => {
     if (field.binding) return { ...field, binding: { ...field.binding, operationId: field.binding.operationId || operationId(field.relative, field.binding) } };
     const change = changes.find((c) => c.relative === field.relative);

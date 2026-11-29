@@ -4,7 +4,8 @@ const crypto = require('node:crypto');
 const { readResource } = require('../mcp/novelResources');
 const { narrativeReviewInstructions } = require('./executionPrinciples');
 const { requiresRoleplayCandidate } = require('./writingScope');
-const { buildBundle, digest, makeReviewSchema, pendingReviewJobs, resolveReview, reviewInput } = require('./narrativeReviewJobs');
+const { buildBundle, makeReviewSchema, pendingReviewJobs, resolveReview, reviewInput } = require('./narrativeReviewJobs');
+const { jsonDigest: digest } = require('../jsonDigest');
 
 async function sourcesCurrent(bundle,entry) {
   return (await Promise.all(bundle.sources.map(async source=>{

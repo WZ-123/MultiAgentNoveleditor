@@ -15,7 +15,7 @@ const {reviewTargets}=require('./reviewLedger');
 const {narrativeReviewInstructions}=require('./executionPrinciples');
 
 const directory=()=>path.join(paths().root,'narrative-review-jobs');
-const digest=value=>crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const {jsonDigest:digest}=require('../jsonDigest');
 function readableSources(sources){return sources.map(source=>source.kind==='style'?{...source,...require('../import/styleProfile').contextProfile(source.content)}:source);}
 function citationCatalogue(sources) {
   const citations=[];

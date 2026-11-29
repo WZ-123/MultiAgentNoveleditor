@@ -1,5 +1,5 @@
 'use strict';
-const crypto=require('node:crypto');
+const {jsonDigest}=require('../jsonDigest');
 const VERSION=1;
 const low=new Set(['roleplay_requirements','roleplay_setup','roleplay_setup_personal','roleplay_memory','roleplay_memory_guidance','automatic_interaction_plan']);
 function resolve(route,{purpose,taskPhase}={}){
@@ -11,6 +11,6 @@ function resolve(route,{purpose,taskPhase}={}){
  const preferences=light?['low','minimal','none','medium','high']:['high','medium','low','minimal','none'];
  const effort=preferences.find(e=>supported.includes(e));
  if(!effort||effort===route.reasoningEffort)return route;
- return {...route,runtimeFingerprint:route.runtimeFingerprint||route.fingerprint,reasoningEffort:effort,fingerprint:crypto.createHash('sha256').update(JSON.stringify({base:route.fingerprint,policy:VERSION,effort})).digest('hex')};
+ return {...route,runtimeFingerprint:route.runtimeFingerprint||route.fingerprint,reasoningEffort:effort,fingerprint:jsonDigest({base:route.fingerprint,policy:VERSION,effort})};
 }
 module.exports={VERSION,resolve};

@@ -1,5 +1,5 @@
 'use strict';
-const crypto=require('node:crypto');
+const {jsonDigest}=require('../jsonDigest');
 function retire(s,shouldRetire,childDeliveryIds=[]){
  const receipts=s.sourceDeliveries||[];
  const retired=new Set([...childDeliveryIds,...receipts.filter(shouldRetire).map(receipt=>receipt.id)]);
@@ -23,7 +23,7 @@ function record(s,run,documents,execution){
  for(const document of documents||[]){
   if(document.exists===false||typeof document.content!=='string'||!document.hash)continue;
   const source={...document,mode:'content',offset:document.offset||0};
-  const key=crypto.createHash('sha256').update(JSON.stringify([source.resourceRef,source.hash,source.offset,source.content])).digest('hex');
+  const key=jsonDigest([source.resourceRef,source.hash,source.offset,source.content]);
   if(s.sourceDeliveries.some(item=>item.deliveryKey===key))continue;
   s.sourceDeliveries.push({id:'roleplay-source:'+s.id+':'+key,deliveryKey:key,type:'roleplaySourceDelivery',origin:'host',executionRunId:id,threadId:execution.threadId,turnId:execution.turnId,modelId:execution.modelId||null,reasoningEffort:execution.reasoningEffort||null,status:'completed',result:{structuredContent:structuredClone(source)}});
  }

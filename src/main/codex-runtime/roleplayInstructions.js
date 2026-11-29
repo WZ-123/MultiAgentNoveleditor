@@ -1,6 +1,6 @@
 'use strict';
 
-const { createHash } = require('node:crypto');
+const { jsonDigest } = require('../jsonDigest');
 const { roleplayProfileInstructions } = require('../../domain/roleplayProfiles.mjs');
 const actionBeats = require('./roleplayActionBeats');
 const agency = require('./roleplayAgency');
@@ -18,7 +18,7 @@ function instructionSnapshot(session, promptVersion = session.protocolVersion) {
       + agency.instructionSuffix(session, identity) + dependencies.instructionSuffix(session, identity);
     snapshot[identity] = agency.prompt(session, identity, combined);
   }
-  const instructionVersion = createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+  const instructionVersion = jsonDigest(snapshot);
   return { instructionSnapshot: snapshot, instructionVersion };
 }
 

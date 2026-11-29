@@ -33,7 +33,7 @@ const { getAuthorization, revokeAuthorization, setAuthorization, withAuthorizati
 const { getProgress, saveProgress } = require('./writingProgress');
 const { assertSelectionChange, evidenceForNativeChanges, isAuthorizedProseAppend, nativeChangeFingerprint } = require('./nativeChangePolicy');
 
-function digest(value) { return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
+const { jsonDigest: digest } = require('../jsonDigest');
 function requiresNativeFunctionTools(route) {
   if (route.connection.kind === 'codexSubscription') return false;
   const templateId = route.connection.templateId === 'generic' || !route.connection.templateId

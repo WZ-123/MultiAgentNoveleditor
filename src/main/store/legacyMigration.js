@@ -3,7 +3,7 @@
 // One global browser source has one explicit destination. The source snapshot
 // survives failures; project bytes and its receipt commit in one transaction.
 const path = require('node:path');
-const { createHash } = require('node:crypto');
+const { jsonDigest } = require('../jsonDigest');
 const { paths } = require('./paths');
 const { readJson, writeJson } = require('./jsonStore');
 const storage = require('./projectTransactions');
@@ -38,13 +38,13 @@ async function importLegacy({ novelId, source, confirmed, resume = false }) {
     const stored = await readJson(claimFile, missing);
     let claim = stored === missing ? null : stored;
     if (stored !== missing && (!claim || !['selected', 'completed'].includes(claim.state) || !claim.novelId || !claim.targetDir || !claim.source
-      || createHash('sha256').update(JSON.stringify(claim.source)).digest('hex') !== claim.digest)) throw new Error('旧缓存迁移记录损坏，已停止以保留现场');
+      || jsonDigest(claim.source) !== claim.digest)) throw new Error('旧缓存迁移记录损坏，已停止以保留现场');
     if (resume) {
       if (!claim || claim.novelId !== novelId) throw new Error('此作品没有已选定的旧缓存迁移');
       source = claim.source;
     }
     const plan = sourcePlan(source);
-    const digest = createHash('sha256').update(JSON.stringify(source)).digest('hex');
+    const digest = jsonDigest(source);
     if (claim && (claim.novelId !== novelId || claim.digest !== digest)) throw new Error('此旧缓存已绑定其他作品或来源已改变；请先核对原迁移记录');
     const np = await novels.pathsFor(novelId);
     if (claim && claim.targetDir !== storage.canonicalRoot(np.root)) throw new Error('迁移目标目录已变化，需要核对原记录');

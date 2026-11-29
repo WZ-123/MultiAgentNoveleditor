@@ -5,6 +5,7 @@ const { cloneJson: clone } = require('../../domain/json.mjs');
 const { createSerialQueue } = require('../store/serialQueue');
 
 const crypto = require('node:crypto');
+const { jsonDigest } = require('../jsonDigest');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { paths } = require('../store/paths');
@@ -438,7 +439,7 @@ async function connectionRoute(connectionId, modelId) {
   if (!connection || !model || model.availability !== 'available') { const error = new Error('尚未配置可用的 Responses 连接'); error.code = 'responses_provider_required'; throw error; }
   if (connection.kind === 'codexSubscription') {
     const effort = connectionId ? null : state.activeSelection?.reasoningEffort ?? null;
-    const fingerprint = crypto.createHash('sha256').update(JSON.stringify({ kind: connection.kind, connection: connection.id, model: model.id, effort, revision: state.revision })).digest('hex');
+    const fingerprint = jsonDigest({ kind: connection.kind, connection: connection.id, model: model.id, effort, revision: state.revision });
     return { connection: clone(connection), model: clone(model), reasoningEffort: effort, apiKey: '', credentialRevision: null, fingerprint, modelProvider: 'openai' };
   }
   assertRuntimeCompatible(connection);
@@ -446,7 +447,7 @@ async function connectionRoute(connectionId, modelId) {
   const secret = credential ? await secrets.getSecretStatus(credential.secretRef) : null;
   if (!secret?.readable || !secret.value) { const error = new Error(`Responses 连接「${connection.name}」缺少可读取的 API Key`); error.code = 'responses_provider_required'; throw error; }
   const effort = connectionId ? null : state.activeSelection?.reasoningEffort ?? null;
-  const fingerprint = crypto.createHash('sha256').update(JSON.stringify({ connection, model: model.id, effort, secretRevision: secret.revision })).digest('hex');
+  const fingerprint = jsonDigest({ connection, model: model.id, effort, secretRevision: secret.revision });
   return { connection: clone(connection), model: clone(model), reasoningEffort: effort, apiKey: secret.value, credentialRevision: secret.revision, fingerprint, modelProvider: 'mana_responses' };
 }
 

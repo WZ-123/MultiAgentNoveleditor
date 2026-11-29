@@ -8,7 +8,7 @@ const version=4;
 const narrative=require('./narrativeState'),narrativeRuntime=require('./narrativeRuntime');
 const clone=value=>structuredClone(value);
 function actorName(actor){try{return JSON.parse(actor.card.content).name||actor.characterRef;}catch{return actor.characterRef;}}
-const digest=require('./roleplayCreation').digest;
+const {jsonDigest:digest}=require('../jsonDigest');
 const object=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
 function replaySceneScopes(scene,index){
  const number=index+1,digits='零一二三四五六七八九';

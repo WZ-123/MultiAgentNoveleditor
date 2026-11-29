@@ -1,7 +1,6 @@
 'use strict';
-const crypto=require('node:crypto');
 const {contractError}=require('./contracts');
-const digest=value=>crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const {jsonDigest:digest}=require('../jsonDigest');
 const copy=value=>JSON.parse(JSON.stringify(value));
 const recordKind=event=>['speech','action','environment'].includes(event.origin)?event.origin:'other';
 const fail=message=>{throw contractError(message,'roleplay_read_denied');};

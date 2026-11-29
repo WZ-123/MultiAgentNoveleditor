@@ -4,7 +4,7 @@
 const crypto=require('node:crypto');
 const {contractError}=require('./contracts');
 const copy=value=>structuredClone(value);
-const digest=value=>crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const {jsonDigest:digest}=require('../jsonDigest');
 // Bump the affected version when its persisted semantics change. This binding
 // covers resumed checkpoints, including pending calls and accepted state.
 const compatibility = Object.freeze({

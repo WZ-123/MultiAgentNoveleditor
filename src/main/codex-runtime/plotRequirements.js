@@ -1,7 +1,6 @@
 'use strict';
 // A source-bound contract shared by the chat handoff, director and writer.
 // Interpretation belongs to the model; offsets, identities and versions to host.
-const crypto=require('node:crypto');
 const {contractError}=require('./contracts');
 const object=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
 const string={type:'string'},array=items=>({type:'array',items});
@@ -14,7 +13,7 @@ for(const fields of [memoryDelivery.properties,schema.properties.requirements.it
  fields.occurrence.description='Zero-based occurrence of this exact quote in that source: 0 means its first occurrence.';
 }
 for(const key of ['subjectRefs','objectRefs'])schema.properties.requirements.items.properties[key].description='Only existing cast character refs. Never chapter/file/resource refs. Use [] for a constraint without a character subject/object.';
-const digest=value=>crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const {jsonDigest:digest}=require('../jsonDigest');
 function bind(value,texts,refs,{narrative=false}={}){
  const bad=(message,details)=>{throw contractError(message,'plot_requirements_invalid',details);};
  function shape(v,s){if(s.type==='object'){if(!v||typeof v!=='object'||Array.isArray(v)||s.required.some(k=>!Object.hasOwn(v,k))||Object.keys(v).some(k=>!Object.hasOwn(s.properties,k)))bad('剧情要求结构无效');for(const [k,child]of Object.entries(s.properties))shape(v[k],child);}else if(s.type==='array'){if(!Array.isArray(v))bad('剧情要求列表无效');v.forEach(x=>shape(x,s.items));}else if(s.type==='integer'){if(!Number.isSafeInteger(v)||v<s.minimum)bad('剧情要求来源序号无效');}else if(typeof v!==s.type||s.enum&&!s.enum.includes(v))bad('剧情要求分类无效');}

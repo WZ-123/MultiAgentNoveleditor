@@ -3,7 +3,11 @@ const { currentSources } = require('../src/main/codex-runtime/roleplaySources');
 const { summary } = require('../src/main/codex-runtime/roleplayProgress');
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
 const {identityResponse}=require('./fixtures/roleplay-v5');
+const {jsonDigest}=require('../src/main/jsonDigest');
 async function main(){
+ assert.equal(jsonDigest('abc'),'6cc43f858fbb763301637b5af970e2a46b46f461f27e5a0f41e009c59b827b25');
+ assert.equal(jsonDigest({b:1,a:2}),'a1d46c3cdb4e5795c8d637f80daeb578ebb1a9a65dc1ed5f11f51794c3c89f3a');
+ assert.equal(jsonDigest(null),'74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b');
  const temp=await fs.mkdtemp(path.join(os.tmpdir(),'mana-roleplay-v5-'));process.env.MANA_USER_DATA_ROOT=path.join(temp,'data');
  const rp=require('../src/main/codex-runtime/roleplaySession'),protocol=require('../src/main/codex-runtime/roleplayProtocol'),data=require('../src/main/store/novelData'),runs=require('../src/main/store/chatRuns'),store=require('../src/main/store/roleplaySessions');
  const novel=await require('../src/main/store/novels').createNovel({title:'角色协议5',dir:path.join(temp,'novel')});

@@ -7,6 +7,7 @@ const { randomUUID } = require('node:crypto');
 const { paths, generateId } = require('../store/paths');
 const { readJson, writeJson } = require('../store/jsonStore');
 const storage = require('../store/projectTransactions');
+const { jsonDigest } = require('../jsonDigest');
 const { assertEntityId, assertContainedFile } = require('../store/entityIdentity');
 function directory(importId) { return path.join(paths().root, 'import-promotions', assertEntityId(importId)); }
 function stateFile(importId) { return path.join(directory(importId), 'state.json'); }
@@ -107,7 +108,7 @@ async function verify(root, operation, readResources = true) {
   const manifestFile = path.join(root, '.mana', 'import-manifest.json');
   await assertContainedFile(root, manifestFile);
   const manifest = await readJson(manifestFile, null);
-  if (manifest?.operationId !== operation.operationId || storage.hash(JSON.stringify(manifest.resources)) !== operation.manifestHash) throw failure('提升清单身份不匹配');
+  if (manifest?.operationId !== operation.operationId || jsonDigest(manifest.resources) !== operation.manifestHash) throw failure('提升清单身份不匹配');
   if (!readResources) {
     await assertContainedFile(root, path.join(root, 'novel.json'));
     if ((await readJson(path.join(root, 'novel.json'), null))?.id !== operation.result.id) throw failure('已登记项目的正式身份已改变');
@@ -201,7 +202,7 @@ async function commit(importId, options, prepare, complete, authority) {
       if ((await require('../store/novels').listNovels()).some((n) => path.resolve(n.dir) === operation.targetDir)) throw failure('promotion target conflicts with a registered project', 'resource_name_conflict');
       await cleanTemporary(operation);
       const resources = await prepare(importId, operation, options.abortSignal);
-      operation.manifestHash = storage.hash(JSON.stringify(resources));
+      operation.manifestHash = jsonDigest(resources);
       await assertActive(operation, options.abortSignal, authority);
       await reserve(targetLock, operation);
       operation.state = 'committing';

@@ -5,6 +5,7 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const data = require('./novelData');
 const transactions = require('./projectTransactions');
+const { jsonDigest } = require('../jsonDigest');
 const { assertContainedFile } = require('./entityIdentity');
 const { isDeepStrictEqual: equal } = require('node:util');
 const conflict = () => Object.assign(new Error('资料在编辑后已变化；草稿已保留，请核对最新版本后重试'), { code: 'stale_manual_draft' });
@@ -91,6 +92,6 @@ async function commitManualDraft(root, request) {
     } else throw new Error('不支持的草稿资源');
     const snapshot = collections[dataType] ? await collections[dataType][0](root) : dataType === 'world' ? await data.readWorld(root) : value;
     return { draftId, revision, dataType, committed: true, snapshot };
-  }, { id: `manual-draft:${draftId}:${revision}`, fingerprint: transactions.hash(JSON.stringify(request)) });
+  }, { id: `manual-draft:${draftId}:${revision}`, fingerprint: jsonDigest(request) });
 }
 module.exports = { commitManualDraft };

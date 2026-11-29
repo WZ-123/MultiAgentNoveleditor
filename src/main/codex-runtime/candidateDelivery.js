@@ -2,13 +2,12 @@
 const { requiresRoleplayCandidate } = require('./writingScope');
 // Delivery checks for the actual native diff. The dialogue remains the author;
 // the host freezes bytes and asks the existing read-only reviewer for an opinion.
-const crypto = require('node:crypto');
 const { readResource, parseResourceRef } = require('../mcp/novelResources');
 const { citationCatalogue, makeReviewSchema, resolveReview, reviewInput } = require('./narrativeReviewJobs');
 const { observedReadRefs } = require('./readEvidence');
 const { contractError } = require('./contracts');
 const { narrativeReviewInstructions } = require('./executionPrinciples');
-const digest = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const { jsonDigest: digest } = require('../jsonDigest');
 function feedback(service, run, phase, message) {
   if (run.userRejection || run.interruptionRequested) return;
   const event = { phase, message, at: new Date().toISOString() };
