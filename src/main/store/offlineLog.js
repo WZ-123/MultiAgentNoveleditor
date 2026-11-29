@@ -96,28 +96,45 @@ async function appendEntry({ type, action, targetId, targetName, payload, networ
   return entry;
 }
 
+async function _loadSelectedEntries(entries) {
+  const groups = new Map();
+  for (const entry of entries) {
+    const file = logFilePath(entry.novelId, entry.date);
+    if (!groups.has(file)) groups.set(file, []);
+    groups.get(file).push(entry);
+  }
+
+  const loaded = new Map();
+  for (const [file, selected] of groups) {
+    const remaining = new Set(selected.map((entry) => entry.id));
+    const payloads = new Map();
+    try {
+      const lines = (await fs.readFile(file, 'utf8')).split('\n');
+      for (const line of lines) {
+        if (!line) continue;
+        const obj = JSON.parse(line);
+        if (!remaining.has(obj.id)) continue;
+        payloads.set(obj.id, obj);
+        remaining.delete(obj.id);
+        if (remaining.size === 0) break;
+      }
+    } catch (error) {
+      const unresolved = selected.find((entry) => !payloads.has(entry.id)) || selected[0];
+      throw new Error(`离线记录无法读取 (${unresolved.id}): ${error.message}`);
+    }
+    for (const entry of selected) {
+      const payload = payloads.get(entry.id);
+      if (!payload) throw new Error(`离线记录载荷缺失 (${entry.id})，请保留日志并恢复`);
+      loaded.set(entry, { ...payload, synced: entry.synced, receipt: entry.receipt });
+    }
+  }
+  return entries.map((entry) => loaded.get(entry));
+}
+
 async function listUnsyncedEntries(novelId) {
   const idx = await _readIndex();
   const entries = (idx.entries || []).filter((e) => !e.synced && (!novelId || e.novelId === novelId));
-  // Read actual payloads from jsonl files
-  const result = [];
-  for (const e of entries) {
-    const file = logFilePath(e.novelId, e.date);
-    let found = false;
-    try {
-      const lines = (await fs.readFile(file, 'utf8')).split('\n').filter(Boolean);
-      for (const line of lines) {
-        const obj = JSON.parse(line);
-        if (obj.id === e.id) {
-          result.push({ ...obj, synced: e.synced, receipt: e.receipt });
-          found = true;
-          break;
-        }
-      }
-    } catch (error) { throw new Error(`离线记录无法读取 (${e.id}): ${error.message}`); }
-    if (!found) throw new Error(`离线记录载荷缺失 (${e.id})，请保留日志并恢复`);
-  }
-  return result;
+  return _loadSelectedEntries(entries);
 }
 
 async function listUnsyncedByType(novelId) {
@@ -221,7 +238,7 @@ async function syncEntry(novelId, entryId) {
     const indexed = (index.entries || []).find((entry) => entry.id === entryId);
     if (!indexed || indexed.novelId !== novelId) throw new Error('offline entry belongs to another novel');
     if (indexed.synced) return indexed.receipt;
-    const entry = (await listUnsyncedEntries(novelId)).find((entry) => entry.id === entryId);
+    const [entry] = await _loadSelectedEntries([indexed]);
     if (!entry || entry.schemaVersion !== 2) throw new Error('旧离线记录缺少完整数据或保存凭证，请审阅，禁止自动覆盖');
     let receipt;
     if (entry.persistence === 'local_committed') {

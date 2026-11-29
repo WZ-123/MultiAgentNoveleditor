@@ -137,6 +137,118 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     assert.notEqual(identity.entityFileName('a:b'), identity.entityFileName('a?b'));
     assert.deepEqual(identity.assignEntityIds([{ id: 'same', name: '一' }, { id: 'same', name: '二' }]).map((c) => c.id), ['same', 'same-2']);
   });
+  await test('offline payload loading batches interleaved files without losing index semantics', async () => {
+    const dir = path.join(process.env.MANA_USER_DATA_ROOT, 'offline-logs');
+    const indexFile = path.join(dir, 'index.json');
+    const previousIndex = await fs.readFile(indexFile, 'utf8').then((value) => value, (error) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    const file = (novelId, date) => path.join(dir, `${novelId}-${date}.jsonl`);
+    const row = (id, marker) => JSON.stringify({ id, schemaVersion: 2, persistence: 'local_committed', payload: { marker }, synced: true, receipt: 'disk-receipt' }) + '\n';
+    const entries = [
+      { id: 'load-a-first', novelId: 'offline-load-a', date: '2030-01-01', synced: false, receipt: 'index-receipt' },
+      { id: 'load-b-only', novelId: 'offline-load-b', date: '2030-01-01', synced: false },
+      { id: 'load-a-second-date', novelId: 'offline-load-a', date: '2030-01-02', synced: false },
+      { id: 'load-a-last', novelId: 'offline-load-a', date: '2030-01-01', synced: false },
+      { id: 'load-b-second-date', novelId: 'offline-load-b', date: '2030-01-02', synced: false },
+    ];
+    const files = {
+      a1: file('offline-load-a', '2030-01-01'),
+      a2: file('offline-load-a', '2030-01-02'),
+      b1: file('offline-load-b', '2030-01-01'),
+      b2: file('offline-load-b', '2030-01-02'),
+    };
+    const originalReadFile = fs.readFile;
+    const reads = new Map();
+    try {
+      await write(indexFile, JSON.stringify({ entries }));
+      await write(files.a1, row('load-a-first', 'first') + row('load-a-first', 'duplicate') + row('load-a-last', 'last') + '{bad after selected\n');
+      await write(files.a2, row('load-a-second-date', 'a2') + '{bad after selected\n');
+      await write(files.b1, row('load-b-only', 'b1') + '{bad after selected\n');
+      await write(files.b2, row('load-b-second-date', 'b2') + '{bad after selected\n');
+      fs.readFile = async (target, ...args) => {
+        const name = String(target);
+        if (name.startsWith(dir + path.sep) && name.endsWith('.jsonl')) reads.set(name, (reads.get(name) || 0) + 1);
+        return originalReadFile(target, ...args);
+      };
+
+      const result = await offline.listUnsyncedEntries();
+      assert.deepEqual(result.map((entry) => entry.id), entries.map((entry) => entry.id));
+      assert.deepEqual(result.map((entry) => entry.payload.marker), ['first', 'b1', 'a2', 'last', 'b2']);
+      assert.ok(result.every((entry) => entry.synced === false));
+      assert.equal(result[0].receipt, 'index-receipt');
+      assert.equal(result[1].receipt, undefined);
+      for (const selectedFile of Object.values(files)) assert.equal(reads.get(selectedFile), 1);
+
+      const missingFile = file('offline-load-b', '2030-01-03');
+      await write(indexFile, JSON.stringify({ entries: [...entries, { id: 'load-missing', novelId: 'offline-load-b', date: '2030-01-03', synced: false }] }));
+      await write(missingFile, row('unrelated', 'other'));
+      await assert.rejects(offline.listUnsyncedEntries(), /离线记录载荷缺失 \(load-missing\)/);
+
+      await write(indexFile, JSON.stringify({ entries }));
+      await write(files.a1, '{bad before selected\n' + row('load-a-first', 'first') + row('load-a-last', 'last'));
+      await assert.rejects(offline.listUnsyncedEntries(), /离线记录无法读取 \(load-a-first\)/);
+    } finally {
+      fs.readFile = originalReadFile;
+      if (previousIndex === null) await fs.rm(indexFile, { force: true });
+      else await write(indexFile, previousIndex);
+    }
+  });
+  await test('offline single sync ignores other missing payloads and retries only its own entry', async () => {
+    const dir = path.join(process.env.MANA_USER_DATA_ROOT, 'offline-logs');
+    const indexFile = path.join(dir, 'index.json');
+    const previousIndex = await fs.readFile(indexFile, 'utf8').then((value) => value, (error) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    const novelId = 'offline-sync-load';
+    const file = (date) => path.join(dir, `${novelId}-${date}.jsonl`);
+    const files = { other: file('2030-02-01'), target: file('2030-02-02'), own: file('2030-02-03') };
+    const row = (id) => { const payload = { saved: true }; return JSON.stringify({ id, schemaVersion: 2, persistence: 'local_committed', payload, payloadHash: require('../src/main/store/resourceIdentity').contentHashExact(JSON.stringify(payload)), synced: false }) + '\n'; };
+    const entries = [
+      { id: 'sync-other-missing', novelId, date: '2030-02-01', synced: false },
+      { id: 'sync-target', novelId, date: '2030-02-02', synced: false },
+      { id: 'sync-own-missing', novelId, date: '2030-02-03', synced: false },
+    ];
+    const originalReadFile = fs.readFile;
+    const reads = new Map();
+    try {
+      await write(indexFile, JSON.stringify({ entries }));
+      await write(files.other, row('unrelated-other'));
+      await write(files.target, row('sync-target') + '{bad after selected\n');
+      await write(files.own, row('unrelated-own'));
+      fs.readFile = async (target, ...args) => {
+        const name = String(target);
+        if (name.startsWith(dir + path.sep) && name.endsWith('.jsonl')) reads.set(name, (reads.get(name) || 0) + 1);
+        return originalReadFile(target, ...args);
+      };
+
+      const receipt = await offline.syncEntry(novelId, 'sync-target');
+      assert.equal(receipt.status, 'already_saved_locally');
+      assert.equal(reads.get(files.target), 1);
+      assert.equal(reads.has(files.other), false);
+      assert.equal(reads.has(files.own), false);
+
+      await fs.rm(files.target);
+      assert.deepEqual(await offline.syncEntry(novelId, 'sync-target'), receipt);
+      assert.equal(reads.get(files.target), 1);
+
+      await assert.rejects(offline.syncEntry(novelId, 'sync-own-missing'), /离线记录载荷缺失 \(sync-own-missing\)/);
+      assert.equal(reads.get(files.own), 1);
+      assert.equal(reads.has(files.other), false);
+      await write(files.own, row('sync-own-missing'));
+      const retryReceipt = await offline.syncEntry(novelId, 'sync-own-missing');
+      assert.equal(retryReceipt.status, 'already_saved_locally');
+      assert.equal(retryReceipt.entryId, 'sync-own-missing');
+      assert.equal(reads.get(files.own), 2);
+      assert.equal(reads.has(files.other), false);
+    } finally {
+      fs.readFile = originalReadFile;
+      if (previousIndex === null) await fs.rm(indexFile, { force: true });
+      else await write(indexFile, previousIndex);
+    }
+  });
   await test('production offline IPC acknowledges saved content without replay; legacy/unsupported stay pending', async () => {
     await invoke('networkStatus:set', { status: 'offline' });
     const body = '正文'.repeat(1000), style = '文风'.repeat(1000);
