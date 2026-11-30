@@ -83,4 +83,55 @@ assert.equal(preflightCommands.filter((command) => command === prepare).length, 
 assert.ok(preflightCommands.indexOf(prepare) < preflightCommands.indexOf(verify), 'prepare before verification');
 assert.ok(preflightCommands.indexOf(verify) < preflightCommands.indexOf(unit), 'verification before unit');
 
+const parsedReleaseWorkflow = require('js-yaml').load(releaseWorkflow);
+const e2eJob = parsedReleaseWorkflow.jobs?.['e2e-five-platform'];
+assert.ok(e2eJob, 'e2e-five-platform job');
+const matrixInclude = e2eJob.strategy?.matrix?.include;
+assert.ok(Array.isArray(matrixInclude), 'native matrix include is a YAML sequence');
+const expectedNativePairs = [
+  'macos-15/darwin-arm64',
+  'windows-2025/win32-x64',
+  'windows-11-arm/win32-arm64',
+  'ubuntu-24.04/linux-x64',
+  'ubuntu-24.04-arm/linux-arm64',
+];
+assert.equal(matrixInclude.length, expectedNativePairs.length, 'five distinct native matrix targets');
+const nativePairs = matrixInclude.map((entry) => `${entry.os}/${entry.target}`);
+const nativeTargets = matrixInclude.map((entry) => entry.target);
+assert.equal(new Set(nativePairs).size, nativePairs.length, 'native matrix OS/target pairs are unique');
+assert.equal(new Set(nativeTargets).size, nativeTargets.length, 'native matrix targets are unique');
+assert.deepEqual(new Set(nativePairs), new Set(expectedNativePairs), 'exact five native OS/target pairs');
+assert.equal(e2eJob['runs-on'], '${{ matrix.os }}', 'native UI job runs on each matrix OS');
+const e2eSteps = e2eJob.steps;
+assert.ok(Array.isArray(e2eSteps), 'native UI job steps');
+const { scripts: testScripts } = require(path.join(root, 'test-scripts.json'));
+assert.equal(testScripts['test:ui-e2e'], 'npx vite build && node scripts/run-codex-native-ui-e2e.js', 'native UI catalog resolution');
+assert.ok(fs.existsSync(path.join(root, 'scripts/run-codex-native-ui-e2e.js')), 'native UI runner exists');
+const linuxStep = e2eSteps.find((step) => step.name === 'Run Electron native UI E2E on Linux');
+assert.ok(linuxStep, 'Linux native UI step');
+assert.equal(linuxStep.if, "runner.os == 'Linux'", 'Linux native UI condition');
+assert.equal(linuxStep.run, 'xvfb-run -a npm test -- test:ui-e2e -- --release', 'Linux native UI command');
+const nonLinuxStep = e2eSteps.find((step) => step.name === 'Run Electron native UI E2E');
+assert.ok(nonLinuxStep, 'non-Linux native UI step');
+assert.equal(nonLinuxStep.if, "runner.os != 'Linux'", 'non-Linux native UI condition');
+assert.equal(nonLinuxStep.run, 'npm test -- test:ui-e2e -- --release', 'non-Linux native UI command');
+const targetVerificationIndex = e2eSteps.findIndex((step) => step.name === 'Verify native runner target');
+const cachePreparationIndex = e2eSteps.findIndex((step) => step.run === 'npm test -- prepare:codex-runtime');
+assert.notEqual(targetVerificationIndex, -1, 'native runner target verification step');
+assert.ok(cachePreparationIndex > targetVerificationIndex, 'host target is verified before runtime cache preparation');
+const targetVerification = e2eSteps[targetVerificationIndex].run;
+assert.ok(targetVerification.includes('process.platform') && targetVerification.includes('process.arch'), 'host target verification uses the actual process platform and architecture');
+assert.ok(targetVerification.includes('${{ matrix.target }}'), 'host target is compared with the matrix target');
+assert.equal(e2eJob.env?.MANA_NATIVE_UI_EVIDENCE_DIR, '${{ github.workspace }}/artifacts/qa/native-ui', 'workspace-native job evidence directory');
+const uploadSteps = e2eSteps.filter((step) => step.uses === 'actions/upload-artifact@v4');
+assert.equal(uploadSteps.length, 1, 'one native UI artifact upload');
+const uploadStep = uploadSteps[0];
+assert.equal(uploadStep.if, 'always()', 'native UI diagnostics upload after failures');
+assert.equal(uploadStep.with?.path, '${{ env.MANA_NATIVE_UI_EVIDENCE_DIR }}', 'artifact upload uses the job evidence directory');
+assert.equal(uploadStep.with?.['if-no-files-found'], 'error', 'missing native UI evidence fails the upload');
+assert.equal(uploadStep.with?.name, 'e2e-${{ matrix.target }}', 'target artifact names retained');
+const packageAndVerifyNeeds = parsedReleaseWorkflow.jobs?.['package-and-verify']?.needs;
+const normalizedPackageAndVerifyNeeds = Array.isArray(packageAndVerifyNeeds) ? packageAndVerifyNeeds : [packageAndVerifyNeeds];
+assert.ok(normalizedPackageAndVerifyNeeds.includes('e2e-five-platform'), 'package-and-verify depends on all five native UI targets');
+
 console.log('script catalogs: argv, exit status and failed prefix verified');

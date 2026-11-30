@@ -6,9 +6,20 @@ const fsp = require('node:fs/promises');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createFakeResponsesServer, requestInputText } = require('../test/fixtures/fake-responses-server');
+const { createFakeResponsesServer } = require('../test/fixtures/fake-responses-server');
 
 const ROOT = path.resolve(__dirname, '..');
+const evidenceDir = process.env.MANA_NATIVE_UI_EVIDENCE_DIR ? path.resolve(process.env.MANA_NATIVE_UI_EVIDENCE_DIR) : path.join(ROOT, 'qa-screenshots');
+const NATIVE_TARGET = `${process.platform}-${process.arch}`;
+const REQUIRED_PHASE_CAPTURES = Object.freeze({
+  '1': Object.freeze([
+    'codex-native-approved-write.png',
+    'codex-native-rejected-write.png',
+    'chat-chain-partial-save-stopped.png',
+    'task-completion-continued.png',
+  ]),
+  '2': Object.freeze(['codex-native-restart-resume.png']),
+});
 const userDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mana-native-ui-'));
 const chapterName = 'chapter-001.md';
 const initial = '她感到一种难以言喻的疲惫。';
@@ -19,150 +30,323 @@ const continuousScenes = [
   { fileName: 'chapter-004.md', content: '# 第四章 天亮\n\n晨光越过窗棂。林澈合上册子，替空屋熄灯，随后走进刚刚醒来的街市。' },
 ];
 
-function addChapterPatch(scene) {
-  return `*** Begin Patch\n*** Add File: chapters/${scene.fileName}\n${scene.content.split('\n').map((line) => `+${line}`).join('\n')}\n*** End Patch`;
-}
-
 function electronBinary() {
   if (process.platform === 'darwin') return path.join(ROOT, 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron');
   if (process.platform === 'win32') return path.join(ROOT, 'node_modules/electron/dist/electron.exe');
   return path.join(ROOT, 'node_modules/electron/dist/electron');
 }
-function launch(env) {
+async function validateCapture(name) {
+  const png = await fsp.readFile(path.join(evidenceDir, name));
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.ok(png.length >= 24 && png.subarray(0, 8).equals(signature), `${name} is not a PNG capture`);
+  assert.equal(png.subarray(12, 16).toString('ascii'), 'IHDR', `${name} has no leading IHDR`);
+  assert.ok(png.readUInt32BE(16) > 0 && png.readUInt32BE(20) > 0, `${name} has empty IHDR dimensions`);
+}
+
+function verifyRestartEvidence(first, second) {
+  for (const [receipt, requestText, responseText] of [
+    [first, '任务状态重启：最终目标5000字', '重启前保留未完成目标。'],
+    [second, '重启后继续刚才的对话', '重启后已从原生 thread 继续对话。'],
+  ]) {
+    assert.ok(receipt.restartBinding?.conversationId && receipt.restartBinding.threadId, 'receipt lacks a native conversation binding');
+    assert.ok(receipt.restartRun?.runId && receipt.restartRun.turnId, 'receipt lacks a completed native run and turn');
+    assert.equal(receipt.restartRun.conversationId, receipt.restartBinding.conversationId, 'run conversation differs from its binding');
+    assert.equal(receipt.restartRun.threadId, receipt.restartBinding.threadId, 'run thread differs from its binding');
+    assert.equal(receipt.restartRun.requestText, requestText, 'receipt contains the wrong request');
+    assert.equal(typeof receipt.restartRun.responseText, 'string', 'receipt lacks the persisted response');
+    assert.ok(receipt.restartRun.responseText.includes(responseText), 'receipt contains the wrong response');
+  }
+  assert.equal(second.restartBinding.conversationId, first.restartBinding.conversationId, 'cold restart changed conversation');
+  assert.equal(second.restartBinding.threadId, first.restartBinding.threadId, 'cold restart changed native thread');
+  assert.notEqual(second.restartRun.runId, first.restartRun.runId, 'cold restart reused the prior run');
+  assert.notEqual(second.restartRun.turnId, first.restartRun.turnId, 'cold restart reused the prior native turn');
+  assert.equal(second.nativeThreadIdentityPreserved, true, 'cold restart identity was not proved by the renderer');
+}
+
+async function launch(env) {
+  const phase = env.MANA_CODEX_UI_PHASE;
+  const expectedCaptures = REQUIRED_PHASE_CAPTURES[phase];
+  assert.ok(expectedCaptures, `no required capture mapping for phase ${phase}`);
+  const completionFile = path.join(userDataRoot, `ui-phase-${phase}-completed.json`);
+  await fsp.mkdir(evidenceDir, { recursive: true });
+  await Promise.all([completionFile, ...expectedCaptures.map((name) => path.join(evidenceDir, name))].map((file) => fsp.rm(file, { force: true })));
   return new Promise((resolve, reject) => {
-    const completionFile=path.join(userDataRoot,`ui-phase-${env.MANA_CODEX_UI_PHASE}-completed.json`);
-    const child = spawn(electronBinary(), ['.', '--test-codex-native-ui', '--mute-audio'], { cwd: ROOT, env: { ...process.env, ...env, MANA_NATIVE_UI_COMPLETION_FILE:completionFile, MANA_DISABLE_AUDIO: '1', ELECTRON_RUN_AS_NODE: undefined }, stdio: 'inherit' });
+    const child = spawn(electronBinary(), ['.', '--test-codex-native-ui', '--mute-audio'], { cwd: ROOT, env: { ...process.env, ...env, MANA_NATIVE_UI_COMPLETION_FILE: completionFile, MANA_DISABLE_AUDIO: '1', ELECTRON_RUN_AS_NODE: undefined }, stdio: 'inherit', windowsHide: true });
     child.once('error', reject);
     child.once('exit', async (code) => {
-      if(code!==0)return reject(new Error(`Codex native UI phase failed with exit ${code}`));
+      if (code !== 0) return reject(new Error(`Codex native UI phase failed with exit ${code}`));
       try {
-        const completion=JSON.parse(await fsp.readFile(completionFile,'utf8'));
-        if(completion.phase!==env.MANA_CODEX_UI_PHASE||completion.passed!==true)throw new Error('invalid completion receipt');
-        if(process.env.MANA_NATIVE_UI_EVIDENCE_DIR)await fsp.copyFile(completionFile,path.join(process.env.MANA_NATIVE_UI_EVIDENCE_DIR,`phase-${env.MANA_CODEX_UI_PHASE}-completed.json`));
-        resolve();
-      } catch(error) { reject(new Error(`Codex native UI phase ${env.MANA_CODEX_UI_PHASE} exited without completed assertions: ${error.message}`)); }
+        const completion = JSON.parse(await fsp.readFile(completionFile, 'utf8'));
+        assert.equal(completion.phase, phase, 'completion receipt phase mismatch');
+        assert.equal(completion.passed, true, 'completion receipt did not pass');
+        assert.equal(completion.nativeTarget, NATIVE_TARGET, 'completion receipt native target mismatch');
+        assert.ok(Array.isArray(completion.captures), 'completion receipt has no capture list');
+        for (const name of expectedCaptures) {
+          assert.ok(completion.captures.includes(name), `completion receipt is missing required capture ${name}`);
+          await validateCapture(name);
+        }
+        resolve(completion);
+      } catch (error) {
+        reject(new Error(`Codex native UI phase ${phase} exited without completed assertions: ${error.message}`));
+      }
     });
   });
 }
 
 async function run() {
+  const args = process.argv.slice(2);
+  const unknown = args.filter((arg) => arg !== '--release');
+  if (unknown.length) throw new Error(`Unknown codex-native-ui-e2e argument(s): ${unknown.join(', ')}`);
+  const releaseOnly = args.includes('--release');
   await fsp.rm(userDataRoot, { recursive: true, force: true });
+  await Promise.all([1, 2].map((phase) => fsp.rm(path.join(evidenceDir, `phase-${phase}-completed.json`), { force: true })));
   process.env.MANA_USER_DATA_ROOT = userDataRoot;
-  let patchCalls = 0;
-  let continuousActive = false;
-  let continuousDone = false;
-  let continuousPatchIndex = 0;
-  let stagedCandidate;
-  const findText=(value,prefix)=>{if(typeof value==='string'&&value.startsWith(prefix))return value;if(value&&typeof value==='object')for(const child of Object.values(value).reverse()){const found=findText(child,prefix);if(found)return found;}return null;};
-  const findPatch=value=>{if(typeof value==='string'){try{return findPatch(JSON.parse(value))}catch{const first=value.indexOf('{'),last=value.lastIndexOf('}');if(first>=0&&last>first)try{return findPatch(JSON.parse(value.slice(first,last+1)))}catch{}return null}}if(value&&typeof value==='object'){if(value.preparedOnly&&value.patch)return value.patch;for(const child of Object.values(value).reverse()){const found=findPatch(child);if(found)return found;}}return null;};
+  const { jsonObjects } = require('../test/fixtures/roleplay-provider');
+  const tool = (toolName, args = {}) => ({ namespace: 'mcp__novel_tools', toolName, arguments: args });
+  const read = (resourceRef, mode) => tool('read_novel_resource', { resourceRef, ...(mode ? { mode } : {}) });
+  const step = (response, options = {}) => ({ response, ...options });
+  const applyPrepared = () => step((body) => {
+    const prepared = jsonObjects(recentOutput(body) || {}).filter(value => value.preparedOnly && typeof value.patch === 'string').at(-1);
+    if (!prepared) throw new Error('prepare_novel_patch did not return an actual reviewed patch');
+    return { customToolName: 'apply_patch', input: prepared.patch };
+  });
+  const recentOutput = (body) => (Array.isArray(body.input) ? body.input : []).findLast(item => ['function_call_output', 'custom_tool_call_output'].includes(item?.type));
+  function recentFailure(body) {
+    const item = recentOutput(body);
+    if (!item) return { code: 'missing_tool_output', message: 'The native turn returned no output for its preceding tool call.' };
+    if (['failed', 'error'].includes(item.status)) return { code: item.status, message: JSON.stringify(item) };
+    for (const value of jsonObjects(item)) {
+      const structured = value.structuredContent && typeof value.structuredContent === 'object' ? value.structuredContent : {};
+      if (!Array.isArray(value.content) && !Array.isArray(structured.content)) continue;
+      const code = value.error?.code || structured.code || value.code || 'tool_error';
+      const message = value.error?.message || value.error || structured.message || value.message || JSON.stringify(value);
+      if (value.isError === true || structured.isError === true || value.ok === false || value.success === false || value.error) return { code, message: String(message) };
+    }
+    return null;
+  }
+  function assertToolSucceeded(body) {
+    const failure = recentFailure(body);
+    if (failure) throw new Error(`Native MCP step failed (${failure.code}): ${failure.message}`);
+  }
+  function assertExpectedFailure(body, expectedCode) {
+    const item = recentOutput(body);
+    const failure = recentFailure(body);
+    const wire = JSON.stringify(item || {});
+    if (!failure && !wire.includes(expectedCode) && !wire.includes('缺少任务开始时的原始记忆快照')) {
+      throw new Error(`Expected native declaration failure ${expectedCode}, received: ${wire}`);
+    }
+  }
+  function assertReadback(body, expected) {
+    const output = recentOutput(body);
+    const objects = jsonObjects(output || {});
+    const reads = objects.filter(value => value.resourceRef === expected.resourceRef);
+    if (expected.content == null) {
+      if (!reads.length && !JSON.stringify(output || {}).includes(expected.resourceRef)) throw new Error(`No actual readback was returned for ${expected.resourceRef}`);
+      return;
+    }
+    const actual = reads.filter(value => value.mode === 'content' && typeof value.content === 'string').at(-1);
+    if (!actual || actual.content !== expected.content) throw new Error(`Readback mismatch for ${expected.resourceRef}: ${JSON.stringify(actual)}`);
+  }
+  function currentUser(inputs) {
+    for (let index = inputs.length - 1; index >= 0; index -= 1) {
+      const item = inputs[index];
+      if (item?.role !== 'user') continue;
+      const text = (Array.isArray(item.content) ? item.content : [])
+        .filter((part) => part?.type === 'input_text' && typeof part.text === 'string')
+        .map((part) => part.text)
+        .join('');
+      if (/^\s*<(?:skill|environment_context)(?:\s|>)/.test(text)) continue;
+      const key = item.id ? `id:${item.id}` : `${index}:${JSON.stringify(item)}`;
+      return { index, item, text, key };
+    }
+    return null;
+  }
+  function continuationPayload(body, userIndex) {
+    return jsonObjects((body.input || []).slice(0, userIndex + 1)).filter(value => typeof value?.sourceRunId === 'string' && (Array.isArray(value.unmet) || Array.isArray(value.savedResources))).at(-1) || null;
+  }
+  function continuationSource(body, userIndex) {
+    const source = continuationPayload(body, userIndex)?.sourceRunId;
+    if (!source) throw new Error('The actual continuation payload did not expose its sourceRunId');
+    return source;
+  }
+  function declaration(requirements, body, user, continuing = false) {
+    return tool('declare_task_requirements', { requirements, ...(continuing ? { continueFromRunId: continuationSource(body, user.index) } : {}) });
+  }
+  const chapterBytes = (content) => content.endsWith('\n') ? content : `${content}\n`;
+  function writePlan({ body, user, requirements, continuing = false, resourceRef, change, newResource = false, readbackContent, before = [], text = '已按批准结果保存并读回。' }) {
+    return [
+      ...before,
+      ...(requirements ? [step(declaration(requirements, body, user, continuing))] : []),
+      step(read(resourceRef, newResource ? 'metadata' : undefined)),
+      step(tool('prepare_novel_patch', { changes: [change] })),
+      applyPrepared(),
+      step(read(resourceRef), { readback: { resourceRef, ...(readbackContent == null ? {} : { content: readbackContent }) } }),
+      { text },
+    ];
+  }
+  function buildPlan(user, body) {
+    const text = user.text;
+    const continuing = text.includes('继续未完成任务');
+    const continuation = continuing ? continuationPayload(body, user.index) : null;
+    if (continuing && !continuation) throw new Error('The active continuation did not expose its actual taskContinuation payload');
+    const continuedResourceRefs = new Set((continuation?.savedResources || []).map(resource => resource?.resourceRef).filter(Boolean));
+    if (text.includes('连续创作三个完整场景')) {
+      const resourceRefs = continuousScenes.map(scene => `chapter:${scene.fileName}`);
+      const steps = [step(declaration({ operation: 'write', writingMode: 'continuous', savePolicy: 'project', targetResourceRefs: resourceRefs, wordCountScope: 'new_writing' }, body, user))];
+      for (const scene of continuousScenes) {
+        const resourceRef = `chapter:${scene.fileName}`;
+        const content = chapterBytes(scene.content);
+        steps.push(
+          step(read(resourceRef, 'metadata')),
+          step(tool('prepare_novel_patch', { changes: [{ resourceRef, content }] })),
+          applyPrepared(),
+          step(read(resourceRef), { readback: { resourceRef, content } }),
+        );
+      }
+      steps.push({ text: '三个场景均已逐章提交并完成实际读回。' });
+      return steps;
+    }
+    if (text.includes('人物卡修改')) {
+      const resourceRef = 'character:qa-person';
+      return writePlan({ body, user, resourceRef, newResource: true,
+        requirements: null,
+        change: { resourceRef, content: `${JSON.stringify({ id: 'qa-person', name: '验收角色', personality: '谨慎' })}\n` },
+        text: '人物卡已按批准结果保存并读回。' });
+    }
+    if (text.includes('精确纠错记忆')) {
+      const resourceRef = 'character-memory:qa-person';
+      const steps = writePlan({ body, user, resourceRef,
+        requirements: { operation: 'edit', writingMode: 'none', savePolicy: 'project', targetResourceRefs: [resourceRef], reviewRequired: true, reviewScope: 'saved_resources', reviewTargetResourceRefs: [resourceRef], preserveOriginalMemories: true },
+        change: { resourceRef, replacements: [{ oldText: '"summary": "错误时刻"', newText: '"summary": "午夜"', all: false }] },
+        text: '原始记忆纠错已保存、读回并审查。' });
+      steps.splice(steps.length - 1, 0, step(tool('check_writing_task', {})));
+      return steps;
+    }
+    if (text.includes('人物卡更新')) {
+      const resourceRef = 'character:qa-person';
+      return writePlan({ body, user, resourceRef,
+        requirements: { operation: 'edit', writingMode: 'none', savePolicy: 'project', targetResourceRefs: [resourceRef] },
+        change: { resourceRef, replacements: [{ oldText: '"personality": "谨慎"', newText: '"personality": "果断"', all: false }] },
+        text: '已有人物卡更新已保存并读回。' });
+    }
+    if (text.includes('资料页世界观修改') || text.includes('世界观脏稿冲突')) {
+      const resourceRef = 'world:lore';
+      const dirty = text.includes('世界观脏稿冲突');
+      return writePlan({ body, user, resourceRef,
+        requirements: { operation: 'edit', writingMode: 'none', savePolicy: 'project', targetResourceRefs: [resourceRef] },
+        change: { resourceRef, replacements: [{ oldText: dirty ? '群山城邦。' : '沿海城邦。', newText: dirty ? '沙漠城邦。' : '群山城邦。', all: false }] },
+        text: '世界观修改已保存并读回。' });
+    }
+    if (text.includes('保存后停止')) {
+      const resourceRef = 'chapter:chapter-005.md';
+      const content = chapterBytes('已经正式保存的第一处。');
+      return writePlan({ body, user, resourceRef, newResource: true, readbackContent: content,
+        requirements: { operation: 'write', writingMode: 'ordinary', savePolicy: 'project', targetResourceRefs: [resourceRef], wordCountScope: 'new_writing' },
+        change: { resourceRef, content }, text: '第一处已保存，正在继续第二处。' });
+    }
+    if (text.includes('重写选中文本') || text.includes('在光标处续写小说正文')) {
+      const resourceRef = 'chapter:chapter-006.md';
+      const inserting = text.includes('在光标处续写小说正文');
+      const content = inserting ? '甲丁新增丙。\n' : '甲丁丙。\n';
+      return writePlan({ body, user, resourceRef, readbackContent: content,
+        requirements: { operation: 'edit', writingMode: 'ordinary', savePolicy: 'project', targetResourceRefs: [resourceRef] },
+        change: { resourceRef, content }, text: '明确范围编辑已保存并读回。' });
+    }
+    if (text.includes('拒绝测试：提议再次覆盖当前章节') || text.includes('去 AI 味：对当前章节做最小改写')) {
+      const resourceRef = `chapter:${chapterName}`;
+      const rejecting = text.includes('拒绝测试：');
+      const original = rejecting ? revised : initial;
+      const candidate = rejecting ? '她转身离开。' : revised;
+      const content = chapterBytes(candidate);
+      return writePlan({ body, user, resourceRef, readbackContent: content,
+        before: [
+          step(tool('scan_de_ai_patterns', { resourceRef })),
+          step(tool('check_de_ai_minimality', { original, candidate, guidance: '只删除套话' })),
+        ],
+        requirements: { operation: 'edit', writingMode: 'de_ai', savePolicy: 'project', targetResourceRefs: [resourceRef] },
+        change: { resourceRef, content: candidate }, text: '最小改写已按批准结果保存并读回。' });
+    }
+    if (text.includes('任务新章范围验收') || (continuing && continuedResourceRefs.has('chapter:chapter-008.md'))) {
+      const resourceRef = 'chapter:chapter-008.md';
+      const requirements = continuing ? null : { operation: 'write', writingMode: 'ordinary', savePolicy: 'project', targetResourceRefs: [resourceRef], minBodyCjk: 1000, maxBodyCjk: 1000, wordCountScope: 'new_writing' };
+      const content = continuing ? `${'新'.repeat(100)}\n${'续'.repeat(900)}\n` : `${'新'.repeat(100)}\n`;
+      return writePlan({ body, user, requirements, continuing, resourceRef, newResource: !continuing, readbackContent: content,
+        change: { resourceRef, content }, text: '新章任务已按实际保存结果结算。' });
+    }
+    if (text.includes('任务状态验收') || (continuing && continuedResourceRefs.has('chapter:chapter-007.md') && !text.includes('任务状态重启'))) {
+      const resourceRef = 'chapter:chapter-007.md';
+      const requirements = continuing ? null : { operation: 'write', writingMode: 'ordinary', savePolicy: 'project', targetResourceRefs: [resourceRef], minBodyCjk: 1000, maxBodyCjk: 1200, wordCountScope: 'new_writing' };
+      const content = continuing ? `灯亮在雨中的小院。\n${'山'.repeat(1000)}\n` : '灯亮在雨中的小院。\n';
+      return writePlan({ body, user, requirements, continuing, resourceRef, newResource: !continuing, readbackContent: content,
+        change: { resourceRef, content }, text: '任务已按实际保存与字数证据结算。' });
+    }
+    if (text.includes('任务阅读验收')) {
+      const resourceRef = 'chapter:chapter-007.md';
+      return [
+        step(declaration({ operation: 'read', savePolicy: 'read_only', targetResourceRefs: [resourceRef], requiredReadResourceRefs: [resourceRef] }, body, user)),
+        step(read(resourceRef)),
+        { text: '读取章节已完成。' },
+      ];
+    }
+    if (text.includes('任务审校验收')) {
+      const resourceRef = 'chapter:chapter-007.md';
+      return [
+        step(declaration({ operation: 'review', savePolicy: 'read_only', targetResourceRefs: [resourceRef], reviewRequired: true, reviewScope: 'target_resources', reviewTargetResourceRefs: [resourceRef] }, body, user)),
+        step(read(resourceRef)),
+        step(tool('check_writing_task', {})),
+        { text: '审校报告已生成。' },
+      ];
+    }
+    if (text.includes('任务状态重启')) {
+      const requirements = { operation: 'write', writingMode: 'ordinary', savePolicy: 'project', minBodyCjk: 5000, maxBodyCjk: 5000, wordCountScope: 'whole_novel', ...(continuing ? { preserveOriginalMemories: true } : {}) };
+      if (continuing) return [
+        step(declaration(requirements, body, user, true), { expectError: 'memory_baseline_unavailable' }),
+        { text: '原任务缺少开始时的记忆快照，无法按原约束继续；未执行任何写入。' },
+      ];
+      return [step(declaration(requirements, body, user)), { text: '重启前保留未完成目标。' }];
+    }
+    if (text.includes('缓慢回答停止测试')) return [{ text: '停止后应保留这段已显示文字。', delayAfterDeltaMs: 8000 }];
+    if (text.includes('重启后继续刚才的对话')) return [{ text: '重启后已从原生 thread 继续对话。' }];
+    if (text.includes('乙项目问答')) return [{ text: '乙项目独立回答。' }];
+    if (text.includes('普通问答：说明当前执行链')) return [{ text: '原生 Codex 问答已完成。' }];
+    return [{ text: '原生 Codex 测试完成。' }];
+  }
+  let activeTurn = null;
   const fake = await createFakeResponsesServer({
     respond(body) {
       const inputs = Array.isArray(body.input) ? body.input : [];
-      const verificationInput=JSON.stringify(inputs);
-      if(verificationInput.includes('Reply with exactly: MANA_RESPONSES_OK'))return {text:'MANA_RESPONSES_OK'};
-      if(verificationInput.includes('Call the connection_probe tool exactly once'))return inputs.some(item=>item.type==='function_call_output')
-        ? {text:'true'} : {namespace:'mcp__novel_tools',toolName:'connection_probe',arguments:{}};
-      const findReview=value=>{if(typeof value==='string'&&value.startsWith('对冻结正文及资料进行一次只读一致性审查'))return value;if(value&&typeof value==='object')for(const child of Object.values(value)){const found=findReview(child);if(found)return found;}return null;};
-      const prompt=findReview(inputs);
-      if(prompt) {
-        const bundle=JSON.parse(prompt.slice(prompt.indexOf('\n')+1));
-        return {text:JSON.stringify({reviews:bundle.targets.map(resourceRef=>({resourceRef,aspects:['timeline','viewpoint','character','world','style','format'],conclusion:'确定性审查接口夹具。',limitations:[]})),issues:[],resolutions:[]})};
+      const user = currentUser(inputs);
+      const currentText = user?.text || '';
+      if (currentText.includes('Reply with exactly: MANA_RESPONSES_OK')) return { text: 'MANA_RESPONSES_OK' };
+      if (currentText.includes('Call the connection_probe tool exactly once')) return recentOutput(body)
+        ? { text: 'true' } : tool('connection_probe', {});
+      if (!user) return { text: '原生 Codex 测试完成。' };
+      if (!activeTurn || activeTurn.key !== user.key) {
+        activeTurn = { key: user.key, userIndex: user.index, steps: buildPlan(user, body), index: 0, awaitingOutput: false, finished: false, finalResponse: null, expectedError: null, pendingReadback: null };
       }
-      const preparation=findText(inputs,'生成本次写作候选（writing_preparation）');
-      if(preparation) {
-        const request=JSON.parse(preparation.split('\n').at(-2));
-        const wire=request.request+'\n'+request.originalRequest;
-        let change;
-        if(wire.includes('重写选中文本'))change={resourceRef:'chapter:chapter-006.md',content:'甲丁丙。\n'};
-        else if(wire.includes('在光标处续写小说正文'))change={resourceRef:'chapter:chapter-006.md',content:'甲丁新增丙。\n'};
-        else if(wire.includes('任务新章范围验收'))change={resourceRef:'chapter:chapter-008.md',content:request.request.includes('继续未完成任务')?'新'.repeat(100)+'\n'+'续'.repeat(900)+'\n':'新'.repeat(100)+'\n'};
-        else if(wire.includes('精确纠错记忆'))change={resourceRef:'character-memory:qa-person',replacements:[{oldText:'"summary": "错误时刻"',newText:'"summary": "午夜"',all:false}]};
-        else throw new Error('Unscripted ordinary preparation: '+request.request);
-        stagedCandidate={participantCharacterRefs:wire.includes('精确纠错记忆')?['character:qa-person']:[],narrativePerspective:null,changes:[change]};
-        return {text:JSON.stringify(stagedCandidate)};
+      const turn = activeTurn;
+      if (turn.finished) return turn.finalResponse;
+      turn.userIndex = user.index;
+      if (turn.awaitingOutput) {
+        if (turn.expectedError) assertExpectedFailure(body, turn.expectedError);
+        else assertToolSucceeded(body);
+        if (turn.pendingReadback) assertReadback(body, turn.pendingReadback);
       }
-      if(findText(inputs,'针对候选的具体缺项执行一次定向修订'))return {text:JSON.stringify(stagedCandidate)};
-      const committing=findText(inputs.findLast(item=>item.role==='user'),'提交本任务已冻结的候选');
-      if(committing) {
-        const boundary=inputs.findLastIndex(item=>item.role==='user'&&findText(item,'提交本任务已冻结的候选'));
-        const current=inputs.slice(Math.max(0,boundary));
-        if(current.some(item=>item.type==='custom_tool_call_output')) {
-          if(committing.includes('精确纠错记忆')&&!requestInputText(current,50000).includes('hostedReview'))return {namespace:'mcp__novel_tools',toolName:'check_writing_task',arguments:{}};
-          return {text:'冻结候选已提交。'};
-        }
-        const patch=findPatch(current);
-        if(patch)return {customToolName:'apply_patch',input:patch};
-        return {namespace:'mcp__novel_tools',toolName:'prepare_novel_patch',arguments:JSON.parse(committing.match(/参数 (\{[^}]+\})/u)[1])};
-      }
-      const commands = ['连续创作三个完整场景', '重启后继续刚才的对话', '拒绝测试：', '去 AI 味：', '普通问答：', '乙项目问答', '缓慢回答停止测试', '资料页世界观修改', '世界观脏稿冲突', '保存后停止', '重写选中文本', '在光标处续写小说正文', '人物卡修改'];
-      commands.push('人物卡更新', '精确纠错记忆');
-      commands.push('任务状态验收', '继续未完成任务', '任务状态重启', '任务阅读验收', '任务审校验收');
-      commands.push('任务新章范围验收');
-      const lastUser = inputs.findLastIndex(item => item.role === 'user' && commands.some(command => JSON.stringify(item.content).includes(command)));
-      const wire = requestInputText(lastUser >= 0 ? inputs.slice(lastUser) : inputs, 50000);
-      if (wire.includes('任务新章范围验收')) {
-        const continuing = wire.includes('继续未完成任务');
-        if (wire.includes('custom_tool_call_output')) return { text: continuing ? '新章继续已补足1000字。' : '新章仅保存100字，仍需继续。' };
-        return { customToolName: 'apply_patch', input: continuing
-          ? `*** Begin Patch\n*** Update File: chapters/chapter-008.md\n@@\n ${'新'.repeat(100)}\n+${'续'.repeat(900)}\n*** End Patch`
-          : addChapterPatch({ fileName: 'chapter-008.md', content: '新'.repeat(100) }) };
-      }
-      if (wire.includes('任务阅读验收') || wire.includes('任务审校验收')) {
-        if (!wire.includes('function_call_output')) return { namespace: 'mcp__novel_tools', toolName: 'read_novel_resource', arguments: { resourceRef: 'chapter:chapter-007.md' } };
-        if(wire.includes('任务审校验收')&&!wire.includes('"hostedReview"'))return {namespace:'mcp__novel_tools',toolName:'check_writing_task',arguments:{}};
-        return { text: wire.includes('任务审校验收') ? '审校报告已生成。' : '读取章节已完成。' };
-      }
-      if (wire.includes('任务状态重启')) return { text: '重启前保留未完成目标。' };
-      if (wire.includes('继续未完成任务')) return wire.includes('custom_tool_call_output') ? { text: '继续任务已补足，原有内容保留。' }
-        : { customToolName: 'apply_patch', input: `*** Begin Patch\n*** Update File: chapters/chapter-007.md\n@@\n 灯亮在雨中的小院。\n+${'山'.repeat(1000)}\n*** End Patch` };
-      if (wire.includes('任务状态验收')) return wire.includes('custom_tool_call_output') ? { text: '本回合已保存短稿，目标仍未完成。' }
-        : { customToolName: 'apply_patch', input: addChapterPatch({ fileName: 'chapter-007.md', content: '灯亮在雨中的小院。' }) };
-      if (wire.includes('精确纠错记忆')) return wire.includes('custom_tool_call_output') ? { text: '原始记忆纠错已处理。' }
-        : { customToolName: 'apply_patch', input: '*** Begin Patch\n*** Update File: character-memories/qa-person.json\n@@\n-      "summary": "错误时刻",\n+      "summary": "午夜",\n*** End Patch' };
-      if (wire.includes('人物卡更新')) return wire.includes('custom_tool_call_output') ? { text: '已有人物卡更新完成。' }
-        : { customToolName: 'apply_patch', input: '*** Begin Patch\n*** Update File: characters/qa-person.json\n@@\n-  "personality": "谨慎",\n+  "personality": "果断",\n*** End Patch' };
-      if (wire.includes('人物卡修改')) return wire.includes('custom_tool_call_output') ? { text: '人物卡已保存。' }
-        : { customToolName: 'apply_patch', input: '*** Begin Patch\n*** Add File: characters/qa-person.json\n+{"id":"qa-person","name":"验收角色","personality":"谨慎"}\n*** End Patch' };
-      if (wire.includes('重写选中文本') || wire.includes('在光标处续写小说正文')) {
-        if (wire.includes('custom_tool_call_output')) return { text: '明确范围编辑完成。' };
-        const insert = wire.includes('在光标处续写小说正文');
-        return { customToolName: 'apply_patch', input: `*** Begin Patch\n*** Update File: chapters/chapter-006.md\n@@\n-${insert ? '甲丁丙。' : '甲乙丙。'}\n+${insert ? '甲丁新增丙。' : '甲丁丙。'}\n*** End Patch` };
-      }
-      if (wire.includes('保存后停止')) return wire.includes('custom_tool_call_output')
-        ? { text: '第一处已保存，正在继续第二处。', delayAfterDeltaMs: 8000 }
-        : { customToolName: 'apply_patch', input: addChapterPatch({ fileName: 'chapter-005.md', content: '已经正式保存的第一处。' }) };
-      if (wire.includes('资料页世界观修改') || wire.includes('世界观脏稿冲突')) {
-        if (wire.includes('custom_tool_call_output')) return { text: '世界观修改已完成。' };
-        const dirty = wire.includes('世界观脏稿冲突');
-        return { customToolName: 'apply_patch', input: `*** Begin Patch\n*** Update File: world/lore.md\n@@\n-${dirty ? '群山城邦。' : '沿海城邦。'}\n+${dirty ? '沙漠城邦。' : '群山城邦。'}\n*** End Patch` };
-      }
-      if (wire.includes('乙项目问答')) return { text: '乙项目独立回答。' };
-      if (wire.includes('缓慢回答停止测试')) return { text: '停止后应保留这段已显示文字。', delayAfterDeltaMs: 8000 };
-      if (!continuousDone && wire.includes('连续创作三个完整场景')) continuousActive = true;
-      if (continuousActive && continuousPatchIndex < continuousScenes.length) {
-        const scene = continuousScenes[continuousPatchIndex];
-        continuousPatchIndex += 1;
-        return { customToolName: 'apply_patch', input: addChapterPatch(scene) };
-      }
-      if (continuousActive) {
-        continuousActive = false;
-        continuousDone = true;
-        return { text: '三个完整场景均已在同一回合中逐章保存。' };
-      }
-      if (wire.includes('重启后继续刚才的对话')) return { text: '重启后已从原生 thread 继续对话。' };
-      if (wire.includes('拒绝测试：提议再次覆盖当前章节') && patchCalls < 2) {
-        patchCalls += 1;
-        return { customToolName: 'apply_patch', input: `*** Begin Patch\n*** Update File: chapters/${chapterName}\n@@\n-${revised}\n+她转身离开。\n*** End Patch` };
-      }
-      if (wire.includes('custom_tool_call_output')) return { text: patchCalls > 1 ? '写入已取消，正文保持不变。' : '改写已确认并写入。' };
-      if (wire.includes('semanticVerdict') && wire.includes('violations')) {
-        patchCalls += 1;
-        return { customToolName: 'apply_patch', input: `*** Begin Patch\n*** Update File: chapters/${chapterName}\n@@\n-${initial}\n+${revised}\n*** End Patch` };
-      }
-      if (wire.includes('detectorVersion') || wire.includes('candidates')) return { namespace: 'mcp__novel_tools', toolName: 'check_de_ai_minimality', arguments: { original: initial, candidate: revised, guidance: '只删除套话' } };
-      if (wire.includes('去 AI 味：对当前章节做最小改写')) return { namespace: 'mcp__novel_tools', toolName: 'scan_de_ai_patterns', arguments: { resourceRef: `chapter:${chapterName}` } };
-      if (wire.includes('普通问答：说明当前执行链')) return { text: '原生 Codex 问答已完成。' };
-      return { text: '原生 Codex 测试完成。' };
+      turn.awaitingOutput = false;
+      turn.expectedError = null;
+      turn.pendingReadback = null;
+      const item = turn.steps[turn.index++];
+      if (!item) throw new Error(`Synthetic native plan exhausted for current user turn: ${user.text}`);
+      const responseFactory = typeof item === 'function' ? item : item.response || item;
+      const selected = typeof responseFactory === 'function' ? responseFactory(body) : responseFactory;
+      if (!selected || typeof selected !== 'object') throw new Error('Synthetic native plan returned an invalid response');
+      turn.awaitingOutput = Boolean(selected.toolName || selected.customToolName);
+      turn.expectedError = turn.awaitingOutput ? item.expectError || null : null;
+      turn.pendingReadback = turn.awaitingOutput ? item.readback || null : null;
+      turn.finished = !turn.awaitingOutput && typeof selected.text === 'string';
+      if (turn.finished) turn.finalResponse = selected;
+      if (selected.text === '第一处已保存，正在继续第二处。') selected.delayAfterDeltaMs = 8000;
+      return selected;
     },
   });
   try {
@@ -174,7 +358,7 @@ async function run() {
     await novelData.writeChapterWithMeta(novel.dir, chapterName, initial, {}, { baseContent: '' });
     await novelData.writeChapterWithMeta(novel.dir, 'chapter-006.md', '甲乙丙。\n', {}, { baseContent: '' });
     await novelData.writeWorld(novel.dir, { lore: '沿海城邦。\n' });
-    await appConfig.save({ lastNovelId: novel.id, lastNovelDir: novel.dir });
+    await appConfig.save({ lastNovelId: novel.id, lastNovelDir: novel.dir, feishuSync: { enabled: false } });
     await modelConfig.saveCredential({ id: 'fixture-key', name: 'Fixture Key', apiKey: 'fixture-secret' });
     await modelConfig.saveConnection({ id: 'fixture', name: 'QA Responses', credentialId: 'fixture-key', baseUrl: fake.origin, templateId: 'deepseek', auth: { mode: 'bearer' }, discovery:{status:'manual'}, models: [{ id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash fixture' }] });
     const selection={connectionId:'fixture',modelId:'deepseek-v4-flash',reasoningEffort:null};
@@ -184,10 +368,13 @@ async function run() {
     finally { await verifier.dispose(); }
     await modelConfig.setActive(selection);
     const secondNovel = await novels.createNovel({ title: '链路隔离乙', dir: path.join(userDataRoot, 'qa-novel-b') });
-    const common = { MANA_USER_DATA_ROOT: userDataRoot, MANA_UI_NOVEL_ID: novel.id, MANA_UI_SECOND_NOVEL_ID: secondNovel.id, MANA_UI_CHAPTER_NAME: chapterName, MANA_AUTOMATED_TEST: '1', NODE_ENV: 'production' };
-    await launch({ ...common, MANA_CODEX_UI_PHASE: '1' });
+    const common = { MANA_USER_DATA_ROOT: userDataRoot, MANA_UI_NOVEL_ID: novel.id, MANA_UI_SECOND_NOVEL_ID: secondNovel.id, MANA_UI_CHAPTER_NAME: chapterName, MANA_CODEX_UI_PROFILE: releaseOnly ? 'release' : 'full', MANA_AUTOMATED_TEST: '1', NODE_ENV: 'production' };
+    const phaseOne = await launch({ ...common, MANA_CODEX_UI_PHASE: '1' });
+    await fsp.copyFile(path.join(userDataRoot, 'ui-phase-1-completed.json'), path.join(evidenceDir, 'phase-1-completed.json'));
     console.log('codex-native-ui-e2e: phase 1 complete');
-    await launch({ ...common, MANA_CODEX_UI_PHASE: '2' });
+    const phaseTwo = await launch({ ...common, MANA_CODEX_UI_PHASE: '2' });
+    verifyRestartEvidence(phaseOne, phaseTwo);
+    await fsp.copyFile(path.join(userDataRoot, 'ui-phase-2-completed.json'), path.join(evidenceDir, 'phase-2-completed.json'));
     console.log('codex-native-ui-e2e: phase 2 complete');
     if (fake.requests.length < 4) throw new Error(`Expected multiple Responses tool-loop calls, got ${fake.requests.length}`);
     console.log('codex-native-ui-e2e: ok');

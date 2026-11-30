@@ -66,6 +66,8 @@ jobs:
           - { os: ubuntu-24.04, target: linux-x64 }
           - { os: ubuntu-24.04-arm, target: linux-arm64 }
     runs-on: ${{ matrix.os }}
+    env:
+      MANA_NATIVE_UI_EVIDENCE_DIR: ${{ github.workspace }}/artifacts/qa/native-ui
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -73,18 +75,20 @@ jobs:
           node-version-file: .node-version
           cache: npm
       - run: npm ci
+      - name: Verify native runner target
+        run: node -e "const expected='${{ matrix.target }}'; const actual=process.platform+'-'+process.arch; if(actual!==expected) throw new Error('runner target '+actual+' does not match '+expected);"
       - run: npm test -- prepare:codex-runtime
-      - name: Run Electron P4 E2E on Linux
+      - name: Run Electron native UI E2E on Linux
         if: runner.os == 'Linux'
-        run: xvfb-run -a npm test -- test:codex-runtime:ui
-      - name: Run Electron P4 E2E
+        run: xvfb-run -a npm test -- test:ui-e2e -- --release
+      - name: Run Electron native UI E2E
         if: runner.os != 'Linux'
-        run: npm test -- test:codex-runtime:ui
+        run: npm test -- test:ui-e2e -- --release
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: e2e-${{ matrix.target }}
-          path: artifacts/qa/codex-runtime-p4-*.png
+          path: ${{ env.MANA_NATIVE_UI_EVIDENCE_DIR }}
           if-no-files-found: error
 
   package-and-verify:
