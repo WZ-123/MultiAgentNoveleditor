@@ -462,6 +462,8 @@ src/index.css 直接引用 HeroUI 样式，现在明确声明已锁定的 @herou
 
 旧全量界面的三章流程另暴露了宿主进度初始化时机错误。普通聊天在执行中才声明项目保存，原宿主已写入三个章节，却没有创建项目进度。现在同一个初始化入口支持回合开始时或随后声明保存。主代理检查了修复前后的界面和三份正式章节的读回：项目共 101 字，本轮新增 86 字，最后保存 chapter-004.md。另核对新增人物卡的实际存储与助手回执。旧全量套件随后停在记忆纠错。合成供应商没有从 prepare_novel_patch 拿到已审核补丁，流程未进入批准，无保存记录。该历史夹具保留在任务池。[失败记录](../artifacts/qa/declared-writing-progress/legacy-memory-failure.json)[三章读回](../artifacts/qa/declared-writing-progress/readback.json) · [进度截图](../artifacts/qa/declared-writing-progress/after.png) · [角色卡读回](../artifacts/qa/declared-writing-progress/character-readback.json)
 
+冷启动复跑曾在章节按钮出现前读取空元素。提交 `5ded9c1` 让驱动在同一次检查中确认按钮可用并点击，随后仍核对原始正文。人为将实际章节元数据的返回延迟 4,001 毫秒后，两进程的五项流程完整通过；主代理又用全新目录、正常启动重跑并逐张复核。[慢启动对照](../artifacts/qa/native-ui-startup/timing.json)
+
 ### 发布制品名称与安装文件内容
 
 提交 `41ae466` 让制品生成器和五平台汇总器从产品名、仓库版本、目标系统和架构生成相同的正式名称。改前，一份文件可以满足五个平台的 SHA-256 检查。改后同一组回执被拒，五个不同目标的合成对照通过。互换架构、版本不符、错扩展名和额外可发布文件也被拒。此结果来自汇总层的本机测试。

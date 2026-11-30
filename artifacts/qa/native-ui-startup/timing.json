@@ -1,0 +1,24 @@
+{
+  "beforeRendererError": "UI_RENDERER Uncaught TypeError: Cannot read properties of null (reading 'click')",
+  "beforeScreenshots": 0,
+  "injectedDelayMs": 4000,
+  "observedMetadataDelayMs": 4001,
+  "metadataTiming": [
+    {
+      "stage": "armed real desktop host",
+      "time": 1796019839187
+    },
+    {
+      "stage": "installed at real chapter metadata source",
+      "time": 1796019839210
+    },
+    {
+      "stage": "holding real chapter metadata",
+      "time": 1796019839517
+    },
+    {
+      "stage": "returned real chapter metadata",
+      "time": 1796019843518
+    }
+  ]
+}
