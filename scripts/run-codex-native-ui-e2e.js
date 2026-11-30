@@ -314,7 +314,7 @@ async function run() {
     if (text.includes('普通问答：说明当前执行链')) return [{ text: '原生 Codex 问答已完成。' }];
     return [{ text: '原生 Codex 测试完成。' }];
   }
-  let activeTurn = null;
+  const activeTurns = new Map();
   const fake = await createFakeResponsesServer({
     respond(body) {
       const inputs = Array.isArray(body.input) ? body.input : [];
@@ -324,12 +324,13 @@ async function run() {
       if (currentText.includes('Call the connection_probe tool exactly once')) return recentOutput(body)
         ? { text: 'true' } : tool('connection_probe', {});
       if (!user) return { text: '原生 Codex 测试完成。' };
-      if (!activeTurn || activeTurn.key !== user.key) {
-        activeTurn = { key: user.key, userIndex: user.index, steps: buildPlan(user, body), index: 0, awaitingOutput: false, finished: false, finalResponse: null, expectedError: null, pendingReadback: null };
+      const turnKey = JSON.stringify([typeof body.prompt_cache_key === 'string' ? body.prompt_cache_key : null, user.key]);
+      let turn = activeTurns.get(turnKey);
+      if (!turn) {
+        turn = { steps: buildPlan(user, body), index: 0, awaitingOutput: false, finished: false, finalResponse: null, expectedError: null, pendingReadback: null };
+        activeTurns.set(turnKey, turn);
       }
-      const turn = activeTurn;
       if (turn.finished) return turn.finalResponse;
-      turn.userIndex = user.index;
       if (turn.awaitingOutput) {
         if (turn.expectedError) assertExpectedFailure(body, turn.expectedError);
         else assertToolSucceeded(body);
