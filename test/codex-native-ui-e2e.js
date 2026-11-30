@@ -147,7 +147,15 @@ async function runCodexNativeUiE2E(win) {
     await send(win, '人物卡修改：新增测试人物');
     await waitFor(win, `document.querySelector('[data-testid="codex-confirmation-card"]')`);
     await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-testid="codex-confirmation-card"] button')].find(b=>b.innerText.includes('确认写入')).click()`);
-    await waitFor(win, `document.querySelector('[data-testid="codex-chat-panel"]')?.dataset.runState === 'completed' && document.body.innerText.includes('已保存并读回 1 项资源。')`);
+    await waitFor(win, `(() => {
+      const panel = document.querySelector('[data-testid="codex-chat-panel"]');
+      if (panel?.dataset.runState !== 'completed') return false;
+      const messages = panel.querySelectorAll('[data-testid="codex-message-assistant"]');
+      const latestMessage = messages[messages.length - 1];
+      const text = latestMessage?.innerText || '';
+      return text.includes('本回合已结束 · 已保存 1 项修改')
+        && text.includes('character:qa-person · create');
+    })()`);
     await waitFor(win, `document.body.innerText.includes('验收角色')`);
     if ((await novelData.readCharacter(continuousNovel.dir, 'qa-person')).name !== '验收角色') throw new Error('character not committed');
     await screenshot(win, 'chat-chain-character-refreshed.png');
