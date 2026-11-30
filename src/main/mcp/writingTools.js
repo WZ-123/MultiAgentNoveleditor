@@ -1,5 +1,6 @@
 'use strict';
 const { strictCloneJson } = require('../../domain/json.mjs');
+const { CHARACTER_MEMORY_CATEGORIES } = require('../../domain/characterMemory.mjs');
 const { requiresRoleplayCandidate } = require('../codex-runtime/writingScope');
 const {MAX_PATCH_RESOURCES}=require('../codex-runtime/limits');
 
@@ -120,8 +121,7 @@ function exactReplace(content, replacements) {
 function appendMemory(content, id, delta, baseline) {
   const memory = JSON.parse(content);
   if (memory.characterId !== id) fail('memory_identity_mismatch', '角色记忆身份与目标不一致');
-  const keys = ['factsKnown', 'emotionalMemory', 'relationshipDeltas', 'unresolvedIntentions', 'privateMisbeliefs'];
-  for (const key of keys) {
+  for (const key of CHARACTER_MEMORY_CATEGORIES) {
     if (!Object.hasOwn(delta, key)) continue;
     if (!Array.isArray(delta[key])) fail('invalid_memory_delta', `${key} 必须为数组`);
     const entries = [...(memory[key] || [])];
@@ -245,7 +245,7 @@ async function buildNovelPatch(args, ctx, cachedIdentity = null) {
       const parsed = parseResourceRef(ref);
       if (parsed.kind !== 'character-memory' || before == null) fail('invalid_memory_target', 'memoryAppend 仅更新已经存在的角色记忆');
       const delta={...change.memoryAppend};
-      for(const key of ['factsKnown','emotionalMemory','relationshipDeltas','unresolvedIntentions','privateMisbeliefs']) {
+      for(const key of CHARACTER_MEMORY_CATEGORIES) {
         if(Array.isArray(delta[key]))delta[key]=delta[key].map(item=>item&&typeof item==='object'&&!Array.isArray(item)&&!Object.hasOwn(item,'id')?{...item,id:randomUUID()}:item);
       }
       after = appendMemory(before, parsed.key, delta, run.memoryBaselines?.[ref]);
@@ -345,7 +345,7 @@ async function inspectWritingTask(args, ctx) {
     instruction: '这是同一次任务内的真实缺项预检，不是终态。按缺项补齐后再交付；不重写已达标内容、不跳过批准。report 若提供则按与最终审校相同的 hash、原文位置、实际读取和覆盖规则核验。' };
 }
 const memoryDeltaSchema = { type: 'object', properties: Object.fromEntries([
-  ...['factsKnown','emotionalMemory','relationshipDeltas','unresolvedIntentions','privateMisbeliefs'].map(key => [key,{type:'array',items:{type:'object',properties:{id:{type:'string',description:'Omit for new entries: host assigns identity. Supply only to update a previously read entry created in this task; original entries are immutable.'},summary:{type:'string'}},required:['summary'],additionalProperties:true}}]),
+  ...CHARACTER_MEMORY_CATEGORIES.map(key => [key,{type:'array',items:{type:'object',properties:{id:{type:'string',description:'Omit for new entries: host assigns identity. Supply only to update a previously read entry created in this task; original entries are immutable.'},summary:{type:'string'}},required:['summary'],additionalProperties:true}}]),
   ['lastUpdatedChapterRef',{type:'string'}],
 ]), additionalProperties:false };
 const evidenceSchema = { type:'object', properties:{ resourceRef:{type:'string'},location:{type:'string',description:'Optional when quote is unique in the actually read resource; host resolves exact lines. Explicit locations are checked strictly.'},quote:{type:'string'} }, required:['resourceRef','quote'], additionalProperties:false };

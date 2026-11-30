@@ -4,6 +4,7 @@ const {MAX_PATCH_RESOURCES}=require('./limits');
 // The ordinary chat entrance uses the same preparation adapter as every other
 // caller. This module only describes its input, never executes or saves prose.
 const {strictObject:object,arrayOf:array}=require('./structuredOutputSchema');
+const {CHARACTER_MEMORY_CATEGORIES}=require('../../domain/characterMemory.mjs');
 const string = { type: 'string' };
 const memoryEntry = object({ summary: string });
 const schema = object({
@@ -13,8 +14,8 @@ const schema = object({
     object({ resourceRef: string, content: string }),
     object({ resourceRef: string, replacements: { type: 'array', minItems: 1, items: object({ oldText: string, newText: string, all: { type: 'boolean' } }) } }),
     object({ resourceRef: string, memoryAppend: object({
-      factsKnown: array(memoryEntry), emotionalMemory: array(memoryEntry), relationshipDeltas: array(memoryEntry),
-      unresolvedIntentions: array(memoryEntry), privateMisbeliefs: array(memoryEntry), lastUpdatedChapterRef: string,
+      ...Object.fromEntries(CHARACTER_MEMORY_CATEGORIES.map(key => [key, array(memoryEntry)])),
+      lastUpdatedChapterRef: string,
     }) }),
   ] } },
 });

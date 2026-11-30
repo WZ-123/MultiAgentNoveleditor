@@ -1,6 +1,6 @@
 'use strict';
 const {isDeepStrictEqual}=require('node:util');
-const MEMORY_KEYS=['factsKnown','emotionalMemory','relationshipDeltas','unresolvedIntentions','privateMisbeliefs'];
+const {CHARACTER_MEMORY_CATEGORIES:MEMORY_KEYS}=require('../../domain/characterMemory.mjs');
 function assertMemoryBaseline(baseline,after) {
   if(!baseline) return;
   for(const key of MEMORY_KEYS) {

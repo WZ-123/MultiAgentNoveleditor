@@ -252,6 +252,39 @@ async function main() {
       assert.equal((await check([{actualTime:'2026-10-19T00:05:00Z',displayedTime:'2026-10-18T23:58:00Z',offsetMinutes:-7}])).feasible,true);
       assert.equal((await check([{actualTime:'18:05',displayedTime:'约整点',offsetMinutes:-7}])).feasible,null);
     });
+    await test('character memory category contract stays aligned across public boundaries',async()=>{
+      const expected=['factsKnown','emotionalMemory','relationshipDeltas','unresolvedIntentions','privateMisbeliefs'];
+      const {CHARACTER_MEMORY_CATEGORIES,emptyCharacterMemory}=await import('../src/domain/characterMemory.mjs');
+      const {MEMORY_KEYS,assertMemoryBaseline}=require('../src/main/codex-runtime/memoryBaseline');
+      assert.deepEqual(CHARACTER_MEMORY_CATEGORIES,expected);assert.ok(Object.isFrozen(CHARACTER_MEMORY_CATEGORIES));
+      assert.strictEqual(MEMORY_KEYS,CHARACTER_MEMORY_CATEGORIES);
+      assert.strictEqual(require('../src/main/codex-runtime/roleplaySession').categories,CHARACTER_MEMORY_CATEGORIES);
+      const first=emptyCharacterMemory('fresh-a'),second=emptyCharacterMemory('fresh-b');
+      assert.equal(new Set([...expected.map(key=>first[key]),...expected.map(key=>second[key])]).size,expected.length*2);
+      for(const key of expected){first[key].push({summary:key});assert.equal(first[key].length,1);assert.deepEqual(second[key],[]);first[key].pop();}
+      await data.writeCharacter(novel.dir,{id:'contract',name:'记忆契约'});
+      const custom={characterId:'contract',customTop:{kept:true},lastUpdatedChapterRef:ref};
+      for(const key of expected)custom[key]=[{id:'contract-'+key,summary:key,customEntry:key}];
+      await data.writeCharacterMemory(novel.dir,custom);
+      const roundTrip=await data.readCharacterMemory(novel.dir,'contract');
+      assert.deepEqual(Object.keys(roundTrip).filter(key=>!['schemaVersion','characterId','lastUpdatedChapterRef','customTop'].includes(key)),expected);
+      assert.equal(roundTrip.customTop.kept,true);
+      for(const key of expected){
+        assert.equal(roundTrip[key][0].customEntry,key);
+        await assert.rejects(data.writeCharacterMemory(novel.dir,{characterId:'contract',[key]:null}),/must be an array of objects/);
+      }
+      const baseline=emptyCharacterMemory('baseline');
+      for(const key of expected){
+        baseline[key]=[{id:key,summary:'原始'}];
+        assert.throws(()=>assertMemoryBaseline(baseline,{...baseline,[key]:[]}),e=>e.code==='original_memory_changed');
+      }
+      const mcpDelta=getToolByName('prepare_novel_patch').inputSchema.properties.changes.items.properties.memoryAppend;
+      assert.deepEqual(Object.keys(mcpDelta.properties),[...expected,'lastUpdatedChapterRef']);assert.equal('required' in mcpDelta,false);
+      const ordinary=require('../src/main/codex-runtime/ordinaryWriting').preparationInput({text:'契约回归'},{taskConstraints:{},taskRequestText:'契约回归'},[],[]).outputSchema({actors:[]});
+      const ordinaryDelta=ordinary.properties.changes.items.anyOf.find(item=>item.properties?.memoryAppend).properties.memoryAppend;
+      assert.deepEqual(Object.keys(ordinaryDelta.properties),[...expected,'lastUpdatedChapterRef']);
+      assert.deepEqual(ordinaryDelta.required,[...expected,'lastUpdatedChapterRef']);assert.equal(ordinaryDelta.additionalProperties,false);
+    });
     await test('audit snapshots permit explicit original-memory correction while preservation remains protected',async()=>{
       const memoryRef='character-memory:lin';const stored=await readResource(novel,memoryRef);
       snapshot.memoryBaselines={[memoryRef]:JSON.parse(stored.content)};

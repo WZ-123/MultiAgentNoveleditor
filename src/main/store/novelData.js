@@ -12,6 +12,7 @@ const { assertEntityId, entityFileName, safeEntityPath, assertContainedFile } = 
 const fastGlob = require('fast-glob');
 const lockfile = require('proper-lockfile');
 const { novelPaths, ensureNovelLayout, generateId, outlineVolumePath, outlineSectionPath, outlineChapterPath, outlineVolumeDir, outlineSectionDir } = require('./paths');
+const { CHARACTER_MEMORY_CATEGORIES, emptyCharacterMemory } = require('../../domain/characterMemory.mjs');
 const { parseFrontmatter, serializeFrontmatter, readFrontmatterFromFile, computeNextInsertName } = require('./frontmatter');
 const { readJson, writeJson, listJsonFiles, deleteFile, appendJsonl, readJsonl } = require('./jsonStore');
 const storage = require('./projectTransactions');
@@ -345,19 +346,6 @@ async function deleteCharacter(novelDir, id) {
   });
 }
 
-function emptyCharacterMemory(characterId) {
-  return {
-    schemaVersion: 1,
-    characterId: _cleanStr(characterId),
-    lastUpdatedChapterRef: '',
-    factsKnown: [],
-    emotionalMemory: [],
-    relationshipDeltas: [],
-    unresolvedIntentions: [],
-    privateMisbeliefs: [],
-  };
-}
-
 function characterMemoryPath(novelDir, characterId) {
   const np = novelPaths(novelDir);
   const id = _cleanStr(characterId);
@@ -383,13 +371,13 @@ async function storedCharacterMemory(novelDir, characterId) {
 }
 
 function normalizeCharacterMemory(memory, characterId) {
-  const base = emptyCharacterMemory(characterId || memory?.characterId || '');
+  const base = emptyCharacterMemory(_cleanStr(characterId || memory?.characterId || ''));
   if (!_isPlainObject(memory)) throw new Error('characterMemory must be an object');
   if (characterId && _hasOwn(memory, 'characterId') && memory.characterId !== characterId) throw new Error('characterMemory.characterId mismatch');
   const next = { ...base, ...memory };
   next.schemaVersion = 1;
   next.characterId = _cleanStr(next.characterId) || base.characterId;
-  for (const key of ['factsKnown', 'emotionalMemory', 'relationshipDeltas', 'unresolvedIntentions', 'privateMisbeliefs']) {
+  for (const key of CHARACTER_MEMORY_CATEGORIES) {
     if (!Array.isArray(next[key]) || next[key].some(item => !_isPlainObject(item))) throw new Error(`characterMemory.${key} must be an array of objects`);
   }
   next.lastUpdatedChapterRef = _cleanStr(next.lastUpdatedChapterRef);
@@ -398,7 +386,7 @@ function normalizeCharacterMemory(memory, characterId) {
 
 async function readCharacterMemory(novelDir, characterId) {
   const memory = await storedCharacterMemory(novelDir, characterId);
-  return memory == null ? emptyCharacterMemory(characterId) : normalizeCharacterMemory(memory, characterId);
+  return memory == null ? emptyCharacterMemory(_cleanStr(characterId)) : normalizeCharacterMemory(memory, characterId);
 }
 
 async function characterMemoryExists(novelDir, characterId) {
@@ -439,7 +427,7 @@ async function patchCharacterMemory(novelDir, characterId, patch = {}) {
   const current = await readCharacterMemory(novelDir, characterId);
   const next = { ...current, ...(patch && typeof patch === 'object' ? patch : {}) };
   next.characterId = current.characterId || _cleanStr(characterId);
-  for (const key of ['factsKnown', 'emotionalMemory', 'relationshipDeltas', 'unresolvedIntentions', 'privateMisbeliefs']) {
+  for (const key of CHARACTER_MEMORY_CATEGORIES) {
     next[key] = mergeMemoryArray(current[key], patch?.[key], key);
   }
   return writeCharacterMemory(novelDir, next);

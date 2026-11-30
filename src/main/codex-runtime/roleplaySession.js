@@ -26,7 +26,7 @@ const { strictCloneJson: clone } = require('../../domain/json.mjs');
 const {strictObject:object,arrayOf:array}=require('./structuredOutputSchema');
 const string={type:'string'};
 const bool={type:'boolean'};
-const categories=['factsKnown','emotionalMemory','relationshipDeltas','unresolvedIntentions','privateMisbeliefs'];
+const {CHARACTER_MEMORY_CATEGORIES:categories,emptyCharacterMemory}=require('../../domain/characterMemory.mjs');
 const memoryChecks=Object.freeze({
  chronology:'按本人见闻的先后顺序核对草稿，不倒置事件或发言。',
  hearsay:'区分亲眼观察、听到的陈述与已验证的事实；听闻不等于属实。',
@@ -914,7 +914,7 @@ async function execute(service,run,s,controller){
    if(protocol.memoryEvidenceIssues(value,input).length){delete s.outputs[memoryKey];s.validationFeedback={...s.validationFeedback,[memoryKey]:'事实引用本人perceptions；本人proposalId仅用于emotion或intention，不能支持factsKnown。空增量合法。'};fail('roleplay_memory_evidence','记忆依据或认识修正引用无效');}
    if(narrative.enabled(s)&&!value.entries.length){preserveMemory(ref);return;}
    const id=ref.slice('character:'.length);
-   const memory=p.memory?clone(p.memory):{schemaVersion:1,characterId:id,lastUpdatedChapterRef:'',...Object.fromEntries(categories.map(k=>[k,[]]))};
+   const memory=p.memory?clone(p.memory):emptyCharacterMemory(id);
    for(const entry of value.entries){const supersedes=entry.supersedes.flatMap(viewId=>{const f=p.subjectiveBaseline.find(f=>f.id===viewId);return categories.flatMap(k=>(p.memory?.[k]||[]).filter(e=>e.summary?.includes(f.quote)).map(e=>e.id)).filter(Boolean);});memory[entry.category].push({...entry,supersedes,id:crypto.randomUUID(),sourceSessionId:s.id});}
    if(value.entries.length||!p.memory)memory.lastUpdatedChapterRef=s.chapterResourceRef;
    memories['character-memory:'+id]=JSON.stringify(memory,null,2)+'\n';
