@@ -51,6 +51,7 @@
     "test:ui-e2e": "npx vite build && node scripts/run-codex-native-ui-e2e.js",
     "test:responses-config:ui": "npx vite build && node scripts/run-responses-config-v6-ui-e2e.js",
     "test:deepseek-live-provider:ui": "npx vite build && node scripts/run-deepseek-live-provider-ui-e2e.js",
+    "test:deepseek:release": "node scripts/run-deepseek-verification-live.cjs --release-flash",
     "test:deepseek-live-novel:ui": "npx vite build && node scripts/run-deepseek-live-novel-ui-e2e.js",
     "test:import-saga:ui": "npx vite build && node scripts/run-import-saga-ui-e2e.js",
     "test:candidate-delivery": "node test/candidate-delivery.test.js",

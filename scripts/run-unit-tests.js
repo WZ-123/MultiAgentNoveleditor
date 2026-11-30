@@ -115,6 +115,7 @@ const tests = [
   'test/model-config-discard-ipc.test.js',
   'test/responses-verification-lifecycle.test.js',
   'test/codex-native-cutover.test.js',
+  'test/deepseek-release-smoke.test.js',
   'test/deepseek-no-reasoning-bridge.test.js',
   'test/deepseek-novella-consistency-cache.test.js',
   'test/exact-duplicate-cleanup.test.js',

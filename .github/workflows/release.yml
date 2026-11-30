@@ -49,10 +49,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test -- prepare:codex-runtime
-      - name: Run three DeepSeek routes and Pro sanity
-        run: xvfb-run -a npm test -- test:codex-runtime:deepseek-live
+      - name: Run four official DeepSeek Flash release checks
+        run: npm test -- test:deepseek:release
         env:
-          MANA_USER_DATA_ROOT: ${{ runner.temp }}/mana-live-provider
           MANA_DEEPSEEK_LIVE_KEY: ${{ secrets.DEEPSEEK_LIVE_SMOKE_KEY }}
 
   e2e-five-platform:
