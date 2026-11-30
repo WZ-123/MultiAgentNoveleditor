@@ -113,7 +113,7 @@ async function epubBuffer(marker) {
   const JSZip = createRequire(require.resolve('epub'))('jszip');
   const zip = new JSZip();
   const date = new Date('2020-01-01T00:00:00Z');
-  const add = (name, data) => zip.file(name, data, { date });
+  const add = (name, data) => zip.file(name, data, { date, createFolders: false });
   const chapter = (name, text) => `<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>${name}</title></head><body><p>${text.repeat(5)}</p></body></html>`;
   add('mimetype', 'application/epub+zip');
   add('META-INF/container.xml', '<?xml version="1.0"?><container><rootfiles><rootfile media-type="application/oebps-package+xml" full-path="OEBPS/content.opf"/></rootfiles></container>');
@@ -131,6 +131,9 @@ async function epubBuffer(marker) {
   add('OEBPS/one.xhtml', chapter('One', 'Spine chapter one has enough meaningful text for extraction. '));
   add('OEBPS/two.xhtml', chapter('Two', 'Spine chapter two also has enough meaningful text for extraction. '));
   add('OEBPS/unused-metadata.txt', marker);
+  for (const [name, entry] of Object.entries(zip.files)) {
+    assert.equal(entry.date.getTime(), date.getTime(), `unexpected timestamp for ${name}`);
+  }
   return zip.generateAsync({ type: 'nodebuffer', compression: 'STORE' });
 }
 
