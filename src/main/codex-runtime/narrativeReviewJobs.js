@@ -29,12 +29,22 @@ function citationCatalogue(sources) {
   return citations;
 }
 async function write(file,value){await fs.mkdir(directory(),{recursive:true,mode:0o700});const tmp=file+'.tmp-'+crypto.randomUUID();await fs.writeFile(tmp,JSON.stringify(value),{mode:0o600});await fs.rename(tmp,file);}
-async function buildBundle(run,entry) {
+function reviewScope(run) {
   const observed=observedReadRefs(run.items);
   const targets=[...reviewTargets(run.taskConstraints,[...(run.savedResources||run.committedResources||[]),...(run.reusedSavedResources||[])],observed)];
   const refs=[...new Set([...targets,...(run.taskConstraints?.requiredReadResourceRefs||[]),...observed])].sort();
-  const sources=readableSources((await Promise.all(refs.map(ref=>readResource(entry,ref).catch(()=>null)))).filter(Boolean));
-  if(sources.length!==refs.length)throw new Error('review_required_source_missing');
+  return {targets,refs};
+}
+async function readReviewSource(entry,ref) {
+  try{return await readResource(entry,ref);}
+  catch(cause) {
+    const code=cause?.code==='ENOENT'||cause?.details?.reason==='resource_not_found'?'review_required_source_missing':'review_source_read_failed';
+    throw Object.assign(new Error(code),{code,cause});
+  }
+}
+async function buildBundle(run,entry) {
+  const {targets,refs}=reviewScope(run);
+  const sources=readableSources(await Promise.all(refs.map(ref=>readReviewSource(entry,ref))));
   return {protocolVersion:5,craftVersion:require('./fictionCraft').version,taskConstraints:run.taskConstraints,requestText:run.requestText||'',taskRequestText:run.taskRequestText||run.requestText||'',targets,
     citations:citationCatalogue(sources),sources:sources.map(source=>({resourceRef:source.resourceRef,kind:source.kind,hash:source.sourceHash,content:source.content,...(source.styleProfile?{styleProfile:source.styleProfile}:{})})),
     priorMemories:run.memoryBaselines||{}};
@@ -229,4 +239,4 @@ async function* pendingReviewJobs(running) {
     };
   }
 }
-module.exports={buildBundle,requestReview,digest,pendingReviewJobs,reviewInput,reviewView,removeRunJobs,citationCatalogue,makeReviewSchema,resolveReview,reviewCandidate,requestCandidateReview};
+module.exports={buildBundle,reviewScope,readReviewSource,requestReview,digest,pendingReviewJobs,reviewInput,reviewView,removeRunJobs,citationCatalogue,makeReviewSchema,resolveReview,reviewCandidate,requestCandidateReview};

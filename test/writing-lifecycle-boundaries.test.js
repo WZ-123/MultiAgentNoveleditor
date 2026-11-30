@@ -206,6 +206,73 @@ test('a canonical source changed during assessment cannot become a successful re
   assert.deepEqual(parent.items, []);
 });
 
+async function nextPersistedReviewJob() {
+  const deadline = Date.now() + 2000;
+  while (Date.now() < deadline) {
+    for await (const job of jobs.pendingReviewJobs(new Map())) return job;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  throw new Error('review job was not persisted');
+}
+async function persistedReviewKeys() {
+  const keys = [];
+  for await (const job of jobs.pendingReviewJobs(new Map())) keys.push(job.key);
+  return keys;
+}
+async function exerciseTerminalSourceFailure(t, expectedError, damageSource) {
+  const { root, entry, data, cleanup } = await fixture(t);
+  const parent = reviewParent(entry);
+  const chapterPath = path.join(entry.dir, 'chapters', 'chapter-001.md');
+  const originalChapterBytes = await fs.readFile(chapterPath);
+  let inferences = 0;
+  const service = reviewService(parent, async () => { inferences++; return response; });
+  const narrativeReviewErrors = [];
+  service.on('narrativeReviewError', error => narrativeReviewErrors.push(error));
+  const request = jobs.requestReview(parent, entry, { timeoutMs: 2000 });
+  const settled = request.then(value => ({ value }), error => ({ error }));
+  cleanup(() => settled);
+  const pending = await nextPersistedReviewJob();
+  await damageSource({ entry, data });
+  const stopHost = attachJobHost(service);
+  cleanup(stopHost);
+  const outcome = await until(settled);
+  if (outcome.error) throw outcome.error;
+  const expected = { ok: false, key: pending.key, error: expectedError };
+  assert.deepEqual(outcome.value, expected);
+  assert.equal(JSON.stringify(outcome.value).includes(root), false);
+  assert.equal(inferences, 0);
+  const resultFile = path.join(root, 'data', 'narrative-review-jobs', `${pending.key}.result.json`);
+  const stored = await fs.readFile(resultFile, 'utf8');
+  assert.deepEqual(JSON.parse(stored), expected);
+  assert.deepEqual(await persistedReviewKeys(), []);
+  if (expectedError === 'review_source_read_failed') {
+    await fs.rmdir(chapterPath);
+  }
+  await fs.writeFile(chapterPath, originalChapterBytes);
+  const repeated = await jobs.requestReview(parent, entry, { timeoutMs: 2000 });
+  assert.deepEqual(repeated, expected);
+  assert.equal(await fs.readFile(resultFile, 'utf8'), stored);
+  assert.deepEqual(await persistedReviewKeys(), []);
+  assert.equal(inferences, 0);
+  assert.deepEqual(narrativeReviewErrors, []);
+  assert.equal(parent.reviewSubmission, undefined);
+  assert.deepEqual(parent.committedResources, []);
+}
+
+test('a missing canonical review source publishes a terminal result instead of retrying inference', async t => {
+  await exerciseTerminalSourceFailure(t, 'review_required_source_missing', async ({ entry, data }) => {
+    await data.deleteChapter(entry.dir, 'chapter-001.md', { confirmed: true, commandId: 'test-review-source-missing' });
+  });
+});
+
+test('a canonical review source read failure is terminal without leaking filesystem paths', async t => {
+  await exerciseTerminalSourceFailure(t, 'review_source_read_failed', async ({ entry }) => {
+    const chapter = path.join(entry.dir, 'chapters', 'chapter-001.md');
+    await fs.rename(chapter, `${chapter}.held`);
+    await fs.mkdir(chapter);
+  });
+});
+
 test('read-only formal review freezes the durable snapshot and binds the real parent', async t => {
   const { root, entry, data, cleanup } = await fixture(t);
   const { CodexSessionService } = require('../src/main/codex-runtime/codexSessionService');

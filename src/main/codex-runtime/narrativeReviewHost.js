@@ -1,15 +1,14 @@
 'use strict';
 
 const crypto = require('node:crypto');
-const { readResource } = require('../mcp/novelResources');
 const { narrativeReviewInstructions } = require('./executionPrinciples');
 const { requiresRoleplayCandidate } = require('./writingScope');
-const { buildBundle, makeReviewSchema, pendingReviewJobs, resolveReview, reviewInput } = require('./narrativeReviewJobs');
+const { makeReviewSchema, pendingReviewJobs, readReviewSource, resolveReview, reviewInput, reviewScope } = require('./narrativeReviewJobs');
 const { jsonDigest: digest } = require('../jsonDigest');
 
 async function sourcesCurrent(bundle,entry) {
   return (await Promise.all(bundle.sources.map(async source=>{
-    const actual=await readResource(entry,source.resourceRef).catch(()=>null);
+    const actual=await readReviewSource(entry,source.resourceRef);
     return actual?.sourceHash===source.hash&&(actual.kind==='style'?require('../import/styleProfile').contextProfile(actual.content).content:actual.content)===source.content;
   }))).every(Boolean);
 }
@@ -72,15 +71,32 @@ function attachJobHost(service) {
         if(job.bundle.taskConstraints?.intentBinding?.version===4&&job.bundle.taskConstraints.intentBinding.status==='declared')await service._syncDeclaredRequirements(parent);
         const parentIsLive=()=>!stopped&&service.activeRuns.get(parent.runId)===parent&&!parent.interruptionRequested&&!parent.finalizing;
         if(!parentIsLive())continue;
-        const allowed=await buildBundle({...parent,savedResources:parent.committedResources},parent.entry);
+        const {refs}=reviewScope({...parent,savedResources:parent.committedResources});
         // Freeze the request, not the growing notification transcript. A late
         // successful read may add context; it cannot invalidate unchanged input.
-        const sourcesChanged=job.bundle.sources.some(source=>!allowed.sources.some(actual=>actual.resourceRef===source.resourceRef))
-          || digest(job.bundle.taskConstraints)!==digest(parent.taskConstraints)
-          || digest(job.bundle.priorMemories)!==digest(parent.memoryBaselines||{})
-          || !await sourcesCurrent(job.bundle,parent.entry);
+        const metadataMismatch=job.bundle.sources.some(source=>!refs.includes(source.resourceRef))
+          ||digest(job.bundle.taskConstraints)!==digest(parent.taskConstraints)
+          ||digest(job.bundle.priorMemories)!==digest(parent.memoryBaselines||{});
+        let rejectionCode=metadataMismatch?'review_sources_changed':null;
+        if(!metadataMismatch) {
+          try {
+            const sourcesAreCurrent=await sourcesCurrent(job.bundle,parent.entry);
+            if(!sourcesAreCurrent) {
+              rejectionCode='review_sources_changed';
+            }
+          } catch(error) {
+            if(error.code==='review_required_source_missing'||error.code==='review_source_read_failed') {
+              rejectionCode=error.code;
+            } else {
+              throw error;
+            }
+          }
+        }
         if(!parentIsLive())continue;
-        if(sourcesChanged){await publish({ok:false,key,error:'review_sources_changed'});continue;}
+        if(rejectionCode!==null) {
+          await publish({ok:false,key,error:rejectionCode});
+          continue;
+        }
         const actual=job.bundle;
         const controller=new AbortController();
         const isLive=()=>!controller.signal.aborted&&parentIsLive();
