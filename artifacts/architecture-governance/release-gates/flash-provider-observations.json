@@ -1,0 +1,22 @@
+{
+  "date": "2026-11-30",
+  "sourceHeadBeforeReleaseChanges": "398f86a",
+  "entry": "production CodexSessionService.verifyModel",
+  "runtimeVersion": "0.166.0",
+  "upstream": "https://api.deepseek.com",
+  "model": "deepseek-v4-flash",
+  "syntheticInputs": true,
+  "realProvider": true,
+  "source": "sanitized transcript of four successful execution observations",
+  "observations": [
+    {"effort":"max","mode":"responses","text":"MANA_RESPONSES_OK","tools":[],"requests":[{"path":"/responses","effort":"max","topP":0.95,"toolReturn":false,"status":200}],"ok":true},
+    {"effort":"max","mode":"tools","text":"true","tools":[{"server":"novel_tools","tool":"connection_probe","status":"completed","failed":false}],"requests":[{"path":"/responses","effort":"max","topP":0.95,"toolReturn":false,"status":200},{"path":"/responses","effort":"max","topP":0.95,"toolReturn":true,"status":200}],"ok":true},
+    {"effort":"none","mode":"responses","text":"MANA_RESPONSES_OK","tools":[],"requests":[{"path":"/chat/completions","thinking":"disabled","toolReturn":false,"status":200}],"ok":true},
+    {"effort":"none","mode":"tools","text":"ok = true","tools":[{"server":"novel_tools","tool":"connection_probe","status":"completed","failed":false}],"requests":[{"path":"/chat/completions","thinking":"disabled","toolReturn":false,"status":200},{"path":"/chat/completions","thinking":"disabled","toolReturn":true,"status":200}],"ok":true}
+  ],
+  "interimIssues": [
+    "Managed sandbox denied loopback listener before any provider call. Escalation allowed the read-only live probe.",
+    "Initial none probes hit a bug in the temporary observation script before fetch. After correcting the treatment of Chat Completions messages, both none probes passed without product changes."
+  ],
+  "limits": ["No actual Pro calls", "CLI verification, not Electron UI", "No novel mutation or literary quality assessment", "No release CI run in this receipt"]
+}

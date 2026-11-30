@@ -1,0 +1,8 @@
+
+> multi-agent-novel-assistant@0.0.9 test
+> node scripts/run-test-script.js test:deepseek:release
+
+{"connectionId":"deepseek-release-flash","modelId":"deepseek-v4-flash","mode":"responses","effort":"max","ok":true}
+{"connectionId":"deepseek-release-flash","modelId":"deepseek-v4-flash","mode":"tools","effort":"max","ok":true}
+{"connectionId":"deepseek-release-flash","modelId":"deepseek-v4-flash","mode":"responses","effort":"none","ok":true}
+{"connectionId":"deepseek-release-flash","modelId":"deepseek-v4-flash","mode":"tools","effort":"none","ok":true}
