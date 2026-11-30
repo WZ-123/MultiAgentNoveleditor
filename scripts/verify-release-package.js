@@ -58,7 +58,10 @@ function findReleaseArtifact(distRoot, platform, explicit) {
 }
 
 function resourcesForTarget(distRoot, target) {
-  const matches = findRuntimeRoots(distRoot).filter((runtimeRoot) => {
+  const candidates = target.startsWith('linux-')
+    ? [path.join(distRoot, 'resources', 'codex-runtime')]
+    : findRuntimeRoots(distRoot);
+  const matches = candidates.filter((runtimeRoot) => {
     const receipt = JSON.parse(fs.readFileSync(path.join(runtimeRoot, 'install-receipt.json'), 'utf8'));
     return receipt.target === target;
   });
@@ -92,11 +95,11 @@ function verifyPublicConfig(resourcesRoot) {
   return { relayOrigin: new URL(config.relayBaseUrl).origin, keyIds: config.jwks.keys.map((key) => key.kid).sort() };
 }
 
-function verifyMacReleaseMetadata(resourcesRoot) {
+function verifyReleaseMetadata(resourcesRoot) {
   const installedPackage = JSON.parse(asar.extractFile(path.join(resourcesRoot, 'app.asar'), 'package.json').toString('utf8'));
   const repositoryPackage = require('../package.json');
-  assert.equal(installedPackage.name, repositoryPackage.name, 'macOS app name does not match the repository package name');
-  assert.equal(installedPackage.version, repositoryPackage.version, 'macOS app version does not match the repository release version');
+  assert.equal(installedPackage.name, repositoryPackage.name, 'installed app name does not match the repository package name');
+  assert.equal(installedPackage.version, repositoryPackage.version, 'installed app version does not match the repository release version');
 }
 
 function appExecutable(resourcesRoot, platform, arch) {
@@ -154,25 +157,12 @@ function verifyWindows(executable, required) {
   return { checked: true, signed: signature.Status === 'Valid', subject: signature.Subject || null, thumbprint: signature.Thumbprint || null };
 }
 
-function verifyLinuxAppImage(artifact, requiredArch) {
-  if (process.platform !== 'linux') throw new Error('AppImage verification must run on Linux');
+async function verifyLinuxAppImage(artifact, verifyInstalled, runImageTool = run) {
   assert.ok((fs.statSync(artifact).mode & 0o111) !== 0, 'AppImage is not executable');
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'mana-appimage-verify-'));
   try {
-    run(artifact, ['--appimage-extract'], { cwd: temporary, label: 'AppImage extraction', timeout: 180_000 });
-    const extracted = path.join(temporary, 'squashfs-root');
-    assert.ok(fs.existsSync(path.join(extracted, 'resources', 'app.asar')), 'AppImage does not contain app.asar');
-    const scan = scanArtifact(extracted);
-    assert.deepEqual(scan.findings, [], 'AppImage extraction contains secrets or development-only files');
-    const executableCandidates = fs.readdirSync(extracted, { withFileTypes: true })
-      .filter((entry) => entry.isFile())
-      .map((entry) => path.join(extracted, entry.name))
-      .filter((file) => {
-        try { return detectArchitecture(fs.readFileSync(file).subarray(0, 4096)) === requiredArch; }
-        catch { return false; }
-      });
-    assert.ok(executableCandidates.length > 0, 'AppImage does not contain an executable for the expected architecture');
-    return { extracted: true, secretScan: true };
+    await runImageTool(artifact, ['--appimage-extract'], { cwd: temporary, label: 'AppImage extraction', timeout: 180_000 });
+    return await verifyInstalled(path.join(temporary, 'squashfs-root'));
   } finally {
     fs.rmSync(temporary, { recursive: true, force: true });
   }
@@ -242,17 +232,16 @@ async function verifyReleasePackage(options = {}, mountDmg = withMountedDmg) {
     const publicConfig = verifyPublicConfig(resourcesRoot);
     const skillsSha256 = verifySkills(resourcesRoot);
     const asarInfo = verifyAsar(resourcesRoot);
-    if (platform === 'darwin') verifyMacReleaseMetadata(resourcesRoot);
-    const secretScan = scanArtifact(resourcesRoot);
-    assert.deepEqual(secretScan.findings, [], 'packaged resources contain a secret or development-only file');
+    if (platform === 'darwin' || platform === 'linux') verifyReleaseMetadata(resourcesRoot);
+    const secretScan = scanArtifact(platform === 'linux' ? contentsRoot : resourcesRoot);
+    assert.deepEqual(secretScan.findings, [], 'packaged installation contains a secret or development-only file');
     const sidecar = await verifySidecar({ root: runtimeRoot, launch: 'true' });
     const app = appExecutable(resourcesRoot, platform, arch);
     assert.equal(detectArchitecture(fs.readFileSync(app.executable).subarray(0, 4096)), arch, 'Electron executable architecture mismatch');
-    const appImage = platform === 'linux' ? verifyLinuxAppImage(artifact, arch) : null;
     await verifyPackagedMcp(app.executable, resourcesRoot);
     const responses = verifyPackagedResponses(app.executable, resourcesRoot);
     const appExecutableSha256 = await sha256File(app.executable);
-    return { publicConfig, skillsSha256, asarInfo, secretScan, sidecar, appImage, responses, appExecutableSha256 };
+    return { publicConfig, skillsSha256, asarInfo, secretScan, sidecar, responses, appExecutableSha256 };
   };
 
   const releaseOutput = path.resolve(String(options.output || path.join(ROOT, 'artifacts', 'release-output')));
@@ -261,23 +250,27 @@ async function verifyReleasePackage(options = {}, mountDmg = withMountedDmg) {
   const releaseArtifact = path.join(releaseOutput, releaseName);
   let verified;
   let artifactSha256;
-  let macStaging = null;
-  const cleanupMacSnapshot = () => {
-    if (!macStaging) return;
-    fs.rmSync(path.join(macStaging, path.basename(artifact)), { force: true });
+  let artifactStaging = null;
+  const cleanupArtifactSnapshot = () => {
+    if (!artifactStaging) return;
+    fs.rmSync(path.join(artifactStaging, path.basename(artifact)), { force: true });
     try {
-      fs.rmdirSync(macStaging);
+      fs.rmdirSync(artifactStaging);
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
   };
   try {
-    if (platform === 'darwin') {
+    if (platform === 'darwin' || platform === 'linux') {
       // Verify and publish one private snapshot on the release filesystem.
-      macStaging = fs.mkdtempSync(path.join(releaseOutput, '.mana-release-dmg-'));
-      const stagedArtifact = path.join(macStaging, path.basename(artifact));
+      artifactStaging = fs.mkdtempSync(path.join(releaseOutput, '.mana-release-artifact-'));
+      const stagedArtifact = path.join(artifactStaging, path.basename(artifact));
       fs.copyFileSync(artifact, stagedArtifact, fs.constants.COPYFILE_EXCL);
-      verified = await mountDmg(stagedArtifact, verifyInstalled, run, cleanupMacSnapshot);
+      if (platform === 'darwin') {
+        verified = await mountDmg(stagedArtifact, verifyInstalled, run, cleanupArtifactSnapshot);
+      } else {
+        verified = await verifyLinuxAppImage(stagedArtifact, verifyInstalled);
+      }
       artifactSha256 = await sha256File(stagedArtifact);
       fs.renameSync(stagedArtifact, releaseArtifact);
     } else {
@@ -286,10 +279,10 @@ async function verifyReleasePackage(options = {}, mountDmg = withMountedDmg) {
       fs.copyFileSync(artifact, releaseArtifact);
     }
   } finally {
-    cleanupMacSnapshot();
+    cleanupArtifactSnapshot();
   }
 
-  const { publicConfig, skillsSha256, asarInfo, secretScan, sidecar, appImage, responses, appExecutableSha256 } = verified;
+  const { publicConfig, skillsSha256, asarInfo, secretScan, sidecar, responses, appExecutableSha256 } = verified;
   const receipt = {
     schemaVersion: 1,
     status: 'verified',
@@ -312,7 +305,7 @@ async function verifyReleasePackage(options = {}, mountDmg = withMountedDmg) {
       resourceSecretScan: secretScan.findings.length === 0,
       packagedMcpMinimality: true,
       ...responses,
-      appImageVerified: platform === 'linux' ? Boolean(appImage?.extracted) : null,
+      appImageVerified: platform === 'linux' ? true : null,
     },
   };
   const receiptPath = path.join(releaseOutput, `verification-receipt-${target}.json`);
@@ -334,6 +327,7 @@ module.exports = {
   findReleaseArtifact,
   resourcesForTarget,
   verifyAsar,
+  verifyLinuxAppImage,
   verifyPublicConfig,
   verifyPackagedMcp,
   verifyPackagedResponses,

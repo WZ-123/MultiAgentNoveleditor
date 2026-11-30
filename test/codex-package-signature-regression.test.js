@@ -7,7 +7,9 @@ const path = require('node:path');
 const { finished } = require('node:stream/promises');
 const asar = require('@electron/asar');
 const { assessMacSignature } = require('../scripts/verify-packaged-codex-runtime');
-const { assessDeepSignature, findReleaseArtifact, verifyReleasePackage } = require('../scripts/verify-release-package');
+const {
+  assessDeepSignature, findReleaseArtifact, resourcesForTarget, verifyLinuxAppImage, verifyReleasePackage,
+} = require('../scripts/verify-release-package');
 const { version: releaseVersion } = require('../package.json');
 const crypto = require('node:crypto');
 const { aggregate, EXPECTED_TARGETS } = require('../scripts/aggregate-release-receipts');
@@ -152,6 +154,21 @@ async function createArchive(temporaryRoot, caseName, omit = []) {
 async function verifySyntheticArchives() {
   const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-package-signature-'));
   try {
+    const linuxRouting = path.join(temporaryRoot, 'linux-routing');
+    const topRuntime = path.join(linuxRouting, 'resources', 'codex-runtime');
+    const nestedRuntime = path.join(linuxRouting, 'other', 'resources', 'codex-runtime');
+    fs.mkdirSync(topRuntime, { recursive: true });
+    fs.mkdirSync(nestedRuntime, { recursive: true });
+    const writeReceipt = (runtimeRoot, target) => fs.writeFileSync(
+      path.join(runtimeRoot, 'install-receipt.json'), JSON.stringify({ target }),
+    );
+    writeReceipt(topRuntime, 'linux-other');
+    writeReceipt(nestedRuntime, 'linux-x64');
+    assert.throws(() => resourcesForTarget(linuxRouting, 'linux-x64'), /expected one packaged Codex runtime/);
+    writeReceipt(topRuntime, 'linux-x64');
+    const selected = resourcesForTarget(linuxRouting, 'linux-x64');
+    assert.equal(selected.runtimeRoot, topRuntime);
+    assert.equal(selected.resourcesRoot, path.join(linuxRouting, 'resources'));
     const resourcesDirectory = path.join(temporaryRoot, 'resources');
     const otherDirectory = path.join(temporaryRoot, 'other-resources');
     const resourcesAlias = path.join(temporaryRoot, 'resources-alias');
@@ -518,9 +535,132 @@ async function verifyMountedDmgLifecycleRegression() {
   }
 }
 
+function writeRuntimeReceiptFixture(root, contents) {
+  const receipt = path.join(root, 'resources', 'codex-runtime', 'install-receipt.json');
+  fs.mkdirSync(path.dirname(receipt), { recursive: true });
+  fs.writeFileSync(receipt, contents);
+  return receipt;
+}
+
+async function verifyLinuxAppImageExtractionRegression() {
+  if (process.platform === 'win32') return;
+  const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-appimage-extraction-'));
+  const distRoot = path.join(temporaryRoot, 'dist');
+  const artifactPath = path.join(distRoot, 'fixture.AppImage');
+  try {
+    fs.mkdirSync(distRoot);
+    const adjacentReceipt = writeRuntimeReceiptFixture(distRoot, JSON.stringify({ marker: 'adjacent' }));
+    fs.writeFileSync(artifactPath, 'fixture', { mode: 0o755 });
+    const nonExecutable = path.join(distRoot, 'non-executable.AppImage');
+    fs.writeFileSync(nonExecutable, 'fixture', { mode: 0o644 });
+    let called = false;
+    const unexpectedCall = () => { called = true; };
+    await assert.rejects(verifyLinuxAppImage(nonExecutable, unexpectedCall, unexpectedCall));
+    assert.strictEqual(called, false);
+
+    let privateTemp;
+    let extractedReceipt;
+    const value = await verifyLinuxAppImage(artifactPath, async (extractedRoot) => {
+      assert.strictEqual(extractedRoot, path.join(privateTemp, 'squashfs-root'));
+      assert.strictEqual(JSON.parse(fs.readFileSync(extractedReceipt, 'utf8')).marker, 'image');
+      assert.strictEqual(JSON.parse(fs.readFileSync(adjacentReceipt, 'utf8')).marker, 'adjacent');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.strictEqual(fs.existsSync(extractedReceipt), true);
+      return 'verified';
+    }, (command, argv, options) => {
+      assert.strictEqual(command, artifactPath);
+      assert.deepStrictEqual(argv, ['--appimage-extract']);
+      privateTemp = options.cwd;
+      assert.notStrictEqual(privateTemp, distRoot);
+      assert.deepStrictEqual(fs.readdirSync(privateTemp), []);
+      extractedReceipt = writeRuntimeReceiptFixture(
+        path.join(privateTemp, 'squashfs-root'),
+        JSON.stringify({ marker: 'image' }),
+      );
+    });
+    assert.strictEqual(value, 'verified');
+    assert.strictEqual(fs.existsSync(privateTemp), false);
+
+    const extractionError = new Error('extraction failed');
+    let extractionTemp;
+    await assert.rejects(verifyLinuxAppImage(artifactPath, async () => {
+      assert.fail('verifier ran after extraction failure');
+    }, (command, argv, options) => {
+      extractionTemp = options.cwd;
+      throw extractionError;
+    }), error => error === extractionError);
+    assert.strictEqual(fs.existsSync(extractionTemp), false);
+
+    const verifierError = new Error('verifier failed');
+    let verifierTemp;
+    await assert.rejects(verifyLinuxAppImage(artifactPath, async () => {
+      throw verifierError;
+    }, (command, argv, options) => {
+      verifierTemp = options.cwd;
+      fs.mkdirSync(path.join(verifierTemp, 'squashfs-root'));
+    }), error => error === verifierError);
+    assert.strictEqual(fs.existsSync(verifierTemp), false);
+  } finally {
+    fs.rmSync(temporaryRoot, { recursive: true, force: true });
+  }
+}
+
+async function verifyLinuxReleaseRoutingRegression() {
+  if (process.platform !== 'linux') return;
+  const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-linux-release-route-'));
+  try {
+    const distRoot = path.join(temporaryRoot, 'dist');
+    const outputDirectory = path.join(temporaryRoot, 'output');
+    const artifactPath = path.join(distRoot, `Example App-${releaseVersion}.AppImage`);
+    const stagedPathFile = path.join(temporaryRoot, 'staged-path');
+    fs.mkdirSync(distRoot);
+    fs.mkdirSync(outputDirectory);
+
+    // This inert protocol fixture never launches an application or sidecar.
+    const imageReceipt = JSON.stringify({ target: `linux-${process.arch}` });
+    fs.writeFileSync(artifactPath, `#!/usr/bin/env node
+const fs = require('fs');
+const path = require('path');
+if (process.argv.length !== 3 || process.argv[2] !== '--appimage-extract') process.exit(2);
+const staged = process.argv[1];
+fs.writeFileSync(${JSON.stringify(stagedPathFile)}, staged);
+const original = fs.readFileSync(${JSON.stringify(artifactPath)});
+if (!fs.readFileSync(staged).equals(original)) process.exit(3);
+const root = path.join(process.cwd(), 'squashfs-root');
+fs.mkdirSync(path.join(root, 'resources/codex-runtime'), { recursive: true });
+fs.writeFileSync(path.join(root, 'resources/codex-runtime/install-receipt.json'), ${JSON.stringify(imageReceipt)});
+`, { mode: 0o755 });
+
+    writeRuntimeReceiptFixture(distRoot, imageReceipt);
+    fs.writeFileSync(path.join(distRoot, 'resources', 'release-public-config.json'), '{"malformed":');
+    let extractedRoot;
+    await assert.rejects(
+      verifyReleasePackage({ dist: distRoot, artifact: artifactPath, output: outputDirectory }),
+      error => {
+        if (error.code !== 'ENOENT' || typeof error.path !== 'string') {
+          return false;
+        }
+        extractedRoot = path.dirname(path.dirname(error.path));
+        return path.basename(extractedRoot) === 'squashfs-root'
+          && error.path === path.join(extractedRoot, 'resources', 'release-public-config.json');
+      },
+    );
+    const stagedArtifact = fs.readFileSync(stagedPathFile, 'utf8');
+    assert.notStrictEqual(stagedArtifact, artifactPath);
+    assert.notStrictEqual(extractedRoot, distRoot);
+    assert.strictEqual(fs.existsSync(stagedArtifact), false);
+    assert.strictEqual(fs.existsSync(extractedRoot), false);
+    assert.deepStrictEqual(fs.readdirSync(outputDirectory), []);
+  } finally {
+    fs.rmSync(temporaryRoot, { recursive: true, force: true });
+  }
+}
+
 async function run() {
   verifyReasoningRedactionRegression();
   await verifyMountedDmgLifecycleRegression();
+  await verifyLinuxAppImageExtractionRegression();
+  await verifyLinuxReleaseRoutingRegression();
   const local = assessMacSignature(
     info({ teamId: 'not set' }),
     info({ teamId: '2DC432GLL2', authority: 'OpenAI release signature' }),
