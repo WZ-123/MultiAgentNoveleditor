@@ -173,16 +173,21 @@ async function runCodexNativeUiE2E(win) {
     await screenshot(win, 'chat-chain-character-refreshed.png');
 
     await novelData.writeCharacterMemory(continuousNovel.dir, { characterId: 'qa-person', factsKnown: [{ id: 'original-fact', summary: '错误时刻' }, { id: 'keep-fact', summary: '保留条目' }] });
+    const initialMemory=await novelData.readCharacterMemory(continuousNovel.dir, 'qa-person');
+    const memoryResourceRef='character-memory:qa-person';
     const memoryRequest='精确纠错记忆：把验收角色原记忆的错误时刻改为午夜，保留其他条目，修改后审查。';
     console.log('TEST_CHECK memory-send');
     await send(win, memoryRequest);
     await waitFor(win, `document.querySelector('[data-testid="codex-confirmation-card"]')`);
+    assert.deepEqual(await novelData.readCharacterMemory(continuousNovel.dir, 'qa-person'),initialMemory,'pending memory correction changed formal data');
     console.log('TEST_CHECK memory-approval-visible');
     await screenshot(win, 'design-memory-correction-pending.png');
     await win.webContents.executeJavaScript(`(() => { const button=[...document.querySelectorAll('[data-testid="codex-confirmation-card"] button')].find(b=>b.innerText.includes('拒绝')); if (!button) throw new Error('memory reject button missing'); button.click(); })()`);
     await waitFor(win, `!document.querySelector('[data-testid="codex-streaming-message"]') && !document.querySelector('[data-testid="codex-confirmation-card"]') && document.querySelector('[data-testid="codex-chat-panel"]')?.dataset.runState === 'interrupted' && document.body.innerText.includes('已拒绝本次修改，本次差异未保存。正文保持不变。你可以直接提出修改意见，我会据此修订并重新交你确认。')`);
     console.log('TEST_CHECK memory-rejected-terminal');
-    if ((await novelData.readCharacterMemory(continuousNovel.dir, 'qa-person')).factsKnown[0].summary !== '错误时刻') throw new Error('rejected memory correction wrote original data');
+    assert.deepEqual(await novelData.readCharacterMemory(continuousNovel.dir, 'qa-person'),initialMemory,'rejected memory correction changed formal data');
+    const memoryRunStore=require('../src/main/store/chatRuns');
+    const priorMemoryRunIds=new Set((await memoryRunStore.list()).map(run=>run.runId));
     console.log('TEST_CHECK memory-second-send');
     await send(win, memoryRequest);
     await waitFor(win, `document.querySelector('[data-testid="codex-confirmation-card"]')`);
@@ -191,10 +196,16 @@ async function runCodexNativeUiE2E(win) {
     await waitFor(win, `!document.querySelector('[data-testid="codex-streaming-message"]') && document.querySelector('[data-testid="codex-chat-panel"]')?.dataset.runState === 'completed'`);
     console.log('TEST_CHECK memory-approved');
     const correctedMemory=await novelData.readCharacterMemory(continuousNovel.dir, 'qa-person');
-    if(correctedMemory.factsKnown[0].summary!=='午夜' || correctedMemory.factsKnown[1].summary!=='保留条目')throw new Error('approved memory correction lost fields or failed official readback');
-    const memoryRun=(await require('../src/main/store/chatRuns').list()).find(run=>run.requestText===memoryRequest&&run.savedResources?.some(resource=>resource.resourceRef==='character-memory:qa-person'));
-    if(memoryRun?.memoryBaselines?.['character-memory:qa-person']?.factsKnown[0]?.summary!=='错误时刻')throw new Error('historical memory snapshot lost during explicit correction');
-    if(memoryRun?.taskResult?.objective?.status!=='met')throw new Error('memory correction review incomplete: '+JSON.stringify(memoryRun?.taskResult?.objective));
+    const expectedMemory={...initialMemory,factsKnown:initialMemory.factsKnown.map(fact=>fact.id==='original-fact'?{...fact,summary:'午夜'}:fact)};
+    assert.deepEqual(correctedMemory,expectedMemory,'approved memory correction was not the exact single intended modification');
+    const memoryRun=await waitForStoredRun(memoryRunStore,run=>run.requestText===memoryRequest&&!priorMemoryRunIds.has(run.runId)&&run.status==='completed'&&run.taskResult&&run.savedResources?.length===1&&run.savedResources[0].resourceRef===memoryResourceRef,'fresh accepted memory correction');
+    assert.deepEqual(memoryRun.memoryBaselines?.[memoryResourceRef],initialMemory,'historical memory snapshot changed during explicit correction');
+    assert.equal(memoryRun.taskResult?.objective?.status,'met','memory correction review incomplete: '+JSON.stringify(memoryRun.taskResult?.objective));
+    const reviewRecord = memoryRun.taskResult.evidence.reviewRecord;
+    assert.ok(reviewRecord,'memory review record was not persisted');
+    assert.deepEqual(reviewRecord.coverageClaimed,[memoryResourceRef],'memory review did not claim its declared target');
+    assert.strictEqual(reviewRecord.coverageVerified,true,'memory review target scope was not verified');
+    assert.strictEqual(reviewRecord.evidenceVerified,true,'memory review evidence was not verified');
     await waitFor(win, `[...document.querySelectorAll('[data-testid="task-objective-status"]')].at(-1)?.innerText.includes('执行证据齐全')`);
     await screenshot(win, 'design-memory-correction-approved.png');
 

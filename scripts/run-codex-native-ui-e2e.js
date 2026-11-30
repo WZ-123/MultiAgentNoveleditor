@@ -102,6 +102,7 @@ async function run() {
   await Promise.all([1, 2].map((phase) => fsp.rm(path.join(evidenceDir, `phase-${phase}-completed.json`), { force: true })));
   process.env.MANA_USER_DATA_ROOT = userDataRoot;
   const { jsonObjects } = require('../test/fixtures/roleplay-provider');
+  const semanticTaskCases = require('../test/fixtures/semantic-task-cases.json');
   const tool = (toolName, args = {}) => ({ namespace: 'mcp__novel_tools', toolName, arguments: args });
   const read = (resourceRef, mode) => tool('read_novel_resource', { resourceRef, ...(mode ? { mode } : {}) });
   const step = (response, options = {}) => ({ response, ...options });
@@ -213,13 +214,23 @@ async function run() {
         change: { resourceRef, content: `${JSON.stringify({ id: 'qa-person', name: '验收角色', personality: '谨慎' })}\n` },
         text: '人物卡已按批准结果保存并读回。' });
     }
-    if (text.includes('精确纠错记忆')) {
-      const resourceRef = 'character-memory:qa-person';
+    if (text.startsWith('精确纠错记忆：')) {
+      const memoryCorrectionCase = semanticTaskCases[text];
+      assert(memoryCorrectionCase, `Unscripted memory-correction request: ${text}`);
+      const resourceRef = memoryCorrectionCase.targetResourceRefs[0];
+      const correctedFacts = [{ id: 'original-fact', summary: '午夜' }, { id: 'keep-fact', summary: '保留条目' }];
       const steps = writePlan({ body, user, resourceRef,
-        requirements: { operation: 'edit', writingMode: 'none', savePolicy: 'project', targetResourceRefs: [resourceRef], reviewRequired: true, reviewScope: 'saved_resources', reviewTargetResourceRefs: [resourceRef], preserveOriginalMemories: true },
+        requirements: { ...memoryCorrectionCase, writingMode: 'none', savePolicy: 'project' },
         change: { resourceRef, replacements: [{ oldText: '"summary": "错误时刻"', newText: '"summary": "午夜"', all: false }] },
         text: '原始记忆纠错已保存、读回并审查。' });
-      steps.splice(steps.length - 1, 0, step(tool('check_writing_task', {})));
+      steps.splice(steps.length - 1, 0, step(body => {
+        const read = jsonObjects(recentOutput(body) || {}).findLast(x => x.resourceRef===resourceRef && x.mode==='content' && typeof x.content==='string');
+        assert(read, 'missing real memory content readback');
+        const memory = JSON.parse(read.content);
+        assert.equal(memory.characterId, 'qa-person');
+        assert.deepEqual(memory.factsKnown, correctedFacts);
+        return tool('check_writing_task', { report: { coveredResourceRefs: [resourceRef], issues: [] } });
+      }));
       return steps;
     }
     if (text.includes('人物卡更新')) {
