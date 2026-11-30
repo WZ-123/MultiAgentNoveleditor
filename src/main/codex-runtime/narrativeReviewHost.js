@@ -69,17 +69,21 @@ function attachJobHost(service) {
           continue;
         }
         if(digest({runId:job.runId,bundle:job.bundle})!==key)continue;
+        if(job.bundle.taskConstraints?.intentBinding?.version===4&&job.bundle.taskConstraints.intentBinding.status==='declared')await service._syncDeclaredRequirements(parent);
+        const parentIsLive=()=>!stopped&&service.activeRuns.get(parent.runId)===parent&&!parent.interruptionRequested&&!parent.finalizing;
+        if(!parentIsLive())continue;
         const allowed=await buildBundle({...parent,savedResources:parent.committedResources},parent.entry);
         // Freeze the request, not the growing notification transcript. A late
         // successful read may add context; it cannot invalidate unchanged input.
-        if(job.bundle.sources.some(source=>!allowed.sources.some(actual=>actual.resourceRef===source.resourceRef))
+        const sourcesChanged=job.bundle.sources.some(source=>!allowed.sources.some(actual=>actual.resourceRef===source.resourceRef))
           || digest(job.bundle.taskConstraints)!==digest(parent.taskConstraints)
           || digest(job.bundle.priorMemories)!==digest(parent.memoryBaselines||{})
-          || !await sourcesCurrent(job.bundle,parent.entry)) {await publish({ok:false,key,error:'review_sources_changed'});continue;}
-        if(stopped||service.activeRuns.get(parent.runId)!==parent||parent.interruptionRequested||parent.finalizing)continue;
+          || !await sourcesCurrent(job.bundle,parent.entry);
+        if(!parentIsLive())continue;
+        if(sourcesChanged){await publish({ok:false,key,error:'review_sources_changed'});continue;}
         const actual=job.bundle;
         const controller=new AbortController();
-        const isLive=()=>!stopped&&!controller.signal.aborted&&service.activeRuns.get(parent.runId)===parent&&!parent.interruptionRequested&&!parent.finalizing;
+        const isLive=()=>!controller.signal.aborted&&parentIsLive();
         const assertLive=()=>{if(!isLive())throw Object.assign(new Error('语义审查已取消'),{code:'narrative_review_cancelled'});};
         const execution={controller,parent,operation:null};running.set(key,execution);
         parent.narrativeReview={status:'running',key,readOnly:true};service._emitEvent({type:'narrative_review_started',runId:parent.runId,conversationId:parent.conversationId});

@@ -206,6 +206,47 @@ test('a canonical source changed during assessment cannot become a successful re
   assert.deepEqual(parent.items, []);
 });
 
+test('read-only formal review freezes the durable snapshot and binds the real parent', async t => {
+  const { root, entry, data, cleanup } = await fixture(t);
+  const { CodexSessionService } = require('../src/main/codex-runtime/codexSessionService');
+  const { getToolByName } = require('../src/main/mcp/tools');
+  const history = require('../src/main/store/chatHistory'), runs = require('../src/main/store/chatRuns'), modelConfig = require('../src/main/modelConfig');
+  const previousRoute = modelConfig.activeRoute;
+  modelConfig.activeRoute = async () => ({ connection: { id: 'boundary', kind: 'api', templateId: 'deepseek' }, model: { id: 'fixture', capabilities: { reasoningEfforts: [] }, verification: { tools: 'ok', responses: 'ok' } }, reasoningEffort: null });
+  t.after(() => { modelConfig.activeRoute = previousRoute; });
+  const service = new CodexSessionService();
+  cleanup(() => service.dispose());
+  service.processManager = { workspacesDirectory: path.join(root, 'workspaces'), request: async () => ({}), stop: async () => {} };
+  service._ensureProcess = async () => service.processManager;
+  service._bindConversation = async () => 'native-thread'; service._startNativeTurn = async () => ({ turn: { id: 'native-test' } });
+  let calls = 0;
+  service.runOneShot = async () => { calls++; return { ...response, threadId: 'review-t', turnId: 'review-u' }; };
+  const thread = await history.createThread({ novelId: entry.id, title: '只读审查持久快照' });
+  const runId = 'readonly-durable-review-boundary';
+  await service.startTurn({ runId, novelId: entry.id, conversationId: thread.id, text: '审校：任务审校验收', skillName: 'mana-consistency-review' });
+  const parent = service.activeRuns.get(runId), ctx = { novel: entry, novelDir: entry.dir, expectedRunId: runId };
+  const tool = (name, args) => getToolByName(name).handler(args, ctx);
+  const ref = 'chapter:chapter-001.md', req = { operation: 'review', savePolicy: 'read_only', targetResourceRefs: [ref], reviewRequired: true, reviewScope: 'target_resources', reviewTargetResourceRefs: [ref] };
+  const declared = await tool('declare_task_requirements', { requirements: req });
+  assert.equal(declared.structuredContent.ok, true);
+  const read = await tool('read_novel_resource', { resourceRef: ref });
+  parent.items.push({ name: 'read_novel_resource', status: 'completed', result: read });
+  const snapshot = await runs.get(runId);
+  assert.equal(snapshot.runId, runId); assert.equal(snapshot.status, 'running');
+  assert.equal(snapshot.taskConstraints.intentBinding.status, 'declared');
+  assert.equal(parent.taskConstraints.intentBinding, null);
+  assert.ok(snapshot.workspaceRoot && snapshot.workspaceRoot.startsWith(root));
+  const checked = await tool('check_writing_task', {}), hosted = checked.structuredContent.hostedReview;
+  assert.equal(checked.structuredContent.ok, true); assert.equal(hosted.ok, true);
+  assert.equal(typeof hosted.key, 'string'); assert.ok(hosted.key.length > 0);
+  assert.equal(hosted.threadId, 'review-t'); assert.equal(hosted.turnId, 'review-u'); assert.equal(hosted.modelId, 'fixture'); assert.equal(hosted.readOnly, true);
+  assert.equal(calls, 1); assert.equal(service.activeRuns.get(runId), parent); assert.equal(parent.taskConstraints.narrativeAuditRequired, true);
+  assert.deepEqual(parent.committedResources, []); assert.deepEqual(checked.structuredContent.savedResources, []);
+  const again = await jobs.requestReview(snapshot, entry, { timeoutMs: 3500 });
+  assert.equal(again.key, hosted.key); assert.equal(calls, 1);
+  assert.equal(await data.readChapter(entry.dir, 'chapter-001.md'), '她在雨停之后推开门。');
+});
+
 test('stopping during native thread binding prevents a direct dialogue request', async t => {
   const { root, entry, cleanup } = await fixture(t);
   const entered = deferred(), release = deferred();
