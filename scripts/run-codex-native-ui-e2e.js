@@ -101,7 +101,7 @@ async function run() {
   await fsp.rm(userDataRoot, { recursive: true, force: true });
   await Promise.all([1, 2].map((phase) => fsp.rm(path.join(evidenceDir, `phase-${phase}-completed.json`), { force: true })));
   process.env.MANA_USER_DATA_ROOT = userDataRoot;
-  const { jsonObjects } = require('../test/fixtures/roleplay-provider');
+  const { jsonObjects, matchesNativeToolFailure, nativeToolFailure } = require('../test/fixtures/roleplay-provider');
   const semanticTaskCases = require('../test/fixtures/semantic-task-cases.json');
   const tool = (toolName, args = {}) => ({ namespace: 'mcp__novel_tools', toolName, arguments: args });
   const read = (resourceRef, mode) => tool('read_novel_resource', { resourceRef, ...(mode ? { mode } : {}) });
@@ -115,15 +115,7 @@ async function run() {
   function recentFailure(body) {
     const item = recentOutput(body);
     if (!item) return { code: 'missing_tool_output', message: 'The native turn returned no output for its preceding tool call.' };
-    if (['failed', 'error'].includes(item.status)) return { code: item.status, message: JSON.stringify(item) };
-    for (const value of jsonObjects(item)) {
-      const structured = value.structuredContent && typeof value.structuredContent === 'object' ? value.structuredContent : {};
-      if (!Array.isArray(value.content) && !Array.isArray(structured.content)) continue;
-      const code = value.error?.code || structured.code || value.code || 'tool_error';
-      const message = value.error?.message || value.error || structured.message || value.message || JSON.stringify(value);
-      if (value.isError === true || structured.isError === true || value.ok === false || value.success === false || value.error) return { code, message: String(message) };
-    }
-    return null;
+    return nativeToolFailure(item);
   }
   function assertToolSucceeded(body) {
     const failure = recentFailure(body);
@@ -132,9 +124,9 @@ async function run() {
   function assertExpectedFailure(body, expectedCode) {
     const item = recentOutput(body);
     const failure = recentFailure(body);
-    const wire = JSON.stringify(item || {});
-    if (!failure && !wire.includes(expectedCode) && !wire.includes('缺少任务开始时的原始记忆快照')) {
-      throw new Error(`Expected native declaration failure ${expectedCode}, received: ${wire}`);
+    if (!matchesNativeToolFailure(item, expectedCode)) {
+      const received = failure ? `${failure.code}: ${failure.message}` : JSON.stringify(item || {});
+      throw new Error(`Expected native declaration failure ${expectedCode}, received: ${received}`);
     }
   }
   function assertReadback(body, expected) {

@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { createFakeResponsesServer } = require('./fixtures/fake-responses-server');
+const { matchesNativeToolFailure, nativeToolFailure } = require('./fixtures/roleplay-provider');
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -30,7 +31,52 @@ function waitTerminal(service, runId) {
   });
 }
 
+function testNativeToolFailureContract() {
+  const expectedCode = 'memory_baseline_unavailable';
+  const itemFor = (output, status) => ({ type: 'function_call_output', output, ...(status ? { status } : {}) });
+  const failureFor = (output, status) => nativeToolFailure(itemFor(output, status));
+  const codeFor = (output, status) => failureFor(output, status)?.code;
+  const matchesExpected = (output, status) => matchesNativeToolFailure(itemFor(output, status), expectedCode);
+  const nativePrefix = 'Wall time: 0.006 seconds\nOutput:\n{"ok":false,"resourceRef":null,"error":{"code":"original_memory_changed","message":"original entry protected","stage":"query","recoverable":true}}';
+
+  assert.deepEqual(failureFor(nativePrefix, 'failed'), { code: 'original_memory_changed', message: 'original entry protected' });
+  assert.equal(matchesExpected(JSON.stringify({ ok: false, error: { code: expectedCode, message: 'baseline missing' } })), true);
+
+  const structuredWrapper = {
+    isError: true,
+    content: [{ type: 'text', text: JSON.stringify({ ok: false, error: { code: 'content_error', message: 'content error' } }) }],
+    structuredContent: { ok: false, error: { code: expectedCode, message: 'structured baseline missing' } },
+  };
+  assert.deepEqual(failureFor(JSON.stringify(structuredWrapper), 'failed'), { code: expectedCode, message: 'structured baseline missing' });
+  const contentWrapper = {
+    isError: true,
+    content: [{ type: 'text', text: JSON.stringify({ ok: false, error: { code: expectedCode, message: 'content baseline missing' } }) }],
+    structuredContent: {},
+  };
+  assert.equal(matchesExpected(JSON.stringify(contentWrapper)), true);
+  assert.equal(codeFor(undefined, 'failed'), 'failed');
+  assert.equal(codeFor(undefined, 'error'), 'error');
+
+  assert.equal(matchesExpected(JSON.stringify({ ok: false, error: { code: 'unrelated_error', message: `unrelated but mentions ${expectedCode}` } }), 'failed'), false);
+  assert.equal(matchesExpected(JSON.stringify({ ok: true, resourceRef: 'novel:1' })), false);
+  assert.equal(codeFor(JSON.stringify({ ok: true, code: 'ok' })), undefined);
+  assert.equal(codeFor(JSON.stringify({ ok: false, previewOnly: true, unmet: ['review_evidence_missing'] })), undefined);
+  assert.equal(matchesExpected(undefined), false);
+  assert.equal(matchesExpected(`raw user text ${JSON.stringify({ ok: false, error: { code: expectedCode, message: 'counterfeit' } })}`), false);
+  assert.equal(matchesExpected(JSON.stringify({ ok: false, error: { message: `message only: ${expectedCode}` } })), false);
+
+  const successfulRead = {
+    isError: false,
+    content: [{ type: 'text', text: JSON.stringify({ ok: false, error: { code: expectedCode, message: 'user-owned novel data' } }) }],
+    structuredContent: { content: { ok: false, error: { code: expectedCode, message: 'nested user data' } } },
+  };
+  assert.equal(codeFor(JSON.stringify(successfulRead)), undefined);
+  assert.equal(codeFor(JSON.stringify({ content: [{ type: 'text', text: 'Incomplete task preview, not a transport failure' }] })), undefined);
+  assert.equal(codeFor(JSON.stringify({ content: [{ type: 'text', text: `user text ${expectedCode}` }] })), undefined);
+}
+
 async function run() {
+  testNativeToolFailureContract();
   const source = productionText();
   for (const banned of ['TurnEngine', 'ProviderDriver', 'runSubagent', 'ChatCoordinator', 'TaskMachine', 'EvidencePacket', 'ProposalService', 'responses-gateway', 'mana:runtime:', 'mana:chatAgent:']) {
     assert.equal(source.includes(banned), false, `production source still contains ${banned}`);

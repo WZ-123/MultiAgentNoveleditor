@@ -53,4 +53,53 @@ function makeRoleplayProvider(){
   return {text:'角色扮演正文和各人记忆已按批准结果读回。'};
  }};
 }
-module.exports={makeRoleplayProvider,jsonObjects};
+function transportObject(value) {
+  const prelude = typeof value === 'string' && value.match(/(?:^|\r?\n)Output:[ \t]*\r?\n/);
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(prelude ? value.slice(prelude.index + prelude[0].length) : value);
+    } catch {
+      return null;
+    }
+  }
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+}
+
+function nativeError(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  if (value.isError !== true && value.success !== false && !value.error && !(value.ok === false && value.code)) return null;
+  const error = value.error && typeof value.error === 'object' && !Array.isArray(value.error) ? value.error : {};
+  const code = error.code || value.code || 'tool_error';
+  const message = error.message || (typeof value.error === 'string' ? value.error : undefined) || value.message || JSON.stringify(value);
+  return { code, message: String(message) };
+}
+
+function nativeToolFailure(item) {
+  const output = transportObject(item?.output);
+  if (output && typeof output === 'object' && !Array.isArray(output)) {
+    const structured = output.structuredContent;
+    const structuredFailure = nativeError(structured);
+    if (structuredFailure) return structuredFailure;
+    if (output.isError === true || structured?.isError === true) {
+      const contents = [
+        ...(Array.isArray(output.content) ? output.content : []),
+        ...(Array.isArray(structured?.content) ? structured.content : []),
+      ];
+      for (const content of contents) {
+        if (content?.type !== 'text' || typeof content.text !== 'string') continue;
+        const failure = nativeError(transportObject(content.text));
+        if (failure) return failure;
+      }
+    }
+    const failure = nativeError(output);
+    if (failure) return failure;
+  }
+  if (['failed', 'error'].includes(item?.status)) return { code: item.status, message: JSON.stringify(item) };
+  return null;
+}
+
+function matchesNativeToolFailure(item, expectedCode) {
+  return nativeToolFailure(item)?.code === expectedCode;
+}
+
+module.exports={makeRoleplayProvider,jsonObjects,nativeToolFailure,matchesNativeToolFailure};
