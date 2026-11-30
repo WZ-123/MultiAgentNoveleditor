@@ -484,7 +484,9 @@ src/index.css 直接引用 HeroUI 样式，现在明确声明已锁定的 @herou
 
 提交 `26a05cf` 将五类角色记忆的字段名和顺序放入 [characterMemory.mjs](../src/domain/characterMemory.mjs)。存储规范化、补丁工具、原始记忆保护、普通写作和角色演绎共用这一定义。普通作者与 MCP 工具对哪些字段必填有不同要求，继续分别校验。旧存档的扩展字段、既有条目 ID 与返回给调用方的独立可编辑数组均有回归覆盖。将该版本打入 macOS arm64 未签名 DMG 后，主代理对比归档中 205 个宿主和领域文件，均与工作树一致；安装器及回执的 SHA-256 一致。[包内验收回执](../artifacts/architecture-governance/memory-correction/verification-receipt-darwin-arm64.json)
 
-旧全量界面的原始请求是将验收角色的一条记忆从「错误时刻」纠正为「午夜」，并保留其他条目。旧合成供应商却给宿主传入了 `preserveOriginalMemories: true`，工具在准备候选时按契约返回 `original_memory_changed`，因此看不到批准卡。提交 `e84e25e` 改用该请求已有的语义定义。现在测试在完整读回已保存记忆后才请求审查，并检查持久审查记录中的覆盖目标和证据。主代理按旧全量入口重放：第一次拒绝后正式数据与修改前完全相同；第二次批准后只变更 `original-fact` 的内容，`keep-fact` 不变，历史快照仍记录「错误时刻」。两次使用独立回合，审查目标为 `character-memory:qa-person`。另一次实跑保留了拒绝和批准的运行编号、正式文件及审查记录。[正式资源及审查读回](../artifacts/architecture-governance/memory-correction/memory-correction-readback.json) [待批准差异](../artifacts/architecture-governance/memory-correction/design-memory-correction-pending.png) · [批准后的审查回执](../artifacts/architecture-governance/memory-correction/design-memory-correction-approved.png)
+旧全量界面的原始请求是将验收角色的一条记忆从「错误时刻」纠正为「午夜」，并保留其他条目。旧合成供应商却给宿主传入了 `preserveOriginalMemories: true`，工具在准备候选时按契约返回 `original_memory_changed`，因此看不到批准卡。提交 `e84e25e` 改用该请求已有的语义定义。现在测试在完整读回已保存记忆后才请求审查，并检查持久审查记录中的覆盖目标和证据。主代理按旧全量入口重放：第一次拒绝后正式数据与修改前完全相同；第二次批准后只变更 `original-fact` 的内容，`keep-fact` 不变，历史快照仍记录「错误时刻」。两次使用独立回合，审查目标为 `character-memory:qa-person`。另一次实跑保留了拒绝和批准的运行编号、正式文件及审查记录。[正式资源及审查读回](../artifacts/qa/declared-writing-progress/memory-correction-readback.json) [待批准差异](../artifacts/architecture-governance/memory-correction/design-memory-correction-pending.png) · [批准后的审查回执](../artifacts/architecture-governance/memory-correction/design-memory-correction-approved.png)
+
+后续资料页用例原先等待章节专用回执。提交 `cabf52a` 按当前助手回复核对保存的资料、操作和写入数，同时保留编辑器刷新、脏草稿冲突与正式读回。提交 `86ff0c9` 收紧原生工具错误的验收，缺少历史基线时必须读到对应的错误码。提交 `e3b36ce` 修复模拟供应商同时服务两个项目时覆盖待批准计划的问题：切到乙项目问答再返回甲项目，甲项目从已批准后的读回继续，避免重放已完成的补丁。
 
 ### Linux 安装镜像的资源来源
 
