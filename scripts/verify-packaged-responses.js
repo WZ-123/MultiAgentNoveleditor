@@ -196,9 +196,15 @@ async function verifyPackagedReasoning({ appAsar, service, verifiedRoute, privat
 
 // Executed by the packaged Electron binary in Node mode. Only the provider is
 // local. The host, app-server binary and MCP child come from the package.
+async function verifiedAppArchivePath(requestedResources, loadedResources) {
+  const requestedDirectory = await fs.realpath(requestedResources);
+  const loadedDirectory = await fs.realpath(loadedResources);
+  assert.equal(requestedDirectory, loadedDirectory);
+  return path.join(requestedDirectory, 'app.asar');
+}
+
 async function verifyPackagedResponses(resourcesRoot) {
-  assert.equal(path.resolve(resourcesRoot), path.resolve(process.resourcesPath));
-  const appAsar = path.resolve(resourcesRoot, 'app.asar');
+  const appAsar = await verifiedAppArchivePath(resourcesRoot, process.resourcesPath);
   const service = require(path.join(appAsar, 'src/main/codex-runtime')).getCodexSessionService();
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();
@@ -289,7 +295,7 @@ async function verifyPackagedResponses(resourcesRoot) {
   }
 }
 
-module.exports = { verifyReasoningEvidence };
+module.exports = { verifyReasoningEvidence, verifiedAppArchivePath };
 
 if (require.main === module) {
   verifyPackagedResponses(process.argv[2]).then(

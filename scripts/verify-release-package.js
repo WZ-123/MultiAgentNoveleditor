@@ -15,6 +15,8 @@ const { scanArtifact } = require('./security-preflight');
 const { parseArgs, sha256File } = require('./prepare-codex-runtime');
 const { verify: verifySidecar } = require('./verify-codex-runtime-package');
 const { releaseArtifactExtension, releaseArtifactName } = require('./release-artifact-name');
+const { withMountedDmg } = require('./verify-mac-dmg');
+const asar = require('@electron/asar');
 
 const ROOT = path.resolve(__dirname, '..');
 const PLATFORM_NAMES = Object.freeze({ mac: 'darwin', darwin: 'darwin', win: 'win32', win32: 'win32', linux: 'linux' });
@@ -33,6 +35,7 @@ function run(command, args, options = {}) {
     env: options.env || process.env,
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
+    input: options.input,
     timeout: options.timeout || 120_000,
   });
   if (result.status !== 0) throw new Error(`${options.label || command} failed with status ${result.status ?? result.signal ?? 'unknown'}`);
@@ -87,6 +90,13 @@ function verifyPublicConfig(resourcesRoot) {
   assert.ok(config.jwks.keys.length >= 2, 'release JWKS must carry active and next public keys');
   assert.equal(config.jwks.keys.some((key) => key.d), false, 'release JWKS contains a private key');
   return { relayOrigin: new URL(config.relayBaseUrl).origin, keyIds: config.jwks.keys.map((key) => key.kid).sort() };
+}
+
+function verifyMacReleaseMetadata(resourcesRoot) {
+  const installedPackage = JSON.parse(asar.extractFile(path.join(resourcesRoot, 'app.asar'), 'package.json').toString('utf8'));
+  const repositoryPackage = require('../package.json');
+  assert.equal(installedPackage.name, repositoryPackage.name, 'macOS app name does not match the repository package name');
+  assert.equal(installedPackage.version, repositoryPackage.version, 'macOS app version does not match the repository release version');
 }
 
 function appExecutable(resourcesRoot, platform, arch) {
@@ -212,7 +222,7 @@ function verifyPackagedResponses(executable, resourcesRoot) {
   }
 }
 
-async function verifyReleasePackage(options = {}) {
+async function verifyReleasePackage(options = {}, mountDmg = withMountedDmg) {
   const platform = canonicalPlatform(options.platform);
   const arch = String(options.arch || process.arch);
   const target = `${platform}-${arch}`;
@@ -220,31 +230,66 @@ async function verifyReleasePackage(options = {}) {
   assert.equal(arch, process.arch, `release verifier must run on its target architecture (${target})`);
   const distRoot = path.resolve(String(options.dist || path.join(ROOT, 'dist')));
   const artifact = findReleaseArtifact(distRoot, platform, options.artifact);
-  const { runtimeRoot, resourcesRoot } = resourcesForTarget(distRoot, target);
-  const publicConfig = verifyPublicConfig(resourcesRoot);
-  const skillsSha256 = verifySkills(resourcesRoot);
-  const asarInfo = verifyAsar(resourcesRoot);
-  const secretScan = scanArtifact(resourcesRoot);
-  assert.deepEqual(secretScan.findings, [], 'packaged resources contain a secret or development-only file');
-  const sidecar = await verifySidecar({ root: runtimeRoot, launch: 'true' });
-  const app = appExecutable(resourcesRoot, platform, arch);
-  assert.equal(detectArchitecture(fs.readFileSync(app.executable).subarray(0, 4096)), arch, 'Electron executable architecture mismatch');
   const signingPolicy = String(options.signingPolicy || process.env.MANA_RELEASE_SIGNING_POLICY || 'github-actions-unsigned');
   assert.equal(signingPolicy, 'github-actions-unsigned', 'this release gate only accepts the explicit unsigned policy');
   // Signing is intentionally out of scope for this distribution policy. Do
   // not run platform verification tools and then accidentally represent their
   // local result as a release signature.
   const signature = { checked: false, signed: false, policy: signingPolicy };
-  const appImage = platform === 'linux' ? verifyLinuxAppImage(artifact, arch) : null;
-  await verifyPackagedMcp(app.executable, resourcesRoot);
-  const responses = verifyPackagedResponses(app.executable, resourcesRoot);
-  const artifactSha256 = await sha256File(artifact);
-  const appExecutableSha256 = await sha256File(app.executable);
+
+  const verifyInstalled = async (contentsRoot) => {
+    const { runtimeRoot, resourcesRoot } = resourcesForTarget(contentsRoot, target);
+    const publicConfig = verifyPublicConfig(resourcesRoot);
+    const skillsSha256 = verifySkills(resourcesRoot);
+    const asarInfo = verifyAsar(resourcesRoot);
+    if (platform === 'darwin') verifyMacReleaseMetadata(resourcesRoot);
+    const secretScan = scanArtifact(resourcesRoot);
+    assert.deepEqual(secretScan.findings, [], 'packaged resources contain a secret or development-only file');
+    const sidecar = await verifySidecar({ root: runtimeRoot, launch: 'true' });
+    const app = appExecutable(resourcesRoot, platform, arch);
+    assert.equal(detectArchitecture(fs.readFileSync(app.executable).subarray(0, 4096)), arch, 'Electron executable architecture mismatch');
+    const appImage = platform === 'linux' ? verifyLinuxAppImage(artifact, arch) : null;
+    await verifyPackagedMcp(app.executable, resourcesRoot);
+    const responses = verifyPackagedResponses(app.executable, resourcesRoot);
+    const appExecutableSha256 = await sha256File(app.executable);
+    return { publicConfig, skillsSha256, asarInfo, secretScan, sidecar, appImage, responses, appExecutableSha256 };
+  };
+
   const releaseOutput = path.resolve(String(options.output || path.join(ROOT, 'artifacts', 'release-output')));
   fs.mkdirSync(releaseOutput, { recursive: true });
   const releaseName = releaseArtifactName(platform, arch);
   const releaseArtifact = path.join(releaseOutput, releaseName);
-  fs.copyFileSync(artifact, releaseArtifact);
+  let verified;
+  let artifactSha256;
+  let macStaging = null;
+  const cleanupMacSnapshot = () => {
+    if (!macStaging) return;
+    fs.rmSync(path.join(macStaging, path.basename(artifact)), { force: true });
+    try {
+      fs.rmdirSync(macStaging);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  };
+  try {
+    if (platform === 'darwin') {
+      // Verify and publish one private snapshot on the release filesystem.
+      macStaging = fs.mkdtempSync(path.join(releaseOutput, '.mana-release-dmg-'));
+      const stagedArtifact = path.join(macStaging, path.basename(artifact));
+      fs.copyFileSync(artifact, stagedArtifact, fs.constants.COPYFILE_EXCL);
+      verified = await mountDmg(stagedArtifact, verifyInstalled, run, cleanupMacSnapshot);
+      artifactSha256 = await sha256File(stagedArtifact);
+      fs.renameSync(stagedArtifact, releaseArtifact);
+    } else {
+      verified = await verifyInstalled(distRoot);
+      artifactSha256 = await sha256File(artifact);
+      fs.copyFileSync(artifact, releaseArtifact);
+    }
+  } finally {
+    cleanupMacSnapshot();
+  }
+
+  const { publicConfig, skillsSha256, asarInfo, secretScan, sidecar, appImage, responses, appExecutableSha256 } = verified;
   const receipt = {
     schemaVersion: 1,
     status: 'verified',

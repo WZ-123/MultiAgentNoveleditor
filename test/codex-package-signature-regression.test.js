@@ -7,16 +7,17 @@ const path = require('node:path');
 const { finished } = require('node:stream/promises');
 const asar = require('@electron/asar');
 const { assessMacSignature } = require('../scripts/verify-packaged-codex-runtime');
-const { assessDeepSignature, findReleaseArtifact } = require('../scripts/verify-release-package');
+const { assessDeepSignature, findReleaseArtifact, verifyReleasePackage } = require('../scripts/verify-release-package');
 const { version: releaseVersion } = require('../package.json');
 const crypto = require('node:crypto');
 const { aggregate, EXPECTED_TARGETS } = require('../scripts/aggregate-release-receipts');
 const { completedEvents } = require('./fixtures/fake-responses-server');
 const { verifyAsar, verifyAsarFileList } = require('../scripts/verify-package');
+const { withMountedDmg } = require('../scripts/verify-mac-dmg');
+const { verifyReasoningEvidence, verifiedAppArchivePath } = require('../scripts/verify-packaged-responses');
 
 function verifyReasoningRedactionRegression() {
-  const { verifyReasoningEvidence } = require('../scripts/verify-packaged-responses');
-  const privateMarker = 'SYNTHETIC_PRIVATE_REASONING_SENTINEL';
+    const privateMarker = 'SYNTHETIC_PRIVATE_REASONING_SENTINEL';
   const publicMarker = 'SYNTHETIC_PUBLIC_CONTROL';
   const fixture = {
     privateMarker,
@@ -151,6 +152,17 @@ async function createArchive(temporaryRoot, caseName, omit = []) {
 async function verifySyntheticArchives() {
   const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-package-signature-'));
   try {
+    const resourcesDirectory = path.join(temporaryRoot, 'resources');
+    const otherDirectory = path.join(temporaryRoot, 'other-resources');
+    const resourcesAlias = path.join(temporaryRoot, 'resources-alias');
+    fs.mkdirSync(resourcesDirectory);
+    fs.mkdirSync(otherDirectory);
+    fs.symlinkSync(path.resolve(resourcesDirectory), resourcesAlias, process.platform === 'win32' ? 'junction' : 'dir');
+    const expectedArchive = path.join(fs.realpathSync(resourcesDirectory), 'app.asar');
+    assert.strictEqual(await verifiedAppArchivePath(resourcesAlias, resourcesDirectory), expectedArchive);
+    assert.strictEqual(await verifiedAppArchivePath(resourcesDirectory, resourcesAlias), expectedArchive);
+    await assert.rejects(verifiedAppArchivePath(resourcesDirectory, otherDirectory));
+    await assert.rejects(verifiedAppArchivePath(resourcesDirectory, path.join(temporaryRoot, 'missing-resources')));
     for (const [platform, extension] of [['darwin', '.dmg'], ['win32', '.exe'], ['linux', '.AppImage']]) {
       const artifactDirectory = path.join(temporaryRoot, `discovery-${platform}`);
       fs.mkdirSync(artifactDirectory);
@@ -164,6 +176,36 @@ async function verifySyntheticArchives() {
       const directoryArtifact = path.join(temporaryRoot, `directory-${platform}${extension}`);
       fs.mkdirSync(directoryArtifact);
       assert.throws(() => findReleaseArtifact(artifactDirectory, platform, directoryArtifact), /is not a file/);
+    }
+    if (process.platform === 'darwin') {
+      const distRoot = path.join(temporaryRoot, 'mounted-dist');
+      const mountedRoot = path.join(temporaryRoot, 'private-mounted-app');
+      const artifactPath = path.join(distRoot, `Example App-${releaseVersion}.dmg`);
+      const outputDirectory = path.join(temporaryRoot, 'rejected-output');
+      fs.mkdirSync(distRoot);
+      fs.mkdirSync(outputDirectory);
+      fs.writeFileSync(artifactPath, 'synthetic dmg');
+      for (const root of [distRoot, mountedRoot]) {
+        const resources = path.join(root, 'Contents', 'Resources');
+        fs.mkdirSync(path.join(resources, 'codex-runtime'), { recursive: true });
+        fs.writeFileSync(
+          path.join(resources, 'codex-runtime', 'install-receipt.json'),
+          JSON.stringify({ target: `${process.platform}-${process.arch}` }),
+        );
+      }
+      await assert.rejects(
+        verifyReleasePackage({ dist: distRoot, artifact: artifactPath, output: outputDirectory }, async (stagedFile, inspect) => {
+          assert.notStrictEqual(stagedFile, artifactPath);
+          assert.deepStrictEqual(fs.readFileSync(stagedFile), fs.readFileSync(artifactPath));
+          return inspect(mountedRoot);
+        }),
+        error => {
+          assert.strictEqual(error.code, 'ENOENT');
+          assert.strictEqual(error.path, path.join(mountedRoot, 'Contents', 'Resources', 'release-public-config.json'));
+          return true;
+        },
+      );
+      assert.deepStrictEqual(fs.readdirSync(outputDirectory), []);
     }
     const valid = await createArchive(temporaryRoot, 'valid');
     assert.deepEqual(verifyAsar(valid.resourcesRoot), {
@@ -390,8 +432,95 @@ async function verifyAggregateReasoningGate() {
   }
 }
 
+async function verifyMountedDmgLifecycleRegression() {
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP', 'exit'];
+  const listenerCounts = () => signals.map((signal) => process.listenerCount(signal));
+  const baseline = listenerCounts();
+  const cases = [
+    {},
+    { verifyError: new Error('verification failed') },
+    { detachFailures: 1 },
+    { attachError: new Error('attach failed') },
+    { detachFailures: 2 },
+  ];
+
+  for (const testCase of cases) {
+    const calls = [];
+    let mountpoint;
+    let callbacks = 0;
+    const runner = (command, argv, options) => {
+      calls.push({ command, argv, options });
+      if (argv[0] === 'attach') {
+        mountpoint = argv[argv.indexOf('-mountpoint') + 1];
+        if (testCase.attachError) throw testCase.attachError;
+      }
+      const detaches = calls.filter((call) => call.argv[0] === 'detach').length;
+      if (detaches && detaches <= (testCase.detachFailures || 0)) {
+        throw new Error(`detach ${detaches} failed`);
+      }
+    };
+    let value;
+    let error;
+    try {
+      value = await withMountedDmg('fixture.dmg', async (privateMountpoint) => {
+        callbacks += 1;
+        assert.equal(calls.length, 1);
+        assert.equal(privateMountpoint, mountpoint);
+        assert(fs.statSync(privateMountpoint).isDirectory());
+        if (testCase.verifyError) throw testCase.verifyError;
+        return 'ordinary string result';
+      }, runner);
+    } catch (caught) {
+      error = caught;
+    }
+
+    const staging = path.dirname(mountpoint);
+    const attach = calls[0];
+    assert.equal(attach.command, '/usr/bin/hdiutil');
+    assert.deepEqual(attach.argv, [
+      'attach', '-readonly', '-nobrowse', '-noautoopen', '-stdinpass', '-mountpoint', mountpoint,
+      path.resolve('fixture.dmg'),
+    ]);
+    assert.equal(attach.options.input, '');
+    assert.equal(path.dirname(staging), os.tmpdir());
+    const detaches = calls.filter((call) => call.argv[0] === 'detach');
+    if (testCase.attachError) {
+      assert.equal(error, testCase.attachError);
+      assert.equal(callbacks, 0);
+      assert.equal(detaches.length, 0);
+    } else {
+      assert.equal(callbacks, 1);
+      assert.equal(detaches[0].command, '/usr/bin/hdiutil');
+      assert.deepEqual(detaches[0].argv, ['detach', mountpoint]);
+      if (testCase.verifyError) assert.equal(error, testCase.verifyError);
+      else if (testCase.detachFailures === 2) {
+        assert(error instanceof AggregateError);
+        assert.equal(error.errors.length, 2);
+      } else {
+        assert.ifError(error);
+        assert.equal(value, 'ordinary string result');
+      }
+      if (testCase.detachFailures) {
+        assert.equal(detaches.length, 2);
+        assert.deepEqual(detaches[1].argv, ['detach', mountpoint, '-force']);
+      }
+    }
+    if (testCase.detachFailures === 2) {
+      assert.deepEqual(fs.readdirSync(staging), ['payload']);
+      assert.deepEqual(fs.readdirSync(mountpoint), []);
+      fs.rmdirSync(mountpoint);
+      fs.rmdirSync(staging);
+    } else {
+      assert.equal(fs.existsSync(mountpoint), false);
+      assert.equal(fs.existsSync(staging), false);
+    }
+    assert.deepEqual(listenerCounts(), baseline);
+  }
+}
+
 async function run() {
   verifyReasoningRedactionRegression();
+  await verifyMountedDmgLifecycleRegression();
   const local = assessMacSignature(
     info({ teamId: 'not set' }),
     info({ teamId: '2DC432GLL2', authority: 'OpenAI release signature' }),
