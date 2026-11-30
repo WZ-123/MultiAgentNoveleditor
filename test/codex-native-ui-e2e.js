@@ -34,6 +34,18 @@ async function waitFor(win, expression, timeout = 45_000) {
   if(image)await fsp.writeFile(path.join(shots,prefix+'.png'),image.toPNG());
   throw new Error(`UI wait timed out: ${expression}`);
 }
+async function clickButtonWhenReady(win, selector) {
+  await waitFor(win, `(() => {
+    const button = [...document.querySelectorAll(${JSON.stringify(selector)})].find((candidate) => {
+      if (!(candidate instanceof HTMLButtonElement) || candidate.matches(':disabled') || candidate.getAttribute('aria-disabled') === 'true') return false;
+      const rect = candidate.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && getComputedStyle(candidate).visibility === 'visible';
+    });
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`);
+}
 async function send(win, text) {
   await waitFor(win, `document.querySelector('[data-testid="codex-input"]') && !document.querySelector('[data-testid="codex-input"]').disabled`);
   await win.webContents.executeJavaScript(`(() => { const el=document.querySelector('[data-testid="codex-input"]'); const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set; setter.call(el, ${JSON.stringify(text)}); el.dispatchEvent(new Event('input',{bubbles:true})); })()`);
@@ -114,7 +126,7 @@ async function runCodexNativeUiE2E(win) {
 
   if (!releaseOnly) {
     // Full-suite project, continuous-writing, and data-panel journeys.
-    await win.webContents.executeJavaScript(`document.querySelector('[data-testid="workspace-switcher-trigger"]').click()`);
+    await clickButtonWhenReady(win, '[data-testid="workspace-switcher-trigger"]');
     await waitFor(win, `document.querySelector('[data-testid="new-novel-writing-authorization"]')?.getBoundingClientRect().width > 0`);
     const newNovelAuthorization = await win.webContents.executeJavaScript(`(() => {
       const group=document.querySelector('[data-testid="new-novel-writing-authorization"]');
@@ -222,7 +234,7 @@ async function runCodexNativeUiE2E(win) {
   }
 
   if (releaseOnly) {
-    await win.webContents.executeJavaScript(`document.querySelector('[data-chapter-file="chapter-001.md"]').click()`);
+    await clickButtonWhenReady(win, 'button[type="button"][data-chapter-file="chapter-001.md"]');
     await waitFor(win, `document.querySelector('[data-testid="chapter-editor-compat-textarea"]')?.value.includes('她感到一种难以言喻的疲惫。')`);
   }
   await send(win, '去 AI 味：对当前章节做最小改写');
@@ -318,7 +330,7 @@ async function runCodexNativeUiE2E(win) {
 
   if (!releaseOnly) {
     async function queueEditorCommand(start, end, label) {
-      await win.webContents.executeJavaScript(`document.querySelector('[data-chapter-file="chapter-006.md"]').click()`);
+      await clickButtonWhenReady(win, 'button[type="button"][data-chapter-file="chapter-006.md"]');
       await waitFor(win, `document.querySelector('[data-testid="chapter-editor-compat-textarea"]')?.value.includes('甲')`);
       await win.webContents.executeJavaScript(`document.querySelector('[data-testid="chapter-editor-compat-textarea"]').setSelectionRange(${start},${end})`);
       await new Promise(resolve => setTimeout(resolve, 100));
@@ -328,7 +340,7 @@ async function runCodexNativeUiE2E(win) {
       await waitFor(win, `document.querySelector('[data-testid="chat-edit-scope"]')?.innerText.includes('chapter-006.md')`);
     }
     await queueEditorCommand(1, 2, 'AI 重写选中段落');
-    await win.webContents.executeJavaScript(`document.querySelector('[data-chapter-file="chapter-001.md"]').click()`);
+    await clickButtonWhenReady(win, 'button[type="button"][data-chapter-file="chapter-001.md"]');
     await waitFor(win, `document.querySelector('[data-testid="chapter-editor-compat-textarea"]')?.value.includes('她很疲惫')`);
     await waitFor(win, `document.querySelector('button[aria-label="发送"]') && !document.querySelector('button[aria-label="发送"]').disabled`);
     await win.webContents.executeJavaScript(`document.querySelector('button[aria-label="发送"]').click()`);
