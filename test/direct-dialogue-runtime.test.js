@@ -155,19 +155,71 @@ async function main(){
    const args={requirements:{operation:'edit',savePolicy:'project',targetResourceRefs:[ref],minBodyCjk:200,wordCountScope:'target_resources'}};
    const result=await declare.handler(args,ctx);assert.equal(result.structuredContent.taskConstraints.minBodyCjk,200);
    await runs.save(stale);assert.equal((await runs.get(run.runId)).taskConstraints.minBodyCjk,200);
-   await service._checkpointRun(run.runId);assert.equal(run.taskConstraints.minBodyCjk,200);
-   await declare.handler(args,ctx);
+   let initialProgressEventCount = 0;
+   const capture = (event) => {
+    if (event.type === 'writing_progress' && event.runId === run.runId) {
+     initialProgressEventCount += 1;
+    }
+   };
+   service.on('event', capture);
+   try {
+    await Promise.all([
+     service._syncDeclaredRequirements(run),
+     service._checkpointRun(run.runId),
+    ]);
+    assert.equal(initialProgressEventCount, 1, 'the first synchronization must publish initial progress exactly once');
+   } finally {
+    service.off('event', capture);
+   }
+   assert.equal(run.taskConstraints.minBodyCjk,200);
+   assert.ok(run.progress,'an accepted project declaration must publish active writing progress');
+   const progressCounters=(progress=run.progress)=>progress&&({
+    startedAtMs:progress.startedAtMs,
+    initialTotalBodyCjk:progress.initialTotalBodyCjk,
+    totalSavedBodyCjk:progress.totalSavedBodyCjk,
+    runNetBodyCjk:progress.runNetBodyCjk,
+    lastSavedAt:progress.lastSavedAt,
+   });
+   const baseline=progressCounters();
+   assert.ok(baseline.totalSavedBodyCjk>0,'the baseline must come from the existing chapter on disk');
+   assert.equal(baseline.runNetBodyCjk,0);
+   assert.equal(baseline.lastSavedAt,null);
+   assert.equal(baseline.startedAtMs,Date.parse(stale.startedAt),'progress must start at the persisted run start');
+   await declare.handler({requirements:{...args.requirements}},ctx);
+   assert.deepEqual(progressCounters(),baseline,'a matching declaration must not reset progress counters or run time');
+   await service._checkpointRun(run.runId);
+   const persisted=await service.getWritingProgress({novelId:novel.id,conversationId:run.conversationId});
+   assert.equal(run.progress.target.minimum,200,'active progress must expose the declared minimum target');
+   assert.equal(persisted.target.minimum,200,'persisted progress must expose the declared minimum target');
+   assert.deepEqual(progressCounters(persisted),baseline,'checkpoint persistence must preserve the repeated declaration baseline');
    await assert.rejects(declare.handler({requirements:{...args.requirements,minBodyCjk:1}},ctx),e=>e.code==='task_scope_changed');
+   assert.deepEqual(progressCounters(),baseline,'a rejected declaration must leave active progress unchanged');
+   await service._checkpointRun(run.runId);
+   assert.deepEqual(progressCounters(await service.getWritingProgress({novelId:novel.id,conversationId:run.conversationId})),baseline,'a rejected declaration must not alter persisted progress');
    await finish(run);assert.equal((await service.getRunState({runId:run.runId})).taskResult.goalStatus,'incomplete');
    await assert.rejects(declare.handler(args,ctx),e=>e.code==='preparation_task_inactive');
+   const explicit=await start('declared-explicit','继续写作',{taskConstraints:{savePolicy:'project',operation:'edit'}});ctx.expectedRunId=explicit.runId;
+   const explicitBaseline=await service.getWritingProgress({novelId:novel.id,conversationId:explicit.conversationId});assert.ok(explicitBaseline);
+   await declare.handler({requirements:{...args.requirements,minBodyCjk:250}},ctx);await service._checkpointRun(explicit.runId);
+   const explicitStored=await service.getWritingProgress({novelId:novel.id,conversationId:explicit.conversationId});
+   assert.equal(explicitStored.initialTotalBodyCjk,explicitBaseline.initialTotalBodyCjk);
+   assert.equal(explicitStored.startedAtMs,explicitBaseline.startedAtMs);
+   assert.equal(explicit.progress.target.minimum,250,'active explicit progress must expose the updated minimum target');
+   assert.equal(explicitStored.target.minimum,250,'persisted explicit progress must expose the updated minimum target');
+   assert.equal(explicitStored.runNetBodyCjk,explicitBaseline.runNetBodyCjk);
+   assert.equal(explicitStored.totalSavedBodyCjk,explicitBaseline.totalSavedBodyCjk);
+   await finish(explicit);
   });
   await test('model declarations cannot override caller restrictions or target a foreign resource',async()=>{
    const run=await start('restricted-declaration','只读',{taskConstraints:{savePolicy:'read_only'}});ctx.expectedRunId=run.runId;
    await assert.rejects(declare.handler({requirements:{savePolicy:'project'}},ctx),e=>e.code==='task_scope_violation');
    await assert.rejects(declare.handler({requirements:{targetResourceRefs:['character:foreign']}},ctx),e=>e.code==='task_intent_invalid');
+   assert.equal(run.progress,null,'rejected declarations under read-only constraints must not create progress');
+   assert.equal(await service.getWritingProgress({novelId:novel.id,conversationId:run.conversationId}),null,'rejected declarations must not claim saved data');
    assert.equal((await runs.get(run.runId)).taskConstraints.savePolicy,'read_only');await finish(run);
    const read=await start('read-operation','只读',{taskConstraints:{operation:'read'}});ctx.expectedRunId=read.runId;
-   await assert.rejects(declare.handler({requirements:{savePolicy:'project'}},ctx),e=>e.code==='task_scope_violation');await finish(read);
+   await assert.rejects(declare.handler({requirements:{savePolicy:'project'}},ctx),e=>e.code==='task_scope_violation');
+   assert.equal(read.progress,null);await finish(read);
   });
   await test('optional continuation reuses the same task identity, original requirements and persisted checkpoint',async()=>{
    const source=await runs.get('declared');

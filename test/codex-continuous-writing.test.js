@@ -35,8 +35,13 @@ async function run() {
     { fileName: 'chapter-003.md', content: '# 第三章 天亮\n\n风从破窗吹进来，纸页一张张翻过。林澈守到天色发白，终于在末页看见自己的名字。\n\n他合上册子，替走廊熄了灯。院门外已有早市的叫卖声，他走出去，没有回头。' },
   ];
   let authorRequests=0;
+  let declarationIssued=false;
   const fake = await createFakeResponsesServer({
     respond(body) {
+      if(!declarationIssued&&!body.text?.format?.schema){
+        declarationIssued=true;
+        return {namespace:'mcp__novel_tools',toolName:'declare_task_requirements',arguments:{requirements:{operation:'write',writingMode:'continuous',savePolicy:'project'}}};
+      }
       const prepared=require('./fixtures/roleplay-provider').jsonObjects(body.input).filter(value=>value.preparedOnly&&value.patch).at(-1);
       const scene=scenes[authorRequests];
       if(!scene)return {text:'三个完整场景均已在同一回合中逐章保存。'};
@@ -59,6 +64,9 @@ async function run() {
   };
   try {
     const novel = await novels.createNovel({ title: '连续创作协议验收', dir: path.join(root, 'novel') });
+    await novelData.writeChapterWithMeta(novel.dir, 'chapter-000.md', '# 序章 旧灯\n\n旧灯照着空廊，林澈进门之前，已经有人替后来者留下一页字。', {}, { baseContent: '' });
+    const seededBodyCjk = bodyChineseCharacterCount(await novelData.readChapter(novel.dir, 'chapter-000.md'));
+    assert.ok(seededBodyCjk > 0, 'the pre-existing chapter must contribute to the formal baseline');
     await modelConfig.saveCredential({ id: 'continuous-key', name: 'Continuous fixture', apiKey: 'fixture-secret' });
     await modelConfig.saveConnection({
       id: 'continuous', name: 'Continuous Responses fixture', credentialId: 'continuous-key', baseUrl: fake.origin,
@@ -79,7 +87,7 @@ async function run() {
     const terminal = waitForTerminal(service, runId);
     await service.startTurn({
       runId, conversationId: thread.id, persistence: 'chat', novelId: novel.id, userMessageId: userMessage.id,
-      text: userMessage.text, skillName: 'mana-fiction-writing', taskConstraints: { operation: 'write' },
+      text: userMessage.text, skillName: 'mana-fiction-writing',
     });
     const completed = await terminal;
 
@@ -89,17 +97,24 @@ async function run() {
     assert.equal(candidateReviews.length,0,'the exact frozen postwrite re-review is reused instead of judging an uneditable candidate again');
     assert.equal(fake.requests.filter(r=>r.body.text?.format?.schema?.properties?.changes).length,3,'each chapter gets one complete-draft revision');
     assert.equal(fake.requests.filter(r=>r.body.text?.format?.schema?.properties?.reviews&&!r.body.text.format.schema.properties.decision).length,6,'each chapter gets initial review and re-review');
-    assert.equal(fake.requests.filter(r=>!r.body.text?.format?.schema?.properties?.reviews&&!r.body.text?.format?.schema?.properties?.changes).length,7,'one parent author prepares, applies and continues after each chapter');
+    assert.equal(fake.requests.filter(r=>!r.body.text?.format?.schema?.properties?.reviews&&!r.body.text?.format?.schema?.properties?.changes).length,8,'one declaration plus one parent author prepare, apply and continuation sequence for each chapter');
     assert.equal(events.filter((event) => event.type === 'confirmation_requested').length, 0, 'authorized new chapters should not pause for repeated approval');
     const committed = events.filter((event) => event.type === 'item_completed' && event.committedResources?.length);
     assert.equal(committed.length, 3, 'each complete scene must be committed and read back before the next one');
     assert.deepEqual(committed.map((event) => event.committedResources[0].resourceRef), scenes.map((scene) => `chapter:${scene.fileName}`));
+    const baselineIndex = events.findIndex((event) => event.type === 'writing_progress'
+      && event.progress?.initialTotalBodyCjk === seededBodyCjk
+      && event.progress.totalSavedBodyCjk === seededBodyCjk
+      && event.progress.runNetBodyCjk === 0);
+    assert.ok(baselineIndex >= 0, 'the accepted declaration must publish its formal on-disk baseline');
+    assert.ok(baselineIndex < events.indexOf(committed[0]), 'the baseline must be observable before the first actual save');
+    assert.equal(events[baselineIndex].progress.lastSavedAt, null);
     for (const scene of scenes) {
       assert.equal(await novelData.readChapter(novel.dir, scene.fileName), `${scene.content}\n`);
     }
     const expectedTotal = scenes.reduce((sum, scene) => sum + bodyChineseCharacterCount(`${scene.content}\n`), 0);
     const progress = await service.getWritingProgress({ novelId: novel.id, conversationId: thread.id });
-    assert.equal(progress.totalSavedBodyCjk, expectedTotal);
+    assert.equal(progress.totalSavedBodyCjk, seededBodyCjk + expectedTotal);
     assert.equal(progress.runNetBodyCjk, expectedTotal);
     assert.equal(progress.currentResourceRef, 'chapter:chapter-003.md');
     assert.ok(progress.lastSavedAt);

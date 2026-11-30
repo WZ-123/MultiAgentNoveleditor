@@ -84,6 +84,10 @@ async function run() {
     await waitPending(service, 'authorized-run:native:replace');
     await service.resolveConfirmation({ confirmationId: 'authorized-run:native:replace', accept: false });
     assert.deepEqual(await pending, { decision: 'decline' });
+    const rejectedProgress = await getProgress({ novelId: novel.id, conversationId: 'conversation' });
+    assert.equal(rejectedProgress.lastSavedAt, savedProgress.lastSavedAt);
+    assert.equal(rejectedProgress.runNetBodyCjk, savedProgress.runNetBodyCjk);
+    assert.equal(rejectedProgress.totalSavedBodyCjk, savedProgress.totalSavedBodyCjk);
     assert.equal(service.activeRuns.has(active.runId),false,'user denial must end the run without provider completion');
     const next={...active,runId:'authorized-next',userRejection:null,interruptionRequested:false};
     service.activeRuns.set(next.runId,next);

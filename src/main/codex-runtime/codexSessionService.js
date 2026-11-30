@@ -285,6 +285,48 @@ class CodexSessionService extends EventEmitter {
     return { novelId: entry.id, resourceRef: resource.resourceRef, baseHash: resource.sourceHash };
   }
 
+  async _ensureWritingProgress(run) {
+    if (!run?.workspace || !run.entry || run.taskConstraints?.savePolicy !== 'project') return run?.progress || null;
+    if (run.progressInitialization) return run.progressInitialization;
+    const target = {
+      minimum: run.taskConstraints.minBodyCjk ?? null,
+      maximum: run.taskConstraints.maxBodyCjk ?? null,
+    };
+    if (run.progress) {
+      if (run.progress.target?.minimum !== target.minimum || run.progress.target?.maximum !== target.maximum) {
+        await this._updateProgress(run, { target });
+      }
+      return run.progress;
+    }
+    const runStartedAtMs = Date.parse(this.runRecords.get(run.runId)?.startedAt);
+    const startedAtMs = Number.isFinite(runStartedAtMs) ? runStartedAtMs : Date.now();
+    const initialization = (async () => {
+      const initialBodyCjk = await novelBodyCjk(run.entry);
+      const priorProgress = await getProgress({ novelId: run.entry.id, conversationId: run.conversationId });
+      run.progress = {
+        schemaVersion: 1, novelId: String(run.entry.id), conversationId: run.conversationId, runId: run.runId, phase: 'waiting-model', currentResourceRef: run.editorResourceRef || null,
+        totalSavedBodyCjk: initialBodyCjk, initialTotalBodyCjk: initialBodyCjk, runNetBodyCjk: 0, lastSavedAt: priorProgress?.lastSavedAt || null, startedAtMs, elapsedMs: 0,
+        target,
+        goalStatus: 'in-progress', updatedAt: new Date(startedAtMs).toISOString(),
+      };
+      const initialSave = this._updateProgress(run);
+      const savingProgress = run.progress;
+      try {
+        await initialSave;
+      } catch (error) {
+        if (run.progress === savingProgress) run.progress = null;
+        throw error;
+      }
+      return run.progress;
+    })();
+    run.progressInitialization = initialization;
+    try {
+      return await initialization;
+    } finally {
+      run.progressInitialization = null;
+    }
+  }
+
   async _updateProgress(run, patch = {}) {
     if (!run?.entry || !run?.progress) return null;
     run.progress = {
@@ -711,7 +753,10 @@ class CodexSessionService extends EventEmitter {
   }
 
   async _syncDeclaredRequirements(run) {
-    if(run.taskConstraints?.intentBinding?.version===4&&run.taskConstraints.intentBinding.status==='declared')return;
+    if(run.taskConstraints?.intentBinding?.version===4&&run.taskConstraints.intentBinding.status==='declared') {
+      await this._ensureWritingProgress(run);
+      return;
+    }
     const record=await chatRuns.get(run.runId);
     if(record?.taskConstraints?.intentBinding?.version!==4||record.taskConstraints.intentBinding.status!=='declared')return;
     run.taskConstraints=normalizeTaskConstraints(record.taskConstraints);
@@ -725,6 +770,7 @@ class CodexSessionService extends EventEmitter {
     const ledgerTask=this.ledger.tasks?.get(run.runId);
     if(ledgerTask)ledgerTask.taskId=run.taskId;
     await this.ledger.record(run.runId,'task_requirements_declared',{taskId:run.taskId,continuedFromRunId:run.continuedFromRunId||null});
+    await this._ensureWritingProgress(run);
   }
 
   async _startTurnRecorded(payload) {
@@ -805,10 +851,6 @@ class CodexSessionService extends EventEmitter {
       throw contractError('原任务缺少开始时的记忆快照，无法验证保留原始记忆；请明确以当前状态开始新任务','memory_baseline_unavailable');
     }
     taskId=String(payload.taskId||taskId);
-    const writingOperation = !!entry && novelToolTask && taskConstraints.savePolicy==='project';
-    const initialBodyCjk = writingOperation ? await novelBodyCjk(entry) : 0;
-    const priorProgress = writingOperation ? await getProgress({ novelId: entry.id, conversationId }) : null;
-    const startedAtMs = Date.now();
     const run = {
       runId, conversationId, threadId, turnId: '', userMessageId: String(payload.userMessageId || ''), text: '', items: [],
       taskId, attemptId, taskConstraints, skillName: String(payload.skillName || ''), selectedSkillName:runRecord?.selectedSkillName||null, persistence: payload.persistence || 'chat', entry, workspace,
@@ -822,20 +864,13 @@ class CodexSessionService extends EventEmitter {
       // Historical review evidence; immutability is separately gated by explicit preservation.
       memoryBaselinesAvailable: payload.continuation ? payload.continuation.memoryBaselinesAvailable : !!workspace,
       memoryBaselines: payload.continuation ? payload.continuation.memoryBaselines : (workspace ? Object.fromEntries([...(workspace?.snapshots.keys() || [])].filter(ref=>ref.startsWith('character-memory:')).map(ref=>[ref,JSON.parse(workspace.snapshots.get(ref).content)])) : {}),
-      progress: writingOperation ? {
-        schemaVersion: 1, novelId: String(entry.id), conversationId, runId, phase: 'waiting-model', currentResourceRef: resourceRef || null,
-        totalSavedBodyCjk: initialBodyCjk, initialTotalBodyCjk: initialBodyCjk, runNetBodyCjk: 0, lastSavedAt: priorProgress?.lastSavedAt || null, startedAtMs, elapsedMs: 0,
-        target: taskConstraints.minBodyCjk != null || taskConstraints.maxBodyCjk != null
-          ? { minimum: taskConstraints.minBodyCjk, maximum: taskConstraints.maxBodyCjk }
-          : { minimum: null, maximum: null },
-        goalStatus: 'in-progress', updatedAt: new Date(startedAtMs).toISOString(),
-      } : null,
+      progress: null,
     };
     this.activeRuns.set(runId, run);
     const record = this.runRecords.get(runId);
     if (record) Object.assign(record, { capability: workspace ? 'project-tools' : 'text-only', threadId, modelId: route.model.id, reasoningEffort:route.reasoningEffort });
     if (conversationId) this.threadRuns.set(conversationId, runId);
-    if (run.progress) await this._updateProgress(run);
+    await this._ensureWritingProgress(run);
     candidateDelivery.feedback(this,run,'starting','已收到请求，主模型正在读取对话并准备处理。');
     const input = [{ type: 'text', text }];
     if (workspace && run.executionMode === 'ordinary' && history) {
