@@ -471,6 +471,7 @@ async function runCodexNativeUiE2E(win) {
     await sendWithSkill(win, '审校：任务审校验收', 'mana-consistency-review');
     await waitText(win, '审校报告已生成。');
     await waitFor(win, `[...document.querySelectorAll('[data-testid="task-objective-status"]')].at(-1)?.innerText.includes('执行证据齐全') && [...document.querySelectorAll('[data-testid="task-review-status"]')].at(-1)?.innerText.includes('已核验')`);
+    await screenshot(win, 'formal-readonly-review-verified.png');
     // Existing book text exceeds 1000 characters; it cannot satisfy this new chapter.
     const beforeNextChapter = await Promise.all(['chapter-001.md','chapter-002.md','chapter-003.md','chapter-004.md','chapter-005.md','chapter-006.md','chapter-007.md'].map(async name => [name, await novelData.readChapter(novel.dir, name)]));
     await sendWithSkill(win, '写下一章，1000字：任务新章范围验收', 'mana-fiction-writing');

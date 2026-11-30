@@ -1,0 +1,156 @@
+{
+  "scenario": "审校：任务审校验收",
+  "targetResourceRef": "chapter:chapter-007.md",
+  "targetSha256": "d91ce7fd8ffa65a5bc853e4d695f20e314a96402a542b371e8ce67f744464d16",
+  "before": {
+    "runId": "run-17561d37-dffa-4be3-901b-1e36ffc8c5a5",
+    "receipt": {
+      "ok": false,
+      "previewOnly": true,
+      "hostedReview": {
+        "ok": false,
+        "key": "a1b6a5338ccaca984a798ac5fed9856598ceeee4c7e978f0041de30de460e4e0",
+        "error": "review_sources_changed",
+        "readOnly": true
+      },
+      "unmet": [
+        "read_evidence_missing",
+        "narrative_review_failed",
+        "narrative_review_incomplete",
+        "review_evidence_missing"
+      ]
+    },
+    "persistedObjective": {
+      "status": "incomplete",
+      "unmet": [
+        "narrative_review_not_run",
+        "narrative_review_incomplete",
+        "review_evidence_missing"
+      ]
+    },
+    "savedResources": [],
+    "comparedAtHostRejection": {
+      "sources": [
+        {
+          "ref": "chapter:chapter-007.md",
+          "allowed": false,
+          "hash": true,
+          "content": true
+        }
+      ],
+      "identicalMemoryBaseline": true,
+      "identicalDeclaredConstraints": false,
+      "persistedThenInMemory": {
+        "operation": [
+          "review",
+          "unspecified"
+        ],
+        "savePolicy": [
+          "read_only",
+          null
+        ],
+        "targetResourceRefs": [
+          [
+            "chapter:chapter-007.md"
+          ],
+          []
+        ],
+        "reviewScope": [
+          "target_resources",
+          "observed_resources"
+        ],
+        "reviewTargetResourceRefs": [
+          [
+            "chapter:chapter-007.md"
+          ],
+          []
+        ]
+      }
+    },
+    "failedUiAssertion": "[...document.querySelectorAll('[data-testid=\"task-objective-status\"]')].at(-1)?.innerText.includes('执行证据齐全') && [...document.querySelectorAll('[data-testid=\"task-review-status\"]')].at(-1)?.innerText.includes('已核验')",
+    "visibleReviewStatus": [
+      "执行核验：目标尚未完成",
+      "内容审查：尚未提交",
+      "审校流程：尚未完成所需范围的读取或证据报告。",
+      "缺少 1 项审校证据",
+      "缺少有效的结构化审校报告。"
+    ]
+  },
+  "after": {
+    "runId": "run-a6e8e9e6-8063-4336-a62a-6bd981691b3b",
+    "receipt": {
+      "ok": true,
+      "previewOnly": true,
+      "hostedReview": {
+        "ok": true,
+        "key": "04af6b6df3ca7cd7b342674b25e20be93f383c97791d2462501c5dd0c0b18eec",
+        "threadId": "01a22b65-e7f0-7001-a8d3-720aaa11da49",
+        "turnId": "01a22b65-e7f7-7c21-8ada-4c57095f0d00",
+        "modelId": "deepseek-v4-flash",
+        "readOnly": true
+      },
+      "unmet": []
+    },
+    "persistedObjective": {
+      "status": "met",
+      "unmet": []
+    },
+    "savedResources": [],
+    "persistedReview": {
+      "runId": "run-a6e8e9e6-8063-4336-a62a-6bd981691b3b",
+      "reportSha256": "86772a03922e8986383a063682d9c6f8b5336b6f18a978e9e98217d3c9ccae6c",
+      "parsed": true,
+      "coverageClaimed": [
+        "chapter:chapter-007.md"
+      ],
+      "coverageHashes": [
+        {
+          "resourceRef": "chapter:chapter-007.md",
+          "hash": "d91ce7fd8ffa65a5bc853e4d695f20e314a96402a542b371e8ce67f744464d16"
+        }
+      ],
+      "versionCurrent": true,
+      "coverageVerified": true,
+      "evidenceVerified": true
+    },
+    "sourceAudit": {
+      "status": "reported",
+      "errors": [],
+      "origin": "host_readonly_analysis",
+      "modelId": "deepseek-v4-flash"
+    },
+    "conversationId": "thread-mx2yhjnr-l9ffvt",
+    "threadId": "01a22b65-e3b6-7fb2-8bca-25b4775fc011",
+    "turnId": "01a22b65-e651-7e50-baaf-2cf26fca61e8"
+  },
+  "fullUi": {
+    "nativeTarget": "darwin-arm64",
+    "profile": "full",
+    "responseProviderFixture": "test/fixtures/fake-responses-server.js",
+    "phaseCompletionTimes": [
+      "2026-11-30T07:40:58.991Z",
+      "2026-11-30T07:41:02.345Z"
+    ],
+    "capturedCount": 30,
+    "coldRestartBinding": {
+      "conversationId": "thread-mx2yhjnr-l9ffvt",
+      "threadId": "01a22b66-5472-78b3-a7c4-2df58dc4ba9b"
+    },
+    "beforeRestart": {
+      "runId": "run-3f9c41b3-d453-47e1-9846-088ddafa4d1c",
+      "conversationId": "thread-mx2yhjnr-l9ffvt",
+      "threadId": "01a22b66-5472-78b3-a7c4-2df58dc4ba9b",
+      "turnId": "01a22b66-56d6-7742-9d0e-63b26177de32",
+      "requestText": "任务状态重启：最终目标5000字",
+      "responseText": "重启前保留未完成目标。"
+    },
+    "afterRestart": {
+      "runId": "run-213f701f-795d-4fce-a671-abf6aff7fc02",
+      "conversationId": "thread-mx2yhjnr-l9ffvt",
+      "threadId": "01a22b66-5472-78b3-a7c4-2df58dc4ba9b",
+      "turnId": "01a22b66-65eb-7403-987b-c70656ece3f8",
+      "requestText": "重启后继续刚才的对话",
+      "responseText": "重启后已从原生 thread 继续对话。"
+    }
+  }
+}
