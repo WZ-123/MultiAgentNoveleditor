@@ -78,6 +78,19 @@ async function screenshot(win, name) {
 async function waitText(win, text) {
   await waitFor(win, `document.body.innerText.includes(${JSON.stringify(text)}) && !document.querySelector('[data-testid="codex-streaming-message"]')`);
 }
+async function waitForSingleStructuredSave(win, reply, resourceRef, operation) {
+  await waitFor(win, `(() => {
+    const panel = document.querySelector('[data-testid="codex-chat-panel"]');
+    if (panel?.dataset.runState !== 'completed') return false;
+    const messages = panel.querySelectorAll('[data-testid="codex-message-user"], [data-testid="codex-message-assistant"]');
+    const latestMessage = messages[messages.length - 1];
+    if (latestMessage?.getAttribute('data-testid') !== 'codex-message-assistant' || !latestMessage.dataset.messageId) return false;
+    const text = latestMessage.innerText || '';
+    return text.includes(${JSON.stringify(reply)})
+      && text.includes('本回合已结束 · 已保存 1 项修改')
+      && text.includes(${JSON.stringify(`${resourceRef} · ${operation}`)});
+  })()`);
+}
 async function completePhase(phase,details={}) {
   if(process.env.MANA_NATIVE_UI_COMPLETION_FILE)await fsp.writeFile(process.env.MANA_NATIVE_UI_COMPLETION_FILE,JSON.stringify({profile:process.env.MANA_CODEX_UI_PROFILE==='release'?'release':'full',...details,phase,nativeTarget,captures:[...capturedNames],passed:true,at:new Date().toISOString()}));
   return {failed:0};
@@ -159,15 +172,7 @@ async function runCodexNativeUiE2E(win) {
     await send(win, '人物卡修改：新增测试人物');
     await waitFor(win, `document.querySelector('[data-testid="codex-confirmation-card"]')`);
     await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-testid="codex-confirmation-card"] button')].find(b=>b.innerText.includes('确认写入')).click()`);
-    await waitFor(win, `(() => {
-      const panel = document.querySelector('[data-testid="codex-chat-panel"]');
-      if (panel?.dataset.runState !== 'completed') return false;
-      const messages = panel.querySelectorAll('[data-testid="codex-message-assistant"]');
-      const latestMessage = messages[messages.length - 1];
-      const text = latestMessage?.innerText || '';
-      return text.includes('本回合已结束 · 已保存 1 项修改')
-        && text.includes('character:qa-person · create');
-    })()`);
+    await waitForSingleStructuredSave(win, '人物卡已按批准结果保存并读回。', 'character:qa-person', 'create');
     await waitFor(win, `document.body.innerText.includes('验收角色')`);
     if ((await novelData.readCharacter(continuousNovel.dir, 'qa-person')).name !== '验收角色') throw new Error('character not committed');
     await screenshot(win, 'chat-chain-character-refreshed.png');
@@ -212,7 +217,7 @@ async function runCodexNativeUiE2E(win) {
     await send(win, '人物卡更新：修改现有人物的性格');
     await waitFor(win, `document.querySelector('[data-testid="codex-confirmation-card"]')`);
     await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-testid="codex-confirmation-card"] button')].find(b=>b.innerText.includes('确认写入')).click()`);
-    await waitFor(win, `document.querySelector('[data-testid="codex-chat-panel"]')?.dataset.runState === 'completed' && document.body.innerText.includes('已保存并读回 1 项资源。')`);
+    await waitForSingleStructuredSave(win, '已有人物卡更新已保存并读回。', 'character:qa-person', 'replace');
     await waitFor(win, `document.body.innerText.includes('果断')`);
     if ((await novelData.readCharacter(continuousNovel.dir, 'qa-person')).personality !== '果断') throw new Error('existing character update not committed');
     await screenshot(win, 'chat-chain-existing-character-updated.png');
@@ -222,7 +227,7 @@ async function runCodexNativeUiE2E(win) {
     await send(win, '资料页世界观修改：把沿海城邦改为群山城邦');
     await waitFor(win, `document.querySelector('[data-testid="codex-confirmation-card"]')`);
     await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-testid="codex-confirmation-card"] button')].find(b=>b.innerText.includes('确认写入')).click()`);
-    await waitFor(win, `document.querySelector('[data-testid="codex-chat-panel"]')?.dataset.runState === 'completed' && document.body.innerText.includes('已保存并读回 1 项资源。')`);
+    await waitForSingleStructuredSave(win, '世界观修改已保存并读回。', 'world:lore', 'replace');
     await waitFor(win, `document.body.innerText.includes('群山城邦。') && !document.body.innerText.includes('沿海城邦。')`);
     if (!(await novelData.readWorld(continuousNovel.dir)).lore.includes('群山城邦。')) throw new Error('world not committed');
     await screenshot(win, 'chat-chain-world-refreshed.png');
@@ -234,7 +239,7 @@ async function runCodexNativeUiE2E(win) {
     await send(win, '世界观脏稿冲突：把群山城邦改为沙漠城邦');
     await waitFor(win, `document.querySelector('[data-testid="codex-confirmation-card"]')`);
     await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-testid="codex-confirmation-card"] button')].find(b=>b.innerText.includes('确认写入')).click()`);
-    await waitFor(win, `document.querySelector('[data-testid="codex-chat-panel"]')?.dataset.runState === 'completed' && document.body.innerText.includes('本地草稿已保留')`);
+    await waitForSingleStructuredSave(win, '世界观修改已保存并读回。', 'world:lore', 'replace');
     await win.webContents.executeJavaScript(`document.querySelector('[data-testid="data-tab-save"]').click()`);
     await waitFor(win, `document.body.innerText.includes('资料在编辑后已变化') && document.body.innerText.includes('草稿已保留')`);
     if(!(await novelData.readWorld(continuousNovel.dir)).lore.includes('沙漠城邦。'))throw new Error('dirty draft overwrote concurrent AI save');
