@@ -1,0 +1,8 @@
+{
+  "expression": "document.querySelector('[data-testid=\"codex-confirmation-card\"]')",
+  "state": {
+    "body": "反馈\n资源管理器\n↻\n卷1\n+节\n✎\n🗑\n未分组章节\n+章\n✎\n🗑\n第1章\n✎\n🗑\n第2章：第二章 雨门\n✎\n🗑\n第3章：第三章 回声\n✎\n🗑\n第4章：第四章 天亮\n✎\n🗑\n第5章\n✎\n🗑\n小说数据\n角色卡\n打开\n资产/物品\n打开\n世界观\n打开\n时间线\n打开\n大纲\n打开\n文风\n打开\n小说结构\n无活动章节\n角色卡\n×\n小说: Codex 原生验收\nQA Responses · deepseek-v4-flash\nAI 聊天\n角色卡 (1)\n联网补全人设\n重新生成\n高级 JSON\n验收角色\n归属未确认\n性格\n\n谨慎\n\nAI 聊天\n×\ndeepseek-v4-flash · 项目工具待启动\n逐次确认\n反馈\n模型\n执行失败 · 待确定 · 已保存 101 字 · 本次 0 字\n最近保存：14:14:27\n连续创作三个完整场景，每个场景自然收束后保存，并在同一回合继续。\n从此生成\n编辑\n保存回执\n\n已保存并读回 3 项资源。正文 86 字。\n\n本回合已结束 · 已保存 3 项修改\n查看执行过程\nchapter:chapter-002.md · create\nchapter:chapter-003.md · create\nchapter:chapter-004.md · create\n执行核验：执行证据齐全\n未记录已完成的内容审校。\n工具记录\n重新生成\n普通问答：说明当前执行链\n从此生成\n编辑\n\n原生 Codex 问答已完成。\n\n本回合已结束 · 无正式保存记录\n执行核验：未设置可验证目标\n重新生成\n编辑\n人物卡修改：新增测试人物\n从此生成\n编辑\n\n人物卡已按批准结果保存并读回。\n\n本回合已结束 · 已保存 1 项修改\n独立审查：可交用户审阅\n本地结构夹具，仅供原生保存与批准测试。\n查看审查意见与限制\ncharacter:qa-person · create\n执行核验：执行证据齐全\n工具记录\n重新生成\n编辑\n精确纠错记忆：把验收角色原记忆的错误时刻改为午夜，保留其他条目，修改后审查。\n从此生成\n编辑\n执行失败 · 无正式保存记录\n{\"error\":{\"message\":\"prepare_novel_patch did not return an actual reviewed patch\"}}\n执行核验：目标尚未完成\n部分目标缺少当前有效的提交证据。\n审校流程：尚未完成所需范围的读取或证据报告。\n缺少 1 项审校证据\n缺少有效的结构化审校报告。\n未记录已完成的内容审校。\n工具记录\n重新生成\n编辑\n{\"error\":{\"message\":\"prepare_novel_patch did not return an actual reviewed patch\"}}查询状态并重试\n继续未完成任务\n写作模式\n标准写作\n全局角色驱动\n自动角色驱动",
+    "inputDisabled": false,
+    "runState": "failed"
+  }
+}

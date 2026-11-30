@@ -67,6 +67,10 @@
 
 [build-release](../scripts/build-release.js)、[verify-release-package](../scripts/verify-release-package.js)、[聚合器](../scripts/aggregate-release-receipts.js) 和 [release workflow](../.github/workflows/release.yml) 是当前执行入口。
 
+受保护的 `live-provider-smoke` 作业使用 `MANA_DEEPSEEK_LIVE_KEY` 运行 `npm test -- test:deepseek:release`。同一 `deepseek-v4-flash` 在 max 与关闭思考两档均须通过文本与工具验证。输出四项成功后作业通过。
+
+五平台界面作业执行 `npm test -- test:ui-e2e -- --release`。它使用本机合成供应商、真实原生运行时和两个独立的隐藏 Electron 进程。各平台上传批准、拒绝、部分保存、手动继续、重启后恢复同一线程的截图和两份进程回执。可用 `MANA_NATIVE_UI_EVIDENCE_DIR` 指定证据目录。
+
 聚合器要求 darwin-arm64、win32-x64、win32-arm64、linux-x64、linux-arm64 五个目标的有效 receipt。包内 Skill 校验当前要求七个，名单见运行契约。安装包架构、sidecar、hash、资源、签名和对应检查结果必须与 receipt 一致；unsigned 本地验证不能代替正式签名发布。
 
 本页不给出“已可发布”结论。旧平台验收日期、历史产物和预留的维护命令不能证明当前门禁通过。

@@ -1,0 +1,17 @@
+{
+  "request": "人物卡修改：新增测试人物",
+  "runId": "run-97e21927-a055-4812-a53a-8ee3692267a5",
+  "status": "completed",
+  "savedRefs": [
+    "character:qa-person"
+  ],
+  "goalVerified": true,
+  "assistant": "人物卡已按批准结果保存并读回。",
+  "formalCharacter": {
+    "bytes": 335,
+    "sha256": "ef790093e3a2cd79281d1541e02bc6d12d823e6852e750de9ec65f8dcaaeb467",
+    "id": "qa-person",
+    "name": "验收角色",
+    "personality": "谨慎"
+  }
+}

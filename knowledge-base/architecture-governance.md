@@ -456,9 +456,19 @@ src/index.css 直接引用 HeroUI 样式，现在明确声明已锁定的 @herou
 
 本机由 GPT-6.2 Sol 在 Node 24.19.0、原生运行时 0.166.0 下实测。四项均通过。上游观察包括max 路由的三次 HTTP 200 和关闭思考路由的三次 HTTP 200，两个工具回合均向服务端回传了工具结果。随后独立走正式发布命令再跑四项，进程返回 0；移除凭据后发布命令返回 1。凭据、原始请求与用户书稿均未写入回执。[上游观察](../artifacts/architecture-governance/release-gates/flash-provider-observations.json) · [正式命令输出](../artifacts/architecture-governance/release-gates/flash-release-command.log)
 
-### 待办：从最终安装文件验证应用内容
+### 本机界面发布验收与项目进度
 
-`verifyReleasePackage` 的原生回合和应用归档检查读取构建目录内已展开的应用，安装文件另行计算 SHA-256。Linux 另有 AppImage 解包检查，macOS 未签名 DMG 和 Windows 安装器尚缺安装文件内部应用与受检应用的一致性证据。优先在各系统用项目实际构建的安装文件做反例，替换安装文件但保留展开目录，并验证门禁拒绝；随后复用已有包内检查。此项与回执文件名及版本校验分别跟踪。
+`e091fd9` 让五个目标执行已注册的 `test:ui-e2e -- --release`。主代理用 Node 24.19.0 在 macOS arm64 独立运行，逐张复核五个必需状态。批准后正文写入并读回，拒绝后正文相同；部分保存后只有获准的章节有提交；手动继续的记录指向短稿的原 runId；另启一个 Electron 进程后，会话和原生 threadId 相同，新回合的 runId、turnId 均不同。此处使用本机模拟供应商，真实 DeepSeek 的网络观察另见上文。[五项截图及持久回执](../artifacts/architecture-governance/release-gates/darwin-arm64/)
+
+旧全量界面的三章流程另暴露了宿主进度初始化时机错误。普通聊天在执行中才声明项目保存，原宿主已写入三个章节，却没有创建项目进度。现在同一个初始化入口支持回合开始时或随后声明保存。主代理检查了修复前后的界面和三份正式章节的读回：项目共 101 字，本轮新增 86 字，最后保存 chapter-004.md。另核对新增人物卡的实际存储与助手回执。旧全量套件随后停在记忆纠错。合成供应商没有从 prepare_novel_patch 拿到已审核补丁，流程未进入批准，无保存记录。该历史夹具保留在任务池。[失败记录](../artifacts/qa/declared-writing-progress/legacy-memory-failure.json)[三章读回](../artifacts/qa/declared-writing-progress/readback.json) · [进度截图](../artifacts/qa/declared-writing-progress/after.png) · [角色卡读回](../artifacts/qa/declared-writing-progress/character-readback.json)
+
+### 发布制品名称与安装文件内容
+
+提交 `41ae466` 让制品生成器和五平台汇总器从产品名、仓库版本、目标系统和架构生成相同的正式名称。改前，一份文件可以满足五个平台的 SHA-256 检查。改后同一组回执被拒，五个不同目标的合成对照通过。互换架构、版本不符、错扩展名和额外可发布文件也被拒。此结果来自汇总层的本机测试。
+
+原 macOS 校验器可将一行文本写成成功的 DMG 回执，因为应用功能检查读取旁置的展开目录。现在校验器在后台只读挂载实际镜像，从镜像内运行应用归档检查、原生工具回合、取消及三项公开推理脱敏检查。它还会检查打包应用的包名和版本。系统临时目录的两种等价路径通过真实目录核对。主代理以空的展开目录和默认系统临时路径复跑成功，输入 DMG、输出及回执的 SHA-256 一致。文本文件、可挂载的空卷和过期版本均被拒。本机使用合成 Relay 公钥和未签名 macOS arm64 包。[镜像验收回执](../artifacts/architecture-governance/release-gates/darwin-arm64/verification-receipt-darwin-arm64.json)
+
+**后续安装器检查。** Windows 门禁仍对展开目录执行原生回合，Linux 已解包 AppImage 验证部分资源和可执行文件。分别在对应原生 runner 用安装文件与展开目录不一致的反例验证，并将完整回合覆盖到安装文件内容。Windows 与 Linux 的安装包证据仍需 CI。
 
 ### 待确认选项与影响
 

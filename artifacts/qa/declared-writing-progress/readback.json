@@ -1,0 +1,33 @@
+{
+  "runId": "run-528290fa-8081-408c-b25f-7c9cb2b73151",
+  "status": "completed",
+  "savedRefs": [
+    "chapter:chapter-002.md",
+    "chapter:chapter-003.md",
+    "chapter:chapter-004.md"
+  ],
+  "progress": {
+    "phase": "completed",
+    "currentResourceRef": "chapter:chapter-004.md",
+    "totalSavedBodyCjk": 101,
+    "runNetBodyCjk": 86,
+    "lastSavedAt": "2026-11-30T06:14:27.035Z"
+  },
+  "chapterFiles": {
+    "chapter-002.md": {
+      "bytes": 99,
+      "sha256": "80b15ca12be5f864a274c09ac25555bce30ee1c9a157f30d7cc08ae8e2cd8f69",
+      "utf8": "# 第二章 雨门\n\n雨声停在门外。林澈推开门，确认灯下的人已经等他很久。\n"
+    },
+    "chapter-003.md": {
+      "bytes": 138,
+      "sha256": "21c61d2b93b50f27c44e33fd97a5082eff673ad383e5f576ba1b6e7979e66ce8",
+      "utf8": "# 第三章 回声\n\n长廊尽头压着一封旧信。林澈没有拆开，只把钥匙放到信旁，身后的脚步也在此刻停住。\n"
+    },
+    "chapter-004.md": {
+      "bytes": 117,
+      "sha256": "1fa73a26abdca05da39b33c16dc4af5fa06a99d961f3184cb2a303eb74ff60fc",
+      "utf8": "# 第四章 天亮\n\n晨光越过窗棂。林澈合上册子，替空屋熄灯，随后走进刚刚醒来的街市。\n"
+    }
+  }
+}
