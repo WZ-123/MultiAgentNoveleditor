@@ -14,6 +14,7 @@ const { containingApp, findRuntimeRoots, signatureInfo, verifyMacSignature } = r
 const { scanArtifact } = require('./security-preflight');
 const { parseArgs, sha256File } = require('./prepare-codex-runtime');
 const { verify: verifySidecar } = require('./verify-codex-runtime-package');
+const { releaseArtifactExtension, releaseArtifactName } = require('./release-artifact-name');
 
 const ROOT = path.resolve(__dirname, '..');
 const PLATFORM_NAMES = Object.freeze({ mac: 'darwin', darwin: 'darwin', win: 'win32', win32: 'win32', linux: 'linux' });
@@ -39,12 +40,13 @@ function run(command, args, options = {}) {
 }
 
 function findReleaseArtifact(distRoot, platform, explicit) {
+  const extension = releaseArtifactExtension(platform);
   if (explicit) {
     const absolute = path.resolve(explicit);
-    assert.ok(fs.existsSync(absolute), `release artifact does not exist: ${absolute}`);
+    assert.ok(fs.existsSync(absolute) && fs.statSync(absolute).isFile(), `release artifact is not a file: ${absolute}`);
+    assert.ok(absolute.endsWith(extension), `release artifact must have the ${extension} extension: ${absolute}`);
     return absolute;
   }
-  const extension = platform === 'darwin' ? '.dmg' : platform === 'win32' ? '.exe' : '.AppImage';
   const files = fs.readdirSync(distRoot, { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(extension))
     .map((entry) => path.join(distRoot, entry.name));
@@ -238,10 +240,9 @@ async function verifyReleasePackage(options = {}) {
   const responses = verifyPackagedResponses(app.executable, resourcesRoot);
   const artifactSha256 = await sha256File(artifact);
   const appExecutableSha256 = await sha256File(app.executable);
-  const extension = platform === 'darwin' ? '.dmg' : platform === 'win32' ? '.exe' : '.AppImage';
   const releaseOutput = path.resolve(String(options.output || path.join(ROOT, 'artifacts', 'release-output')));
   fs.mkdirSync(releaseOutput, { recursive: true });
-  const releaseName = `MultiAgentNovelAssistant-${require('../package.json').version}-${platform}-${arch}${extension}`;
+  const releaseName = releaseArtifactName(platform, arch);
   const releaseArtifact = path.join(releaseOutput, releaseName);
   fs.copyFileSync(artifact, releaseArtifact);
   const receipt = {

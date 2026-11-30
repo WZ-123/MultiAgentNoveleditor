@@ -7,7 +7,8 @@ const path = require('node:path');
 const { finished } = require('node:stream/promises');
 const asar = require('@electron/asar');
 const { assessMacSignature } = require('../scripts/verify-packaged-codex-runtime');
-const { assessDeepSignature } = require('../scripts/verify-release-package');
+const { assessDeepSignature, findReleaseArtifact } = require('../scripts/verify-release-package');
+const { version: releaseVersion } = require('../package.json');
 const crypto = require('node:crypto');
 const { aggregate, EXPECTED_TARGETS } = require('../scripts/aggregate-release-receipts');
 const { completedEvents } = require('./fixtures/fake-responses-server');
@@ -150,6 +151,20 @@ async function createArchive(temporaryRoot, caseName, omit = []) {
 async function verifySyntheticArchives() {
   const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-package-signature-'));
   try {
+    for (const [platform, extension] of [['darwin', '.dmg'], ['win32', '.exe'], ['linux', '.AppImage']]) {
+      const artifactDirectory = path.join(temporaryRoot, `discovery-${platform}`);
+      fs.mkdirSync(artifactDirectory);
+      const artifactPath = path.join(artifactDirectory, `Example App-1.2.3${extension}`);
+      fs.writeFileSync(artifactPath, 'stub');
+      assert.strictEqual(findReleaseArtifact(artifactDirectory, platform), artifactPath);
+      assert.strictEqual(findReleaseArtifact(artifactDirectory, platform, artifactPath), artifactPath);
+      const wrongExtension = path.join(artifactDirectory, 'Example App-1.2.3.zip');
+      fs.writeFileSync(wrongExtension, 'stub');
+      assert.throws(() => findReleaseArtifact(artifactDirectory, platform, wrongExtension), /must have/);
+      const directoryArtifact = path.join(temporaryRoot, `directory-${platform}${extension}`);
+      fs.mkdirSync(directoryArtifact);
+      assert.throws(() => findReleaseArtifact(artifactDirectory, platform, directoryArtifact), /is not a file/);
+    }
     const valid = await createArchive(temporaryRoot, 'valid');
     assert.deepEqual(verifyAsar(valid.resourcesRoot), {
       appAsar: valid.appAsar,
@@ -223,14 +238,49 @@ async function verifyAggregateReasoningGate() {
   const input = path.join(root, 'input');
   const output = path.join(root, 'manifest.json');
   const rejected = path.join(root, 'rejected.json');
+  // Keep these expectations independent of the producer's naming helper.
+  const artifactNames = {
+    'darwin-arm64': `MultiAgentNovelAssistant-${releaseVersion}-darwin-arm64.dmg`,
+    'win32-x64': `MultiAgentNovelAssistant-${releaseVersion}-win32-x64.exe`,
+    'win32-arm64': `MultiAgentNovelAssistant-${releaseVersion}-win32-arm64.exe`,
+    'linux-x64': `MultiAgentNovelAssistant-${releaseVersion}-linux-x64.AppImage`,
+    'linux-arm64': `MultiAgentNovelAssistant-${releaseVersion}-linux-arm64.AppImage`,
+  };
+  assert.deepEqual(Object.keys(artifactNames).sort(), [...EXPECTED_TARGETS].sort());
   const originals = new Map();
+  const artifactBytes = new Map();
   const write = (target, receipt) => fs.writeFileSync(
     path.join(input, `verification-receipt-${target}.json`), JSON.stringify(receipt));
+  const restoreInput = () => {
+    fs.rmSync(input, { recursive: true, force: true });
+    fs.mkdirSync(input, { recursive: true });
+    for (const target of EXPECTED_TARGETS) {
+      const receipt = originals.get(target);
+      fs.writeFileSync(path.join(input, receipt.artifactName), artifactBytes.get(target));
+      write(target, structuredClone(receipt));
+    }
+    fs.rmSync(rejected, { force: true });
+  };
+  const renameArtifact = (target, artifactName) => {
+    const receipt = structuredClone(originals.get(target));
+    fs.renameSync(path.join(input, receipt.artifactName), path.join(input, artifactName));
+    receipt.artifactName = artifactName;
+    write(target, receipt);
+  };
+  const rejectLayout = async (label, mutate, reason) => {
+    try {
+      await mutate();
+      await assert.rejects(aggregate({ input, output: rejected }), reason, label);
+      assert.equal(fs.existsSync(rejected), false, label);
+    } finally {
+      restoreInput();
+    }
+  };
   try {
     fs.mkdirSync(input, { recursive: true });
     for (const target of EXPECTED_TARGETS) {
       const [platform, arch] = target.split('-');
-      const artifactName = `synthetic-artifact-${target}.bin`;
+      const artifactName = artifactNames[target];
       const bytes = Buffer.from(`unique synthetic bytes for ${target}`);
       const hash = crypto.createHash('sha256').update(bytes).digest('hex');
       fs.writeFileSync(path.join(input, artifactName), bytes);
@@ -247,11 +297,16 @@ async function verifyAggregateReasoningGate() {
         signature: { policy: 'github-actions-unsigned', signed: false },
       };
       originals.set(target, receipt);
+      artifactBytes.set(target, bytes);
       write(target, receipt);
     }
+    fs.writeFileSync(path.join(input, 'README.txt'), 'release support notes');
     const manifest = await aggregate({ input, output });
     assert.equal(manifest.receipts.length, EXPECTED_TARGETS.length);
     assert.deepEqual(manifest.receipts.map((receipt) => receipt.target).sort(), [...EXPECTED_TARGETS].sort());
+    for (const receipt of manifest.receipts) {
+      assert.equal(receipt.artifactName, artifactNames[receipt.target]);
+    }
     const cases = [
       ['missing reasoningRedacted', (r) => { delete r.tests.reasoningRedacted; }],
       ['false reasoningRedacted', (r) => { r.tests.reasoningRedacted = false; }],
@@ -277,6 +332,59 @@ async function verifyAggregateReasoningGate() {
         write(target, structuredClone(original));
       }
     }
+
+    const nameReason = { message: /artifact name is not the canonical release name/u };
+    const setReason = { message: /publishable artifact set does not match the verified receipts/u };
+    const hashReason = { message: /artifact hash mismatch/u };
+    const previousVersion = releaseVersion === '0.0.0' ? '0.0.1' : '0.0.0';
+    await rejectLayout('swapped artifact names and hashes must not authenticate targets', () => {
+      const x64 = structuredClone(originals.get('win32-x64'));
+      const arm64 = structuredClone(originals.get('win32-arm64'));
+      [arm64.artifactName, x64.artifactName] = [x64.artifactName, arm64.artifactName];
+      [arm64.artifactSha256, x64.artifactSha256] = [x64.artifactSha256, arm64.artifactSha256];
+      write('win32-arm64', arm64);
+      write('win32-x64', x64);
+    }, nameReason);
+    await rejectLayout('matching bytes under another architecture must fail', () => {
+      renameArtifact('linux-x64', `MultiAgentNovelAssistant-${releaseVersion}-linux-ia32.AppImage`);
+    }, nameReason);
+    await rejectLayout('changed bytes under a genuine canonical name must fail', () => {
+      fs.writeFileSync(path.join(input, artifactNames['linux-x64']), 'changed artifact bytes');
+    }, hashReason);
+    await rejectLayout('a complete previous release must fail the current version check', () => {
+      for (const target of EXPECTED_TARGETS) {
+        const previousName = artifactNames[target].replace(`-${releaseVersion}-`, `-${previousVersion}-`);
+        renameArtifact(target, previousName);
+      }
+    }, nameReason);
+    await rejectLayout('one stale release member must fail when every other member is current', () => {
+      const previousName = artifactNames['linux-arm64'].replace(`-${releaseVersion}-`, `-${previousVersion}-`);
+      renameArtifact('linux-arm64', previousName);
+    }, nameReason);
+    const renamedCases = [
+      ['arbitrary matching artifact name', 'darwin-arm64', 'synthetic-artifact-darwin-arm64.bin'],
+      ['wrong artifact name case', 'darwin-arm64', artifactNames['darwin-arm64'].replace(/^MultiAgentNovelAssistant/, 'multiagentnovelassistant')],
+      ['wrong artifact extension', 'win32-x64', artifactNames['win32-x64'].replace(/\.exe$/, '.zip')],
+    ];
+    for (const [label, target, artifactName] of renamedCases) {
+      await rejectLayout(label, () => renameArtifact(target, artifactName), nameReason);
+    }
+    await rejectLayout('an unreceipted prefixed release output must fail', () => {
+      fs.writeFileSync(path.join(input, `MultiAgentNovelAssistant-${releaseVersion}-linux-unreceipted.AppImage`), 'extra');
+    }, setReason);
+    await rejectLayout('a changed duplicate in another directory must still fail', () => {
+      const duplicateDir = path.join(input, 'duplicate');
+      fs.mkdirSync(duplicateDir);
+      fs.writeFileSync(path.join(duplicateDir, artifactNames['darwin-arm64']), 'changed duplicate bytes');
+    }, { message: /duplicate publishable artifact name/u });
+    await rejectLayout('physically swapped receipt filenames must fail', () => {
+      const arm64 = path.join(input, 'verification-receipt-win32-arm64.json');
+      const x64 = path.join(input, 'verification-receipt-win32-x64.json');
+      const temporary = path.join(input, 'receipt-swap.tmp');
+      fs.renameSync(arm64, temporary);
+      fs.renameSync(x64, arm64);
+      fs.renameSync(temporary, x64);
+    }, { message: /receipt filename must match its embedded target/u });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
