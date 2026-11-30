@@ -482,15 +482,33 @@ src/index.css 直接引用 HeroUI 样式，现在明确声明已锁定的 @herou
 
 ### 角色记忆字段与纠错审批
 
-提交 `26a05cf` 将五类角色记忆的字段名和顺序放入 [characterMemory.mjs](../src/domain/characterMemory.mjs)。存储规范化、补丁工具、原始记忆保护、普通写作和角色演绎共用这一定义。普通作者与 MCP 工具对哪些字段必填有不同要求，继续分别校验。旧存档的扩展字段、既有条目 ID 与返回给调用方的独立可编辑数组均有回归覆盖。将该版本打入 macOS arm64 未签名 DMG 后，主代理对比归档中 205 个宿主和领域文件，均与工作树一致；安装器及回执的 SHA-256 一致。[包内验收回执](../artifacts/architecture-governance/memory-correction/verification-receipt-darwin-arm64.json)
+提交 `26a05cf` 将五类角色记忆的字段名和顺序放入 [characterMemory.mjs](../src/domain/characterMemory.mjs)。存储规范化、补丁工具、原始记忆保护、普通写作和角色演绎共用这一定义。普通作者与 MCP 工具对哪些字段必填有不同要求，继续分别校验。旧存档的扩展字段、既有条目 ID 与返回给调用方的独立可编辑数组均有回归覆盖。将包含该定义及后续宿主修复的代码打入 macOS arm64 未签名 DMG 后，主代理对比归档中 205 个宿主和领域文件，均与工作树一致；安装器及回执的 SHA-256 一致。[包内验收回执](../artifacts/architecture-governance/memory-correction/verification-receipt-darwin-arm64.json)
 
 旧全量界面的原始请求是将验收角色的一条记忆从「错误时刻」纠正为「午夜」，并保留其他条目。旧合成供应商却给宿主传入了 `preserveOriginalMemories: true`，工具在准备候选时按契约返回 `original_memory_changed`，因此看不到批准卡。提交 `e84e25e` 改用该请求已有的语义定义。现在测试在完整读回已保存记忆后才请求审查，并检查持久审查记录中的覆盖目标和证据。主代理按旧全量入口重放：第一次拒绝后正式数据与修改前完全相同；第二次批准后只变更 `original-fact` 的内容，`keep-fact` 不变，历史快照仍记录「错误时刻」。两次使用独立回合，审查目标为 `character-memory:qa-person`。另一次实跑保留了拒绝和批准的运行编号、正式文件及审查记录。[正式资源及审查读回](../artifacts/qa/declared-writing-progress/memory-correction-readback.json) [待批准差异](../artifacts/architecture-governance/memory-correction/design-memory-correction-pending.png) · [批准后的审查回执](../artifacts/architecture-governance/memory-correction/design-memory-correction-approved.png)
 
 后续资料页用例原先等待章节专用回执。提交 `cabf52a` 按当前助手回复核对保存的资料、操作和写入数，同时保留编辑器刷新、脏草稿冲突与正式读回。提交 `86ff0c9` 收紧原生工具错误的验收，缺少历史基线时必须读到对应的错误码。提交 `e3b36ce` 修复模拟供应商同时服务两个项目时覆盖待批准计划的问题：切到乙项目问答再返回甲项目，甲项目从已批准后的读回继续，避免重放已完成的补丁。
 
+### 正式只读审校与已保存的任务声明
+
+旧全量重放时，正式审校偶尔将未变的第七章判为来源已变化。工具进程已经持久化了标明目标章节的审校声明，宿主仍用旧的空目标构造允许读取的资料。提交 `51f2daf` 在校验冻结输入前同步已保存的声明，并在等待期间检查任务仍然有效。真实版本、内容及原始记忆仍逐项核对。调换声明加载和审校领取的先后顺序后，相同任务只执行一次；取消或过期的任务不再发布回执。
+
+主代理从原 `npm test -- test:ui-e2e` 入口运行至第二个 Electron 进程退出。另一次独立重放记录了第七章前后相同的内容哈希、独立于作者的审校线程和回合、已核验的目标覆盖及零次正式写入。[失败与通过的记录](../artifacts/architecture-governance/memory-correction/formal-review-ordering.json) · [通过时的界面](../artifacts/architecture-governance/memory-correction/formal-readonly-review-verified.png)
+
+冻结的章节在宿主领取审校前被删除时，旧宿主会反复读取直到工具超时。提交 `70c6b8b` 按冻结清单复读来源，区分删除、读取失败和实际内容变化，并将结果持久化一次。用公开工具声明任务、读取第七章、排队审校后删除该章，工具返回 `review_required_source_missing`，模型调用与正式保存均为零。即使随后恢复原始字节，同一请求仍读回原回执。主代理独立运行写作生命周期边界测试，13/13 通过。
+
 ### Linux 安装镜像的资源来源
 
 提交 `89b0610` 让 Linux 在 AppImage 快照解包后，对其中标准位置的应用执行完整校验。旧逻辑可在镜像内应用版本过期时，使用旁置目录的正确版本签出成功回执。现已验证包名、版本、配置、技能、安装回执、归档和散列来自安装镜像。两种正常情形通过，七种异常拒绝；时间点覆盖验证期间替换原输入。主代理另验仅有嵌套回执、顶层目标不匹配时均拒绝，验证结束清除解包目录。本机为 macOS，Linux 解包和原生子进程使用受控替代；真实 Linux x64、arm64 安装镜像与回合仍需对应 CI。[九组本机对照、实测与替代范围](../artifacts/architecture-governance/memory-correction/linux-appimage-controls.json)
+
+### 记忆纠错批次的最终验收
+
+最终代码 `70c6b8b` 在 macOS arm64 通过旧全量 UI 原命令。第一阶段记录 28 个界面状态和批准、拒绝、部分保存、手动继续的持久回执，第二阶段另起进程并恢复同一原生线程，记录两个界面状态。模型服务为本机模拟，桌面、审批、存储和原生运行时均走正式入口。[第一阶段回执](../artifacts/architecture-governance/memory-correction/phase-1-completed.json) · [重启回执](../artifacts/architecture-governance/memory-correction/phase-2-completed.json)
+
+主代理核对最终未签名 DMG、验证后的 DMG 与包验收回执，三者 SHA-256 均为 `929c2eef2b86f2e9b33f56cb3963178e6553bad2aba29e6158ce5ea5a9f70c5a`。包使用合成 Relay 公共配置。界面、反馈、可分享诊断的推理内容脱敏检查均通过。同一版本的 `npm test -- test:unit` 跑完全部 138 个注册文件并退出 0。架构检查覆盖 264 个模块和 831 条本地依赖，循环边与代码质量审计问题数均为零。
+
+### 未注册的历史测试
+
+本轮单独抽查的两个旧脚本在修改前已经失败。`test/semantic-task-authority.test.js` 的删除权限场景人为构造的宿主缺少 activeRuns，调用审批入口时先出现 TypeError；`test/data-character-relationship-memory-persistence.test.js` 使用已移除的 update_character 工具。两项均不计入本轮 138 个注册测试或旧全量 UI 的通过结果。后续按现行入口迁移仍有效的权限和存储断言；历史接口的产品决策见下表。
 
 ### 待确认选项与影响
 
