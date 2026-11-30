@@ -1,0 +1,136 @@
+{
+  "measuredAtUtc": "2026-11-30T07:19:54+00:00",
+  "host": {
+    "os": "Darwin",
+    "architecture": "arm64",
+    "node": "v24.19.0"
+  },
+  "scope": "本机合成发布路径验证。Linux x64 与 arm64 的实际 AppImage、原生程序和完整通信回合仍需各自 CI 实测。",
+  "replacedNativeSteps": [
+    "在隔离 Node 进程中选择 Linux 分支。以受控适配器复制测试归档目录模拟 --appimage-extract。",
+    "sidecar 初始化、MCP 子进程和 Responses 子进程只记录输入路径并返回合成结果。没有运行 Linux 二进制文件。"
+  ],
+  "actualChecks": [
+    "真实磁盘上的 ASAR 及其导入、包名版本、公开配置、技能内容、完整解包目录扫描、可执行文件架构识别、文件散列、最终输出和收据均经仓库发布校验函数。",
+    "旁置应用与安装器使用相同目录结构和不同的公开配置、可执行文件字节。只替换私有合成输入。"
+  ],
+  "before": {
+    "commit": "206cbc1",
+    "caseDefinition": "镜像内版本 0.0.0，旁置应用为仓库当前版本。",
+    "observation": {
+      "case": "version",
+      "result": "accepted",
+      "receiptWritten": true,
+      "configSource": "adjacent",
+      "adapterResourceSources": {
+        "sidecar": "adjacent",
+        "mcp": "adjacent",
+        "responses": "adjacent"
+      },
+      "extractorReceivedStagedPath": false,
+      "publishedSha256MatchesReceipt": true,
+      "temporaryExtractionLeft": false
+    }
+  },
+  "after": {
+    "commit": "89b0610",
+    "caseDefinitions": {
+      "normal": "包与旁置目录均可用，配置及程序内容不同。",
+      "mutate": "提取快照后替换输入文件。",
+      "version": "镜像内是旧版本，旁置应用为当前版本。",
+      "name": "镜像内 npm 包名错误。",
+      "outside": "解包根带有不应发布的 qa-screenshots 文件，位于 resources 外。",
+      "nested": "应用仅存在于非标准嵌套目录。",
+      "decoy": "顶层 app.asar 存在，顶层运行时收据为其他目标，嵌套收据目标正确。",
+      "extract-fail": "提取工具返回非零退出码。",
+      "not-executable": "输入文件没有可执行权限。"
+    },
+    "controls": [
+      {
+        "case": "normal",
+        "result": "accepted",
+        "receiptWritten": true,
+        "configSource": "inside",
+        "adapterResourceSources": {
+          "sidecar": "image",
+          "mcp": "image",
+          "responses": "image"
+        },
+        "extractorReceivedStagedPath": true,
+        "publishedSha256MatchesReceipt": true,
+        "temporaryExtractionLeft": false
+      },
+      {
+        "case": "mutate",
+        "result": "accepted",
+        "receiptWritten": true,
+        "configSource": "inside",
+        "adapterResourceSources": {
+          "sidecar": "image",
+          "mcp": "image",
+          "responses": "image"
+        },
+        "extractorReceivedStagedPath": true,
+        "publishedSha256MatchesReceipt": true,
+        "publishedOriginalBytesAfterSourceReplacement": true,
+        "temporaryExtractionLeft": false
+      },
+      {
+        "case": "version",
+        "result": "rejected",
+        "receiptWritten": false,
+        "reason": "installed app version does not match the repository release version",
+        "publishedFiles": 0,
+        "temporaryExtractionLeft": false
+      },
+      {
+        "case": "name",
+        "result": "rejected",
+        "receiptWritten": false,
+        "reason": "installed app name does not match the repository package name",
+        "publishedFiles": 0,
+        "temporaryExtractionLeft": false
+      },
+      {
+        "case": "outside",
+        "result": "rejected",
+        "receiptWritten": false,
+        "reason": "packaged installation contains a secret or development-only file",
+        "publishedFiles": 0,
+        "temporaryExtractionLeft": false
+      },
+      {
+        "case": "nested",
+        "result": "rejected",
+        "receiptWritten": false,
+        "reason": "missing top-level resources/codex-runtime/install-receipt.json",
+        "publishedFiles": 0,
+        "temporaryExtractionLeft": false
+      },
+      {
+        "case": "decoy",
+        "result": "rejected",
+        "receiptWritten": false,
+        "reason": "expected one packaged Codex runtime for linux-arm64, found 0",
+        "publishedFiles": 0,
+        "temporaryExtractionLeft": false
+      },
+      {
+        "case": "extract-fail",
+        "result": "rejected",
+        "receiptWritten": false,
+        "reason": "AppImage extraction failed with status 1",
+        "publishedFiles": 0,
+        "temporaryExtractionLeft": false
+      },
+      {
+        "case": "not-executable",
+        "result": "rejected",
+        "receiptWritten": false,
+        "reason": "AppImage is not executable",
+        "publishedFiles": 0,
+        "temporaryExtractionLeft": false
+      }
+    ]
+  }
+}
