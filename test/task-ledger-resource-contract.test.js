@@ -19,6 +19,21 @@ async function run() {
     assert.equal(exactTarget.maxBodyCjk,null,'a structured minimum must not invent a maximum');
     const rangeTarget=normalizeTaskConstraints(validateExplicitConstraints({minBodyCjk:50000,maxBodyCjk:55000}));
     assert.deepEqual([rangeTarget.minBodyCjk,rangeTarget.maxBodyCjk],[50000,55000]);
+    const ending=normalizeTaskConstraints({requiresCompleteEnding:true});
+    assert.equal(ending.reviewRequired,true);
+    assert.equal(ending.narrativeAuditRequired,true);
+    for(const constraints of [
+      {intentBinding:{version:3}},
+      {allowedWriteResourceRefs:['chapter:chapter-001.md']},
+      {writeScopeBound:true},
+      {wordCountToleranceRatio:0.1},
+      {minBodyCjk:'100'},
+      {minBodyCjk:-1},
+      {minBodyCjk:20,maxBodyCjk:10},
+      {reviewRequired:'false'},
+      {operation:'delete'},
+      {targetResourceRefs:['chapter:chapter-001.md','chapter:chapter-001.md']},
+    ])assert.throws(()=>validateExplicitConstraints(constraints),error=>error.code==='task_constraints_invalid');
     assert.equal(plainText([{ type: 'text', text: '前' }, { type: 'image', data: 'x' }, { type: 'text', text: '后' }]), '前\n后');
     assert.deepEqual(
       [normalizeTaskConstraints({ minBodyCjk: null, maxBodyCjk: null }).minBodyCjk, normalizeTaskConstraints({ minBodyCjk: null, maxBodyCjk: null }).maxBodyCjk],

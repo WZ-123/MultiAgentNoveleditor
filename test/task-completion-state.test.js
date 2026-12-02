@@ -91,6 +91,15 @@ async function main() {
       assert.equal(result.persistence.status, 'partial');
       assert.equal(result.savedResources.length, 1);
     });
+    await test('original memory preservation requires actual historical baseline evidence', async () => {
+      const taskConstraints = { ...run.taskConstraints, preserveOriginalMemories: true };
+      const missing = await evaluateTaskResult({ ...run, taskConstraints, memoryBaselines: undefined, memoryBaselinesAvailable: false }, true);
+      assert.equal(missing.checks.originalMemoryBaseline.status, 'missing');
+      assert.ok(missing.objective.unmet.includes('memory_baseline_unavailable'));
+      assert.equal(missing.goalVerified, false);
+      const empty = await evaluateTaskResult({ ...run, taskConstraints, memoryBaselines: {}, memoryBaselinesAvailable: true }, true);
+      assert.equal(empty.checks.originalMemoryBaseline.status, 'available');
+    });
     await test('complete ending requires independent review after objective checks pass', async () => {
       const result = await evaluateTaskResult({ ...run, taskConstraints: { ...run.taskConstraints, requiresCompleteEnding: true } }, true);
       assert.equal(result.objective.status, 'met');

@@ -201,3 +201,30 @@ test('abort interrupts the active one-shot, closes callbacks and archives its ow
   assert.deepEqual(archived, ['research-thread']);
   assert.deepEqual(requests, [['turn/interrupt', { threadId: 'research-thread', turnId: 'research-turn' }]]);
 });
+
+test('abort during native startup cleans up and interrupts the late turn result', async () => {
+  const service = host();
+  const controller = new AbortController();
+  const requests = [];
+  const archived = [];
+  let release;
+  let entered;
+  let closed = 0;
+  const begun = new Promise(resolve => { entered = resolve; });
+  service.processManager = { request: async (...args) => requests.push(args) };
+  service.archiveThread = async id => archived.push(id);
+  service._startThread = async () => 'research-thread';
+  service._startNativeTurn = async () => { entered(); return new Promise(resolve => { release = resolve; }); };
+  const pending = service.runOneShot({ route, readOnly: true, webSearch: true, abortSignal: controller.signal, researchTools: { definitions: [], close: () => { closed++; } } });
+  const rejected = assert.rejects(pending, error => error.code === 'turn_interrupted');
+  await begun;
+  controller.abort();
+  await rejected;
+  assert.equal(service.activeRuns.size, 0);
+  assert.equal(service.listenerCount('event'), 0);
+  assert.equal(closed, 1);
+  assert.deepEqual(archived, ['research-thread']);
+  release({ turn: { id: 'late-turn' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(requests.some(([method, params]) => method === 'turn/interrupt' && params.threadId === 'research-thread' && params.turnId === 'late-turn'));
+});

@@ -90,6 +90,30 @@ async function main(){
    assert.deepEqual(await continuationCandidates({...payload,continueFromRunId:old.runId}),[]);
    await assert.rejects(prepareTaskContinuation({...payload,continueFromRunId:old.runId}),e=>e.code==='continuation_unavailable');
   });
+  await test('continuation keeps a frozen whole-book review target set when later chapters appear',async()=>{
+   const {payload,attempt}=await fixture('frozen-review');
+   const constraints={operation:'review',savePolicy:'read_only',reviewRequired:true,reviewScope:'whole_novel',reviewTargetResourceRefs:[original.resourceRef],reviewScopeBound:true};
+   const source=await attempt('source',{requestText:'审查现有全书，只报告问题。',taskRequestText:'审查现有全书，只报告问题。',savedResources:[],taskConstraints:constraints,taskResult:{goalVerified:false,goalStatus:'incomplete',constraints,objective:{unmet:['narrative_review_not_run']},checks:{}}});
+   await data.writeChapterWithMeta(novel.dir,'chapter-review-later.md','后来新增。',{}, {baseContent:''});
+   const prepared=await prepareTaskContinuation({...payload,continueFromRunId:source.runId});
+   await require('../src/main/codex-runtime/taskRequirements').bindRequirements(novel,prepared.taskConstraints);
+   assert.deepEqual(prepared.taskConstraints.reviewTargetResourceRefs,[original.resourceRef]);
+   assert.equal(prepared.taskConstraints.reviewScopeBound,true);
+  });
+  await test('continuation distinguishes an empty captured memory baseline from missing evidence',async()=>{
+   const {hasMemoryBaselineSnapshot}=require('../src/main/codex-runtime/memoryBaseline');
+   assert.equal(hasMemoryBaselineSnapshot({memoryBaselines:{},memoryBaselinesAvailable:true}),true);
+   assert.equal(hasMemoryBaselineSnapshot({memoryBaselines:{},memoryBaselinesAvailable:false,taskConstraints:{preserveOriginalMemories:true}}),false);
+   assert.equal(hasMemoryBaselineSnapshot({memoryBaselinesAvailable:true}),false);
+   const constraints={operation:'edit',savePolicy:'project',targetResourceRefs:[original.resourceRef],minBodyCjk:1000,preserveOriginalMemories:true};
+   for(const [name,memoryBaselines,memoryBaselinesAvailable] of [['empty',{},true],['missing',undefined,undefined]]){
+    const {payload,attempt}=await fixture(name+'-baseline');
+    const source=await attempt('source',{taskConstraints:constraints,memoryBaselines,memoryBaselinesAvailable,taskResult:{goalVerified:false,goalStatus:'incomplete',constraints,objective:{unmet:['word_count']},checks:{}}});
+    const prepared=await prepareTaskContinuation({...payload,continueFromRunId:source.runId});
+    assert.deepEqual(prepared.continuation.memoryBaselines,{});
+    assert.equal(prepared.continuation.memoryBaselinesAvailable,memoryBaselinesAvailable===true);
+   }
+  });
   await test('interrupted startup keeps the real ancestral memory and execution checkpoint',async()=>{
    const {payload,attempt}=await fixture('startup-chain');
    const old=await attempt('original',{memoryBaselinesAvailable:true,memoryBaselines:{'character-memory:one':{entries:['original']}},turnId:'actual-turn',roleplay:{id:'actual-scene'}});

@@ -144,8 +144,10 @@ async function main(){
    assert.equal(received.at(-1).input[0].text,text);const receipt=JSON.parse(received.at(-1).additionalContext.turnStartReceipt.value);assert.equal(receipt.runId,run.runId);assert.equal(receipt.novelId,novel.id);assert.deepEqual(receipt.approvedFileItems,[]);assert.deepEqual(receipt.savedResources,[]);assert.ok(received.at(-1).additionalContext.dialogueWorkflow.value.includes('用户可以重新要求相同修改'));await finish(run);
   });
   await test('explicit read-only and explicit resource scope remain hard constraints without semantic preclassification',async()=>{
-   const readOnly=await start('explicit-read','请处理',{taskConstraints:{savePolicy:'read_only'}});
-   assert.throws(()=>require('../src/main/codex-runtime/writingScope').assertWriteScope(readOnly.taskConstraints,[ref]),e=>e.code==='task_write_not_requested');await finish(readOnly);
+   for(const savePolicy of ['read_only','chat_only']){
+    const restricted=await start('explicit-'+savePolicy,'请处理',{taskConstraints:{savePolicy}});
+    assert.throws(()=>require('../src/main/codex-runtime/writingScope').assertWriteScope(restricted.taskConstraints,[ref]),e=>e.code==='task_write_not_requested');await finish(restricted);
+   }
    const scoped=await start('explicit-scope','请处理',{taskConstraints:{targetResourceRefs:[ref]}});
    assert.throws(()=>require('../src/main/codex-runtime/writingScope').assertWriteScope(scoped.taskConstraints,['world:lore']),e=>e.code==='task_scope_violation');await finish(scoped);
   });
