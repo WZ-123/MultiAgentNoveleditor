@@ -276,6 +276,9 @@ class ImportSagaService {
     await this._command(run.runId, 'mergePrepared', { novelId, ...session, targetDir: require('../store/projectTransactions').canonicalRoot(target.root) }, { expectedRevision: run.revision });
     return session;
   }
+  _assertSessionBinding(run, sessionId) {
+    if (run.mergeSessionId !== sessionId) throw errorWithCode('merge session is not bound to this run', 'import_target_mismatch');
+  }
   async _sessionRun(sessionId) {
     const session = await this.merge.getMergeSession(sessionId);
     if (!session) throw errorWithCode('merge session missing', 'merge_session_missing');
@@ -286,14 +289,14 @@ class ImportSagaService {
       await this.createMerge(run.runId, session.novelId, { legacy: true }); run = await this.get(run.runId);
     }
     if (run.targetNovelId && run.targetNovelId !== session.novelId) throw errorWithCode('merge target mismatch', 'import_target_mismatch');
+    this._assertSessionBinding(run, session.id);
     return { run, session };
   }
   async finalizeSession(sessionId) {
     const { run, session } = await this._sessionRun(sessionId);
-    if (run.mergeSessionId !== session.id && run.mergeSessionId !== sessionId) throw errorWithCode('merge session is not bound to this run', 'import_target_mismatch');
     let snapshot = run;
     if (['failed', 'interrupted'].includes(run.state)) snapshot = await this._command(run.runId, 'recover', {}, { expectedRevision: run.revision });
-    snapshot = await this.finalize(snapshot.runId);
+    snapshot = await this.finalize(snapshot.runId, { expectedSessionId: session.id });
     if (snapshot.state !== 'completed') throw errorWithCode(snapshot.error?.message || 'merge incomplete', snapshot.error?.code || 'invalid_import_state', snapshot.retryable);
     return snapshot.result?.receipt || snapshot.checkpoints.findLast((c) => c.mergeReceipt)?.mergeReceipt;
   }
@@ -301,18 +304,23 @@ class ImportSagaService {
     const run = await this.get(id);
     if (!run.mergeSessionId) throw errorWithCode('merge session is not ready', 'unresolved_conflicts', true);
     return this._command(run.runId, 'mergeChanged', {}, { effectRoot: this.merge.materialRoot?.(), effect: async (current) => {
+      if (input.expectedSessionId !== undefined) this._assertSessionBinding(current, input.expectedSessionId);
       await (this.merge.applyDecision || this.merge.resolveConflict)(current.mergeSessionId, input.itemId, input.decision, input);
       return { summary: await this.merge.getMergeSummary(current.mergeSessionId) };
     } });
   }
   async resolveSession(sessionId, itemId, decision, options = {}) {
-    const { run } = await this._sessionRun(sessionId);
-    await this.resolveConflict(run.runId, { itemId, decision, ...options });
+    const { run, session } = await this._sessionRun(sessionId);
+    await this.resolveConflict(run.runId, { itemId, decision, ...options, expectedSessionId: session.id });
     return (await this.merge.getMergeSession(sessionId)).items.find((item) => item.id === itemId);
   }
   async resetSession(sessionId, itemId) {
-    const { run } = await this._sessionRun(sessionId);
-    return this._command(run.runId, 'mergeChanged', {}, { effectRoot: this.merge.materialRoot?.(), effect: async () => { await this.merge.resetChoices(sessionId, itemId); return { summary: await this.merge.getMergeSummary(sessionId) }; } });
+    const { run, session } = await this._sessionRun(sessionId);
+    return this._command(run.runId, 'mergeChanged', {}, { effectRoot: this.merge.materialRoot?.(), effect: async (current) => {
+      this._assertSessionBinding(current, session.id);
+      await this.merge.resetChoices(session.id, itemId);
+      return { summary: await this.merge.getMergeSummary(session.id) };
+    } });
   }
   async reviewImport(id, reviewId, action, input) {
     let run = await this._writable(id);
@@ -329,6 +337,7 @@ class ImportSagaService {
   }
   async finalize(id, input = {}) {
     let run = await this._writable(id);
+    if (input.expectedSessionId !== undefined) this._assertSessionBinding(run, input.expectedSessionId);
     if (run.state === 'completed') return publishCompletedImport(run);
     if (!['review', 'merging', 'promoting'].includes(run.state)) throw errorWithCode('import must be reviewed before finalize', 'invalid_import_state');
     if ((await require('./reviewRecords').list(path.join(this.stagingRoot, run.importId))).length) throw errorWithCode('请完成候选事实审阅后再提交', 'unresolved_facts', true);

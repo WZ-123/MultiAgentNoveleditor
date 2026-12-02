@@ -160,6 +160,93 @@ async function run() {
     assert.equal(mergeRun.checkpoints.at(-1).mergeReceipt.written, 2);
     assert.deepEqual(mergeRun.phases.map((item) => item.phase), ['picked', 'parsed', 'staged', 'analyzing', 'review', 'merging', 'promoting', 'completed']);
 
+    const bindingStore = new ImportRunStore({ root: path.join(root, 'binding-runs') });
+    const bindingSessions = new Map(['merge-old', 'merge-new', 'merge-recovery'].map((id) => [id, {
+      id, stagingId: id === 'merge-recovery' ? 'recovery-import' : 'binding-import', novelId: 'target-novel', items: [],
+    }]));
+    const mergeWrites = [], decisionWrites = [];
+    const bindingMerge = {
+      getMergeSession: async (id) => bindingSessions.get(id) || null,
+      applyDecision: async (id) => { decisionWrites.push(id); },
+      getMergeSummary: async () => ({ total: 1, resolved: 1, disputed: 0, pending: 0 }),
+      executeMerge: async (id, authority) => {
+        mergeWrites.push(id);
+        await authority.decide({ id, kind: 'merge', sessionId: id, novelId: authority.target.id, importId: authority.target.importId, targetDir: authority.target.root, plan: { id, changes: [] } });
+        return { written: 1, sessionId: id };
+      },
+    };
+    const bindingService = new ImportSagaService({ store: bindingStore, merge: bindingMerge, stagingRoot: path.join(root, 'binding-staging') });
+    const bindingTarget = path.join(root, 'binding-target');
+    const createdBinding = await bindingStore.create({ runId: 'binding-run', importId: 'binding-import', state: 'review', targetNovelId: 'target-novel' });
+    const bound = await bindingStore.command(createdBinding.runId, 'mergePrepared', { novelId: 'target-novel', sessionId: 'merge-old', targetDir: bindingTarget }, { expectedRevision: createdBinding.revision });
+    const originalBindingFinalize = bindingService.finalize.bind(bindingService);
+    let replaceDuringFinalize = true;
+    bindingService.finalize = async (id, input) => {
+      if (replaceDuringFinalize) {
+        replaceDuringFinalize = false;
+        await bindingStore.command(id, 'mergePrepared', { novelId: 'target-novel', sessionId: 'merge-new', targetDir: bindingTarget }, { expectedRevision: bound.revision });
+      }
+      return originalBindingFinalize(id, input);
+    };
+    await assert.rejects(bindingService.finalizeSession('merge-old'), { code: 'import_target_mismatch' });
+    bindingService.finalize = originalBindingFinalize;
+    const replacement = await bindingStore.get(createdBinding.runId);
+    assert.equal(replacement.mergeSessionId, 'merge-new');
+    assert.deepEqual(mergeWrites, [], 'an old session submit cannot write the replacement session');
+    assert.deepEqual(await bindingStore.get(createdBinding.runId), replacement, 'a stale session submit cannot change the replacement run');
+    await assert.rejects(bindingService.finalizeSession('merge-old'), { code: 'import_target_mismatch' });
+    assert.deepEqual(mergeWrites, [], 'an initially mismatched session cannot write the current session');
+    await assert.rejects(bindingService.resolveConflict(createdBinding.runId, { itemId: 'item-a', decision: 'left', expectedSessionId: 'merge-old' }), { code: 'import_target_mismatch' });
+    assert.deepEqual(decisionWrites, [], 'a mismatched dual-ID choice cannot write the replacement session');
+    assert.deepEqual(await bindingStore.get(createdBinding.runId), replacement, 'a mismatched dual-ID choice cannot change the replacement run');
+    const bindingReceipt = await bindingService.finalizeSession('merge-new');
+    assert.equal(bindingReceipt.sessionId, 'merge-new');
+    assert.deepEqual(mergeWrites, ['merge-new']);
+    assert.deepEqual(await bindingService.finalizeSession('merge-new'), bindingReceipt, 'completed session retries return the original receipt');
+    assert.deepEqual(mergeWrites, ['merge-new']);
+
+    const recovery = await bindingStore.create({ runId: 'recovery-run', importId: 'recovery-import', state: 'review', targetNovelId: 'target-novel' });
+    const recoveryBound = await bindingStore.command(recovery.runId, 'mergePrepared', { novelId: 'target-novel', sessionId: 'merge-recovery', targetDir: bindingTarget }, { expectedRevision: recovery.revision });
+    await bindingStore.command(recovery.runId, 'fail', { error: { code: 'EIO', message: 'retry me', retryable: true } }, { expectedRevision: recoveryBound.revision });
+    const recoveryReceipt = await bindingService.finalizeSession('merge-recovery');
+    assert.equal(recoveryReceipt.sessionId, 'merge-recovery');
+    assert.equal((await bindingStore.get(recovery.runId)).state, 'completed');
+    assert.deepEqual(await bindingService.finalizeSession('merge-recovery'), recoveryReceipt, 'completed recovery remains idempotent');
+    assert.deepEqual(mergeWrites, ['merge-new', 'merge-recovery']);
+
+    const Module = require('node:module');
+    const originalLoad = Module._load;
+    const ipcPath = require.resolve('../src/main/ipc/import');
+    const ipcHandlers = new Map(), sagaResolveCalls = [], legacyResolveCalls = [];
+    const sagaDouble = { resolveConflict: async (...args) => { sagaResolveCalls.push(args); return { state: 'merging' }; } };
+    const legacyMergeDouble = { resolveConflict: async (...args) => { legacyResolveCalls.push(args); return { id: args[1] }; } };
+    delete require.cache[ipcPath];
+    Module._load = function (request, parent, isMain) {
+      if (request === 'electron') return { ipcMain: { handle: (channel, handler) => ipcHandlers.set(channel, handler) }, dialog: {}, webContents: { getAllWebContents: () => [] } };
+      if (parent?.filename === ipcPath && request === '../import/importSaga') return { ImportSagaService: class { constructor() { return sagaDouble; } } };
+      if (parent?.filename === ipcPath && request === '../import/mergeEngine') return legacyMergeDouble;
+      return originalLoad.call(this, request, parent, isMain);
+    };
+    try {
+      require(ipcPath).registerImportIpc();
+      const resolve = ipcHandlers.get('mana:import:resolveConflict');
+      const decision = { itemId: 'item-a', decision: 'left', resolvedContent: '候选', userNote: '备注', matchCharacterId: 'character-a' };
+      assert.equal((await resolve({}, { runId: 'run-bound', sessionId: 'merge-old', ...decision })).ok, true);
+      assert.equal(sagaResolveCalls.length, 1);
+      assert.equal(sagaResolveCalls[0][0], 'run-bound');
+      assert.equal(sagaResolveCalls[0][1].expectedSessionId, 'merge-old', 'dual-ID IPC retains the reviewed session binding');
+      await resolve({}, { runId: 'run-only', ...decision });
+      assert.equal(sagaResolveCalls.length, 2);
+      assert.equal(Object.hasOwn(sagaResolveCalls[1][1], 'expectedSessionId'), false, 'runId-only IPC remains compatible');
+      await resolve({}, { sessionId: 'merge-only', ...decision });
+      assert.equal(sagaResolveCalls.length, 2);
+      assert.equal(legacyResolveCalls.length, 1);
+      assert.equal(legacyResolveCalls[0][0], 'merge-only', 'sessionId-only IPC retains the legacy session route');
+    } finally {
+      Module._load = originalLoad;
+      delete require.cache[ipcPath];
+    }
+
     let completenessRun=await service.start({filePaths:['/source/completeness.md']});
     completenessRun=await service.resume(completenessRun.runId);completenessRun=await service.resume(completenessRun.runId);assert.equal(completenessRun.state,'review');
     const retry=await service.analyzeImport(completenessRun.runId,{forceDomains:['characters'],reviewFeedback:'请回查人物身份，不是新事实。'});assert.equal(analysisFeedbacks.at(-1),'请回查人物身份，不是新事实。');assert.equal(retry.importRun.state,'analyzing');assert.deepEqual(analysisSelections.at(-1),['characters']);

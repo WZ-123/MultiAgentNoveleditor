@@ -182,7 +182,7 @@ function registerImportIpc() {
   }));
 
   ipcMain.handle('mana:import:resolveConflict', safeIpc(async (_e, { runId, sessionId, itemId, decision, resolvedContent, userNote, matchCharacterId }) => {
-    if (runId) return saga().resolveConflict(runId, { itemId, decision, resolvedContent, userNote, matchCharacterId });
+    if (runId) return saga().resolveConflict(runId, { itemId, decision, resolvedContent, userNote, matchCharacterId, ...(sessionId !== undefined ? { expectedSessionId: sessionId } : {}) });
     return mergeEngine.resolveConflict(sessionId, itemId, decision, { resolvedContent, userNote, matchCharacterId });
   }));
 

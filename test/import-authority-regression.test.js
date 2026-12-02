@@ -15,6 +15,7 @@ const staging = load('src/main/import/stagingProject');
 const stagingStorage = load('src/main/import/stagingStorage');
 const novels = load('src/main/store/novels');
 const merge = load('src/main/import/mergeEngine');
+const mergeSessions = load('src/main/import/mergeSessions');
 const { ensureNovelLayout } = load('src/main/store/paths');
 const { ImportSagaService } = load('src/main/import/importSaga');
 const analyzer = { startAnalyses: async () => ({ chunkCount: 1 }), finalizeAnalyses: async () => ({ status: 'complete' }) };
@@ -24,6 +25,32 @@ async function start(saga, target = {}) {
 async function ready(saga, target = {}) {
   const run = await start(saga, target); await saga.resume(run.runId);
   assert.equal((await saga.resume(run.runId)).state, 'review'); return run;
+}
+async function copySession(sessionId) {
+  const copied = structuredClone(await merge.getMergeSession(sessionId));
+  copied.id = `merge-${require('node:crypto').randomUUID()}`;
+  await mergeSessions.saveMaterial(copied);
+  return copied;
+}
+async function bindSession(service, run, target, session) {
+  await service.store.command(run.runId, 'mergePrepared', {
+    novelId: target.id,
+    sessionId: session.id,
+    summary: await merge.getMergeSummary(session.id),
+    targetDir: load('src/main/store/projectTransactions').canonicalRoot(target.dir),
+  });
+}
+function rebindBeforeNextMergeChange(service, run, target, session) {
+  const command = service.store.command.bind(service.store);
+  let rebound;
+  service.store.command = async (id, name, payload, options) => {
+    if (name === 'mergeChanged' && !rebound) {
+      await bindSession(service, run, target, session);
+      rebound = await service.store.get(run.runId);
+    }
+    return command(id, name, payload, options);
+  };
+  return { rebound: () => rebound };
 }
 (async () => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'mana-post-p1-audit-'));
@@ -285,6 +312,103 @@ async function ready(saga, target = {}) {
       assert.equal(recovered.state, 'staged'); assert.ok(recovered.generation > run.generation);
       const source = await staging.getStagingProject(recovered.importId); assert.equal(source.chapters[0].content, '旧快照保持完整'); assert.deepEqual(source.novelMeta.fanwork, { hasFanwork: false });
       await service.cancel(run.runId);
+    });
+
+    await check('AUTH-18', 'A stale sessionId decision is rejected without changing either material or the bound run', async (observed) => {
+      const target = await novels.createNovel({ title: '过期取舍归属', dir: path.join(temp, 'stale-decision') });
+      const service = new ImportSagaService({ analyzer }); const run = await ready(service, { targetNovelId: target.id });
+      const session = await service.createMerge(run.runId, target.id);
+      const replacement = await copySession(session.sessionId); await bindSession(service, run, target, replacement);
+      const before = { old: await merge.getMergeSession(session.sessionId), replacement: await merge.getMergeSession(replacement.id), run: await service.store.get(run.runId) };
+      let failure; try { await merge.resolveConflict(session.sessionId, session.items[0].id, 'left'); } catch (error) { failure = error; }
+      observed.failure = failure?.code || null;
+      observed.replacementStatus = (await merge.getMergeSession(replacement.id)).items[0].status;
+      assert.equal(failure?.code, 'import_target_mismatch');
+      assert.deepEqual(await merge.getMergeSession(session.sessionId), before.old);
+      assert.deepEqual(await merge.getMergeSession(replacement.id), before.replacement);
+      assert.deepEqual(await service.store.get(run.runId), before.run);
+      const selected = await merge.resolveConflict(replacement.id, replacement.items[0].id, 'left');
+      const retried = await merge.resolveConflict(replacement.id, replacement.items[0].id, 'left');
+      assert.equal(selected.resolution, 'left'); assert.deepEqual(retried, selected);
+      await service.resolveConflict(run.runId, { itemId: replacement.items[0].id, decision: 'left' });
+      assert.deepEqual(await merge.getMergeSummary(replacement.id), { total: 1, resolved: 1, disputed: 0, pending: 0 });
+      assert.equal((await service.store.get(run.runId)).mergeSessionId, replacement.id);
+    });
+
+    await check('AUTH-19', 'A stale sessionId reset cannot clear old choices or publish another material summary', async (observed) => {
+      const target = await novels.createNovel({ title: '过期重置归属', dir: path.join(temp, 'stale-reset') });
+      const service = new ImportSagaService({ analyzer }); const run = await ready(service, { targetNovelId: target.id });
+      const session = await service.createMerge(run.runId, target.id);
+      await merge.resolveConflict(session.sessionId, session.items[0].id, 'left');
+      const replacement = await copySession(session.sessionId); await bindSession(service, run, target, replacement);
+      const before = { old: await merge.getMergeSession(session.sessionId), replacement: await merge.getMergeSession(replacement.id), run: await service.store.get(run.runId) };
+      let failure; try { await merge.resetAll(session.sessionId); } catch (error) { failure = error; }
+      observed.failure = failure?.code || null;
+      observed.oldStatus = (await merge.getMergeSession(session.sessionId)).items[0].status;
+      observed.runSummary = (await service.store.get(run.runId)).mergeSummary;
+      assert.equal(failure?.code, 'import_target_mismatch');
+      assert.deepEqual(await merge.getMergeSession(session.sessionId), before.old);
+      assert.deepEqual(await merge.getMergeSession(replacement.id), before.replacement);
+      assert.deepEqual(await service.store.get(run.runId), before.run);
+      await merge.resolveConflict(replacement.id, replacement.items[0].id, 'left');
+      await merge.resetAll(replacement.id); await merge.resetAll(replacement.id);
+      assert.deepEqual(await merge.getMergeSummary(replacement.id), { total: 1, resolved: 0, disputed: 0, pending: 1 });
+      assert.equal((await merge.getMergeSession(session.sessionId)).items[0].status, 'resolved');
+    });
+
+    await check('AUTH-20', 'A decision rechecks session ownership when its write command executes', async (observed) => {
+      const target = await novels.createNovel({ title: '交错取舍归属', dir: path.join(temp, 'racing-decision') });
+      const service = new ImportSagaService({ analyzer }); const run = await ready(service, { targetNovelId: target.id });
+      const session = await service.createMerge(run.runId, target.id);
+      const replacement = await copySession(session.sessionId);
+      const before = { old: await merge.getMergeSession(session.sessionId), replacement: await merge.getMergeSession(replacement.id) };
+      const race = rebindBeforeNextMergeChange(service, run, target, replacement);
+      let failure; try { await service.resolveSession(session.sessionId, session.items[0].id, 'left'); } catch (error) { failure = error; }
+      observed.failure = failure?.code || null;
+      observed.replacementStatus = (await merge.getMergeSession(replacement.id)).items[0].status;
+      assert.equal(failure?.code, 'import_target_mismatch');
+      assert.deepEqual(await merge.getMergeSession(session.sessionId), before.old);
+      assert.deepEqual(await merge.getMergeSession(replacement.id), before.replacement);
+      assert.deepEqual(await service.store.get(run.runId), race.rebound());
+      const retries = await Promise.all([
+        service.resolveSession(replacement.id, replacement.items[0].id, 'left'),
+        service.resolveSession(replacement.id, replacement.items[0].id, 'left'),
+      ]);
+      assert.ok(retries.every((item) => item.resolution === 'left'));
+      assert.deepEqual(await merge.getMergeSummary(replacement.id), { total: 1, resolved: 1, disputed: 0, pending: 0 });
+    });
+
+    await check('AUTH-21', 'A reset rechecks session ownership when its write command executes', async (observed) => {
+      const target = await novels.createNovel({ title: '交错重置归属', dir: path.join(temp, 'racing-reset') });
+      const service = new ImportSagaService({ analyzer }); const run = await ready(service, { targetNovelId: target.id });
+      const session = await service.createMerge(run.runId, target.id);
+      const replacement = await copySession(session.sessionId);
+      await service.resolveSession(session.sessionId, session.items[0].id, 'left');
+      const before = { old: await merge.getMergeSession(session.sessionId), replacement: await merge.getMergeSession(replacement.id) };
+      const race = rebindBeforeNextMergeChange(service, run, target, replacement);
+      let failure; try { await service.resetSession(session.sessionId); } catch (error) { failure = error; }
+      observed.failure = failure?.code || null;
+      observed.oldStatus = (await merge.getMergeSession(session.sessionId)).items[0].status;
+      assert.equal(failure?.code, 'import_target_mismatch');
+      assert.deepEqual(await merge.getMergeSession(session.sessionId), before.old);
+      assert.deepEqual(await merge.getMergeSession(replacement.id), before.replacement);
+      assert.deepEqual(await service.store.get(run.runId), race.rebound());
+      await service.resolveSession(replacement.id, replacement.items[0].id, 'left');
+      await Promise.all([service.resetSession(replacement.id), service.resetSession(replacement.id)]);
+      assert.deepEqual(await merge.getMergeSummary(replacement.id), { total: 1, resolved: 0, disputed: 0, pending: 1 });
+    });
+
+    await check('AUTH-22', 'A valid schema 1 sessionId is adopted before ownership is enforced', async () => {
+      const target = await novels.createNovel({ title: '旧有效会话', dir: path.join(temp, 'legacy-valid-session') });
+      const service = new ImportSagaService({ analyzer }); const run = await ready(service, { targetNovelId: target.id });
+      const session = await service.createMerge(run.runId, target.id);
+      const legacy = await service.store.get(run.runId); legacy.schemaVersion = 1; delete legacy.mergeSessionId;
+      await fs.writeFile(service.store.file(run.runId), JSON.stringify(legacy));
+      const selected = await merge.resolveConflict(session.sessionId, session.items[0].id, 'left');
+      assert.equal(selected.resolution, 'left');
+      const adopted = await service.store.get(run.runId);
+      assert.equal(adopted.schemaVersion, 2); assert.equal(adopted.mergeSessionId, session.sessionId);
+      assert.deepEqual(await merge.getMergeSummary(session.sessionId), { total: 1, resolved: 1, disputed: 0, pending: 0 });
     });
 
     await check('AUTH-17', 'Candidate defaults and omissions are not authorization to erase existing facts', async () => {
