@@ -17,7 +17,7 @@ function requiresRoleplayCandidate(run, refs) {
   return refs.some(ref => ref.startsWith('chapter:') || (sessionId && ref.startsWith('character-memory:')));
 }
 
-function assertWriteScope(constraints,refs) {
+function assertWriteScope(constraints,refs,nativeChanges=[]) {
   if(refs.length&&['read_only','chat_only'].includes(constraints.savePolicy))throw contractError('本次请求只读或只在聊天作答，不能修改项目资源','task_write_not_requested');
   const allowed=constraints.allowedWriteResourceRefs||[];
   const targets=constraints.targetResourceRefs||[];
@@ -27,6 +27,15 @@ function assertWriteScope(constraints,refs) {
     || constraints.resourceWritePolicy==='targets'&&!targets.includes(ref)&&!memories.has(ref));
   if(outside.length)throw contractError(`修改超出本次任务范围：${outside.join('、')}`,'task_scope_violation',{outside});
   if(constraints.memoryUpdateRequired&&!constraints.memoryScopeBound)throw contractError('本次要求保存角色记忆；请在 prepare_novel_patch 中用 participantCharacterRefs 明确绑定参与角色的真实资源ID。','writing_scope_unbound');
+  const deletionRefs=Array.isArray(constraints.deletionResourceRefs)?constraints.deletionResourceRefs:[];
+  const bindingVersion=constraints.intentBinding?.version;
+  for(const change of nativeChanges) {
+    if(change?.kind?.type!=='delete')continue;
+    const deletionAllowed=[3,4].includes(bindingVersion)
+      ? deletionRefs.includes(change.resourceRef)
+      : !['write','edit'].includes(constraints.operation)||constraints.allowResourceDeletion;
+    if(!deletionAllowed)throw contractError('本次写作或修改请求不包含整项删除；请使用更新补丁保留资源。','task_delete_not_requested');
+  }
 }
 
 async function bindCandidateScope(entry,constraints,{participantCharacterRefs,resourceRefs}) {

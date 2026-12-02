@@ -1451,13 +1451,8 @@ class CodexSessionService extends EventEmitter {
     let nativeChanges;
     try { nativeChanges = validateNativeFileChanges(run.workspace.root, cached?.changes || params.fileChanges); }
     catch (error) { return this._rejectNativeApproval(run, itemId, error); }
-    try { require('./writingScope').assertWriteScope(run.taskConstraints,nativeChanges.map(change=>change.resourceRef)); }
+    try { require('./writingScope').assertWriteScope(run.taskConstraints,nativeChanges.map(change=>change.resourceRef),nativeChanges); }
     catch(error) { return this._rejectNativeApproval(run,itemId,error); }
-    if (nativeChanges.some(change=>change.kind?.type==='delete' && (run.taskConstraints.intentBinding?.version===3
-      ? !run.taskConstraints.deletionResourceRefs.includes(change.resourceRef)
-      : ['write','edit'].includes(run.taskConstraints.operation)&&!run.taskConstraints.allowResourceDeletion))) {
-      return this._rejectNativeApproval(run,itemId,contractError('本次写作或修改请求不包含整项删除；请使用更新补丁保留资源。','task_delete_not_requested'));
-    }
     let roleplayCoverage=[];
     try{if(require('./roleplaySession').isRoleplay(run)){const supplied=evidenceForNativeChanges(run.workspace,nativeChanges);roleplayCoverage=(await require('./roleplaySession').completeCandidateEvidence(run,supplied)).filter(e=>e.mode==='verify').map(e=>({resourceRef:e.resourceRef,hash:e.beforeHash}));}}catch(error){return this._rejectNativeApproval(run,itemId,error);}
     if (run.taskConstraints.atomicMemoryWithChapter && ![...(run.committedResources || []), ...(run.reusedSavedResources || [])].some(resource => resource.resourceRef.startsWith('chapter:'))) {

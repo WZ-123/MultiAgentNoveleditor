@@ -31,6 +31,72 @@ async function run() {
     assert.equal(sameAuthorization(granted, await getAuthorization(novel)), true);
     assert.equal((await getAuthorization({ ...novel, dir: path.join(root, 'copied-project') })).granted, false, 'a copied path must not inherit authorization');
 
+    const { assertWriteScope } = require('../src/main/codex-runtime/writingScope');
+    const deleteChange = (resourceRef) => ({ resourceRef, kind: { type: 'delete' } });
+    const deletionConstraints = (version, overrides = {}) => ({
+      operation: 'edit', savePolicy: 'project', allowedWriteResourceRefs: [],
+      targetResourceRefs: ['chapter:chapter-001.md', 'chapter:chapter-002.md'], requiredWriteResourceRefs: [],
+      chapterWritePolicy: 'any', resourceWritePolicy: 'targets', initialChapterResourceRefs: [], memoryUpdateRequired: false,
+      intentBinding: version == null ? null : { version }, ...overrides,
+    });
+    const deletionCases = [
+      {
+        name: 'v4 permits only an explicitly listed deletion target', allowed: true,
+        constraints: deletionConstraints(4, { deletionResourceRefs: ['chapter:chapter-001.md'], allowResourceDeletion: true }),
+        changes: [deleteChange('chapter:chapter-001.md')],
+      },
+      {
+        name: 'v4 rejects an unlisted deletion despite the derived global flag', allowed: false,
+        constraints: deletionConstraints(4, { deletionResourceRefs: ['chapter:chapter-001.md'], allowResourceDeletion: true }),
+        changes: [deleteChange('chapter:chapter-002.md')],
+      },
+      {
+        name: 'v4 checks every deletion in a batch', allowed: false,
+        constraints: deletionConstraints(4, { deletionResourceRefs: ['chapter:chapter-001.md'], allowResourceDeletion: true }),
+        changes: [deleteChange('chapter:chapter-001.md'), deleteChange('chapter:chapter-002.md')],
+      },
+      {
+        name: 'v4 without deletion declarations rejects deletion even with a legacy flag', allowed: false,
+        constraints: deletionConstraints(4, { allowResourceDeletion: true }),
+        changes: [deleteChange('chapter:chapter-001.md')],
+      },
+      {
+        name: 'v4 does not require deletion permission for an update', allowed: true,
+        constraints: deletionConstraints(4),
+        changes: [{ resourceRef: 'chapter:chapter-001.md', kind: { type: 'update' } }],
+      },
+      {
+        name: 'v3 retains concrete-target semantics independently of the legacy flag', allowed: true,
+        constraints: deletionConstraints(3, { deletionResourceRefs: ['chapter:chapter-001.md'], allowResourceDeletion: false }),
+        changes: [deleteChange('chapter:chapter-001.md')],
+      },
+      {
+        name: 'v3 still rejects an unlisted target', allowed: false,
+        constraints: deletionConstraints(3, { deletionResourceRefs: ['chapter:chapter-001.md'], allowResourceDeletion: true }),
+        changes: [deleteChange('chapter:chapter-002.md')],
+      },
+      {
+        name: 'v3 with a missing deletion list fails closed', allowed: false,
+        constraints: deletionConstraints(3, { allowResourceDeletion: true }),
+        changes: [deleteChange('chapter:chapter-001.md')],
+      },
+      {
+        name: 'pre-v3 records retain their legacy opt-in semantics', allowed: true,
+        constraints: deletionConstraints(2, { allowResourceDeletion: true }),
+        changes: [deleteChange('chapter:chapter-002.md')],
+      },
+      {
+        name: 'pre-v3 records without the legacy opt-in still reject deletion', allowed: false,
+        constraints: deletionConstraints(2, { allowResourceDeletion: false }),
+        changes: [deleteChange('chapter:chapter-001.md')],
+      },
+    ];
+    for (const { name, constraints, changes, allowed } of deletionCases) {
+      const check = () => assertWriteScope(constraints, changes.map(change => change.resourceRef), changes);
+      if (allowed) assert.doesNotThrow(check, name);
+      else assert.throws(check, error => error.code === 'task_delete_not_requested', name);
+    }
+
     const workspace = await syncNativeNovelWorkspace(novel, path.join(root, 'workspaces'));
     const added = [{ resourceRef: 'chapter:chapter-001.md', path: 'chapters/chapter-001.md', kind: { type: 'add' }, diff: '雨落在门外。\n' }];
     const addEvidence = evidenceForNativeChanges(workspace, added);
