@@ -10,6 +10,7 @@
     "deploy": "wrangler deploy",
     "deploy:dry-run": "node scripts/verify-cloudflare-bundle.cjs",
     "test": "node ../test/relay-v2-core-regression.test.js && node ../test/relay-platform-adapter-contract.test.js",
+    "test:redis-contract": "node ../test/relay-redis-state-contract.test.js",
     "test:deployed": "node scripts/test-deployed-v2.cjs",
     "tail": "wrangler tail"
   },

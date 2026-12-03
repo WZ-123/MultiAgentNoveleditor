@@ -64,7 +64,7 @@ function createScfRedisRelayState(url, options = {}) {
     async completeIdempotency(key, token, value, ttlSeconds) {
       await ready();
       const result = await redis.eval(
-        "local v=redis.call('GET',KEYS[1]); if not v then return 0 end; if string.sub(v,1,#ARGV[1])~=ARGV[1] then return 0 end; local fp=string.sub(v,#ARGV[1]+1); redis.call('SET',KEYS[1],'done:'..fp..'\n'..ARGV[2],'EX',ARGV[3]); return 1",
+        "local v=redis.call('GET',KEYS[1]); if not v then return 0 end; if string.sub(v,1,#ARGV[1])~=ARGV[1] then return 0 end; local fp=string.sub(v,#ARGV[1]+1); redis.call('SET',KEYS[1],'done:'..fp..'\\n'..ARGV[2],'EX',ARGV[3]); return 1",
         1,
         `mana:relay:idempotency:${key}`,
         `pending:${token}\n`,

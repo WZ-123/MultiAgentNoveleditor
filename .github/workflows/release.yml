@@ -29,6 +29,9 @@ jobs:
       - run: npx vite build
       - run: node scripts/run-maintenance-script.js verify:renderer-build
       - run: npm --prefix relay-worker test
+      - name: Install Redis for the isolated local state contract
+        run: sudo apt-get update && sudo apt-get install --yes redis-server
+      - run: npm --prefix relay-worker run test:redis-contract
       - run: npm --prefix relay-worker run deploy:dry-run
       - uses: actions/upload-artifact@v4
         if: always()

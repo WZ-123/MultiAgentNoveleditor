@@ -14,6 +14,7 @@
 | 开发认证 | `npm run dev:auth` |
 | 前端构建 | `npx vite build` |
 | 主测试集合 | `npm test -- test:unit` |
+| 真实 Redis Relay 状态契约（需 `redis-server`，仅使用临时 Unix socket） | `npm test -- test:relay:redis-contract` |
 | 源码质量审计 | `node test/code-quality-audit.js` |
 | 反馈构造、存储安全与同步 | `npm test -- test:feedback` |
 | 反馈表单与同步状态 UI | `npm test -- test:feedback:ui` |
