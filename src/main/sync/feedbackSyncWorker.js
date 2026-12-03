@@ -54,7 +54,6 @@ class FeedbackSyncWorker {
       clearInterval(this._timer);
       this._timer = null;
     }
-    syncLock.clearAll();
   }
 
   async triggerSync() {
@@ -62,7 +61,8 @@ class FeedbackSyncWorker {
   }
 
   async retryRecord(feedbackId) {
-    if (!syncLock.acquire(feedbackId)) {
+    const lockOwner = {};
+    if (!syncLock.acquire(feedbackId, lockOwner)) {
       return { ok: false, error: 'Sync in progress' };
     }
 
@@ -80,13 +80,13 @@ class FeedbackSyncWorker {
       await this._processFreshRecord(updated);
       return { ok: true };
     } finally {
-      syncLock.release(feedbackId);
+      syncLock.release(feedbackId, lockOwner);
     }
   }
 
   async _recoverStuckRecords() {
     try {
-      const recovered = await feedbackOutbox.recoverStuckSyncing();
+      const recovered = await feedbackOutbox.recoverStuckSyncing({ isActive: syncLock.isLocked });
       if (recovered > 0) {
         console.log(`[feedbackSync] Recovered ${recovered} record(s) stuck in syncing`);
       }
@@ -122,7 +122,8 @@ class FeedbackSyncWorker {
 
   async _processRecord(record) {
     const feedbackId = record.feedbackId;
-    if (!syncLock.acquire(feedbackId)) return;
+    const lockOwner = {};
+    if (!syncLock.acquire(feedbackId, lockOwner)) return;
 
     try {
       let fresh;
@@ -136,7 +137,7 @@ class FeedbackSyncWorker {
     } catch (err) {
       console.error(`[feedbackSync] Failed to process ${feedbackId}:`, err.message);
     } finally {
-      syncLock.release(feedbackId);
+      syncLock.release(feedbackId, lockOwner);
     }
   }
 
@@ -150,6 +151,7 @@ class FeedbackSyncWorker {
         syncStatus: 'failed_terminal',
         lastError: 'Max retries exceeded',
         lastErrorCode: 'max_retries',
+        nextRetryAt: null,
       });
       return;
     }
@@ -195,7 +197,7 @@ class FeedbackSyncWorker {
       await feedbackOutbox.updateSyncMeta(feedbackId, {
         syncStatus: classified.type === 'retryable' ? 'retryable_failed' : 'failed_terminal',
         retryCount: retryCount + 1,
-        nextRetryAt: computeNextRetryAt(retryCount),
+        nextRetryAt: classified.type === 'retryable' ? computeNextRetryAt(retryCount) : null,
         lastError: classified.message,
         lastErrorCode: classified.code,
       });

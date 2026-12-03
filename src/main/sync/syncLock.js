@@ -7,13 +7,14 @@
 
 const locks = new Map();
 
-function acquire(key) {
+function acquire(key, owner = key) {
   if (locks.has(key)) return false;
-  locks.set(key, Date.now());
+  locks.set(key, owner);
   return true;
 }
 
-function release(key) {
+function release(key, owner = key) {
+  if (locks.get(key) !== owner) return false;
   return locks.delete(key);
 }
 

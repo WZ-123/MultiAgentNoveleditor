@@ -468,3 +468,230 @@ test('FS16_startupRecovery_preservesConcurrentDeliveryAcknowledgement', async ()
   const index = await feedbackOutbox.readIndex();
   assert.equal(index.items.find((item) => item.feedbackId === feedbackId).syncStatus, 'sent');
 });
+
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
+function createFakeRelaySessionManager() {
+  return {
+    async getRelayBaseUrl() { return 'http://127.0.0.1:1'; },
+    async getAccessToken() { throw new Error('Unexpected access-token request in fake Relay test'); },
+  };
+}
+
+function startWorkerAndCaptureRecovery(worker) {
+  let recovery;
+  const recover = worker._recoverStuckRecords.bind(worker);
+  worker._recoverStuckRecords = () => {
+    recovery = recover();
+    return recovery;
+  };
+  const originalSetTimeout = global.setTimeout;
+  const originalSetInterval = global.setInterval;
+  global.setTimeout = () => null;
+  global.setInterval = () => null;
+  try {
+    worker.start();
+  } finally {
+    global.setTimeout = originalSetTimeout;
+    global.setInterval = originalSetInterval;
+  }
+  return recovery;
+}
+
+test('FS18_stopStartSecondWorkerAndManualRetry_keepOneInflightSend', async () => {
+  process.env.MANA_USER_DATA_ROOT = path.join(tempRoot, 'fs18-isolated');
+  const feedbackId = 'fb-test-sync-18';
+  await feedbackOutbox.submitFeedback({
+    feedbackId,
+    userInput: { issueTitle: 'Stop start ownership' },
+  });
+
+  const { RelayClient } = require('../src/main/sync/relayClient');
+  const originalCreateRecord = RelayClient.prototype.createRecord;
+  const firstSend = createDeferred();
+  const secondSend = createDeferred();
+  const firstStarted = createDeferred();
+  const secondStarted = createDeferred();
+  const attempts = [];
+  RelayClient.prototype.createRecord = (id, fields, fileTokens) => {
+    attempts.push({ id, fields, fileTokens });
+    if (attempts.length === 1) {
+      firstStarted.resolve();
+      return firstSend.promise;
+    }
+    secondStarted.resolve();
+    return secondSend.promise;
+  };
+
+  const firstWorker = new FeedbackSyncWorker({ sessionManager: createFakeRelaySessionManager() });
+  const secondWorker = new FeedbackSyncWorker({ sessionManager: createFakeRelaySessionManager() });
+  let processing;
+  let scanning;
+  try {
+    processing = firstWorker._processRecord(await feedbackOutbox.getRecord(feedbackId));
+    await firstStarted.promise;
+    firstWorker.stop();
+
+    await startWorkerAndCaptureRecovery(secondWorker);
+    scanning = secondWorker.triggerSync();
+    const scanOutcome = await Promise.race([
+      scanning.then(() => 'completed'),
+      secondStarted.promise.then(() => 'duplicate-send'),
+    ]);
+    assert.equal(scanOutcome, 'completed');
+    assert.equal((await feedbackOutbox.getRecord(feedbackId)).syncStatus, 'syncing');
+    assert.deepEqual(await secondWorker.retryRecord(feedbackId), { ok: false, error: 'Sync in progress' });
+    assert.equal(attempts.length, 1);
+    assert.equal(attempts[0].id, feedbackId);
+
+    firstSend.resolve({ recordId: 'remote-fb-test-sync-18', status: 'created' });
+    await processing;
+    await scanning;
+    const sent = await feedbackOutbox.getRecord(feedbackId);
+    assert.equal(sent.syncStatus, 'sent');
+    assert.equal(sent.remoteRecordId, 'remote-fb-test-sync-18');
+    assert.equal(sent.nextRetryAt, null);
+  } finally {
+    firstSend.resolve({ recordId: 'remote-fb-test-sync-18', status: 'created' });
+    secondSend.resolve({ recordId: 'remote-fb-test-sync-18', status: 'created' });
+    await Promise.allSettled([processing, scanning]);
+    firstWorker.stop();
+    secondWorker.stop();
+    RelayClient.prototype.createRecord = originalCreateRecord;
+    syncLock.clearAll();
+  }
+});
+
+test('FS19_manualRetryAfterStop_doesNotDuplicateInflightSend', async () => {
+  const feedbackId = 'fb-test-sync-19';
+  await feedbackOutbox.submitFeedback({
+    feedbackId,
+    userInput: { issueTitle: 'Manual retry ownership' },
+  });
+
+  const { RelayClient } = require('../src/main/sync/relayClient');
+  const originalCreateRecord = RelayClient.prototype.createRecord;
+  const firstSend = createDeferred();
+  const secondSend = createDeferred();
+  const firstStarted = createDeferred();
+  const secondStarted = createDeferred();
+  let attempts = 0;
+  RelayClient.prototype.createRecord = () => {
+    attempts += 1;
+    if (attempts === 1) {
+      firstStarted.resolve();
+      return firstSend.promise;
+    }
+    secondStarted.resolve();
+    return secondSend.promise;
+  };
+
+  const firstWorker = new FeedbackSyncWorker({ sessionManager: createFakeRelaySessionManager() });
+  const secondWorker = new FeedbackSyncWorker({ sessionManager: createFakeRelaySessionManager() });
+  let processing;
+  let manualRetry;
+  try {
+    processing = firstWorker._processRecord(await feedbackOutbox.getRecord(feedbackId));
+    await firstStarted.promise;
+    firstWorker.stop();
+
+    manualRetry = secondWorker.retryRecord(feedbackId);
+    const retryOutcome = await Promise.race([
+      manualRetry.then((result) => ({ result })),
+      secondStarted.promise.then(() => ({ duplicateSend: true })),
+    ]);
+    assert.deepEqual(retryOutcome, { result: { ok: false, error: 'Sync in progress' } });
+    assert.equal(attempts, 1);
+  } finally {
+    firstSend.resolve({ recordId: 'remote-fb-test-sync-19', status: 'created' });
+    secondSend.resolve({ recordId: 'remote-fb-test-sync-19', status: 'created' });
+    await Promise.allSettled([processing, manualRetry]);
+    firstWorker.stop();
+    secondWorker.stop();
+    RelayClient.prototype.createRecord = originalCreateRecord;
+    syncLock.clearAll();
+  }
+});
+
+test('FS20_staleLockOwner_cannotReleaseReacquiredLock', () => {
+  const key = 'fb-test-sync-20';
+  const firstOwner = {};
+  const secondOwner = {};
+  syncLock.clearAll();
+  try {
+    assert.equal(syncLock.acquire(key, firstOwner), true);
+    syncLock.clearAll();
+    assert.equal(syncLock.acquire(key, secondOwner), true);
+    assert.equal(syncLock.release(key, firstOwner), false);
+    assert.equal(syncLock.isLocked(key), true);
+    assert.equal(syncLock.release(key, secondOwner), true);
+    assert.equal(syncLock.isLocked(key), false);
+  } finally {
+    syncLock.clearAll();
+  }
+});
+
+test('FS21_terminalRelayFailure_preservesErrorAndClearsNextRetry', async () => {
+  const feedbackId = 'fb-test-sync-21';
+  await feedbackOutbox.submitFeedback({
+    feedbackId,
+    userInput: { issueTitle: 'Terminal Relay failure' },
+  });
+
+  const { RelayClient } = require('../src/main/sync/relayClient');
+  const originalCreateRecord = RelayClient.prototype.createRecord;
+  RelayClient.prototype.createRecord = async () => {
+    throw {
+      relayError: {
+        type: 'terminal',
+        retryable: false,
+        code: 'upstream_terminal',
+        message: 'Synthetic terminal rejection',
+        userAction: 'none',
+      },
+    };
+  };
+  try {
+    const worker = new FeedbackSyncWorker({ sessionManager: createFakeRelaySessionManager() });
+    assert.deepEqual(await worker.retryRecord(feedbackId), { ok: true });
+  } finally {
+    RelayClient.prototype.createRecord = originalCreateRecord;
+  }
+
+  const record = await feedbackOutbox.getRecord(feedbackId);
+  assert.equal(record.syncStatus, 'failed_terminal');
+  assert.equal(record.lastErrorCode, 'upstream_terminal');
+  assert.equal(record.lastError, 'Synthetic terminal rejection');
+  assert.equal(record.nextRetryAt, null);
+});
+
+test('FS22_maxRetriesTerminal_clearsPreviousNextRetry', async () => {
+  const feedbackId = 'fb-test-sync-22';
+  await feedbackOutbox.submitFeedback({
+    feedbackId,
+    userInput: { issueTitle: 'Maximum retries terminal' },
+  });
+  await feedbackOutbox.updateSyncMeta(feedbackId, {
+    syncStatus: 'retryable_failed',
+    retryCount: 10,
+    nextRetryAt: '2020-01-01T00:00:00.000Z',
+  });
+
+  const offline = createOfflineSessionManager();
+  const worker = new FeedbackSyncWorker({ sessionManager: offline.sessionManager });
+  await worker._processRecord(await feedbackOutbox.getRecord(feedbackId));
+
+  const record = await feedbackOutbox.getRecord(feedbackId);
+  assert.equal(record.syncStatus, 'failed_terminal');
+  assert.equal(record.lastErrorCode, 'max_retries');
+  assert.equal(record.nextRetryAt, null);
+  assert.equal(offline.connectionAttempts, 0);
+});

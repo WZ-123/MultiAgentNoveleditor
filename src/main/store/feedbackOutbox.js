@@ -323,12 +323,12 @@ async function listAllRecords() {
   return records;
 }
 
-function recoverStuckSyncing() {
+function recoverStuckSyncing({ isActive = () => false } = {}) {
   return mutationQueue.run(async () => {
     const records = await listRecords();
     let recovered = 0;
     for (const record of records) {
-      if (record && record.syncStatus === 'syncing') {
+      if (record && record.syncStatus === 'syncing' && !isActive(record.feedbackId)) {
         await updateSyncMetaRecorded(record.feedbackId, { syncStatus: 'pending' });
         recovered += 1;
       }
