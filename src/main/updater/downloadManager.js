@@ -5,12 +5,7 @@ const path = require('node:path');
 const https = require('node:https');
 const crypto = require('node:crypto');
 const { paths } = require('../store/paths');
-const { releaseArtifactExtension, releaseArtifactName, releaseArtifactNames } = require('../release/artifactName');
-
-function getPlatformAssetPattern() {
-  const ext = releaseArtifactExtension(process.platform);
-  return { ext, pattern: new RegExp(`${ext.replace('.', '\\.')}$`) };
-}
+const { releaseArtifactName, releaseArtifactNames } = require('../release/artifactName');
 
 function ensureDir(dir) {
   if (!fs.existsSync(dir)) {
@@ -28,15 +23,23 @@ function isAllowedDownloadHost(url) {
   }
 }
 
-// The release pipeline currently publishes no checksum assets, so integrity
-// verification is size-based (asset.size from the GitHub API). If a future
-// release ships "<asset>.sha256" files they are verified here automatically.
+// Releases without checksum assets keep the existing size-based contract. A
+// declared checksum is required to be readable and well formed.
 async function fetchExpectedSha256(release, assetName) {
   const checksumAsset = release.assets?.find((a) => a.name === `${assetName}.sha256`);
-  if (!checksumAsset || !isAllowedDownloadHost(checksumAsset.browser_download_url || '')) return null;
-  const text = await downloadText(checksumAsset.browser_download_url);
-  const match = /^([a-f0-9]{64})/iu.exec(String(text).trim());
-  return match ? match[1].toLowerCase() : null;
+  if (!checksumAsset) return null;
+  if (!isAllowedDownloadHost(checksumAsset.browser_download_url || '')) {
+    throw new Error('安装包校验和地址不是可信的发布源');
+  }
+  let text;
+  try {
+    text = await downloadText(checksumAsset.browser_download_url);
+  } catch (error) {
+    throw new Error(`安装包校验和获取失败：${error.message}`, { cause: error });
+  }
+  const match = /^([a-f0-9]{64})(?:\s+[*]?[^\r\n]*)?$/iu.exec(String(text).trim());
+  if (!match) throw new Error('安装包校验和文件损坏，请重试');
+  return match[1].toLowerCase();
 }
 
 function downloadText(url, redirectsLeft = 2) {
@@ -65,7 +68,7 @@ function downloadText(url, redirectsLeft = 2) {
 
 function streamToFile(url, filePath, redirectsLeft = 2) {
   return new Promise((resolve, reject) => {
-    const fail = (err) => { fs.unlink(filePath, () => {}); reject(err); };
+    const fail = reject;
     const req = https.get(url, (res) => {
       if (res.statusCode === 301 || res.statusCode === 302) {
         const loc = res.headers.location;
@@ -83,7 +86,7 @@ function streamToFile(url, filePath, redirectsLeft = 2) {
         fail(new Error(`Unexpected response status ${res.statusCode}`));
         return;
       }
-      const file = fs.createWriteStream(filePath);
+      const file = fs.createWriteStream(filePath, { flags: 'wx' });
       file.on('error', fail);
       res.on('error', fail);
       res.pipe(file);
@@ -103,7 +106,7 @@ function selectUpdateAsset(release, version, platform = process.platform, arch =
   }
   if (canonicalMatches.length === 1) return canonicalMatches[0];
 
-  const legacyMatches = assets.filter((asset) => asset.name === legacyName);
+  const legacyMatches = legacyName ? assets.filter((asset) => asset.name === legacyName) : [];
   if (legacyMatches.length === 1) return legacyMatches[0];
   if (legacyMatches.length > 1) {
     throw new Error(`无法唯一确定适用于当前平台 (${platform}-${arch}) 版本 ${version} 的安装包`);
@@ -121,13 +124,13 @@ async function downloadUpdate(release, version) {
   const fileName = releaseArtifactName(process.platform, process.arch, version);
   const filePath = path.join(updateDir, fileName);
   const expectedSize = Number(asset.size) || 0;
-  const expectedSha256 = await fetchExpectedSha256(release, asset.name).catch(() => null);
+  const expectedSha256 = await fetchExpectedSha256(release, asset.name);
 
-  const verifyFile = async () => {
-    const stat = fs.statSync(filePath);
+  const verifyFile = async (candidatePath) => {
+    const stat = fs.statSync(candidatePath);
     if (expectedSize && stat.size !== expectedSize) return false;
     if (expectedSha256) {
-      const actual = crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+      const actual = crypto.createHash('sha256').update(fs.readFileSync(candidatePath)).digest('hex');
       if (actual !== expectedSha256) return false;
     }
     return stat.size > 0;
@@ -135,16 +138,24 @@ async function downloadUpdate(release, version) {
 
   // Skip the download only when the cached file passes integrity checks; a
   // partial leftover from a crashed download must never be treated as complete.
-  if (fs.existsSync(filePath) && await verifyFile()) {
+  if (fs.existsSync(filePath) && await verifyFile(filePath)) {
     return { downloaded: true, filePath, skipped: true };
   }
 
-  await streamToFile(asset.browser_download_url, filePath);
-  if (!await verifyFile()) {
-    fs.unlink(filePath, () => {});
-    throw new Error('下载的安装包完整性校验失败，请重试');
+  const temporaryPath = path.join(
+    updateDir,
+    `.${fileName}.${process.pid}.${crypto.randomUUID()}.tmp`,
+  );
+  try {
+    await streamToFile(asset.browser_download_url, temporaryPath);
+    if (!await verifyFile(temporaryPath)) {
+      throw new Error('下载的安装包完整性校验失败，请重试');
+    }
+    fs.renameSync(temporaryPath, filePath);
+    return { downloaded: true, filePath };
+  } finally {
+    fs.rmSync(temporaryPath, { force: true });
   }
-  return { downloaded: true, filePath };
 }
 
-module.exports = { downloadUpdate, getPlatformAssetPattern, selectUpdateAsset };
+module.exports = { downloadUpdate, selectUpdateAsset };

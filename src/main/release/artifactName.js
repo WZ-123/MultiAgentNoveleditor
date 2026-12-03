@@ -22,7 +22,7 @@ function releaseArtifactName(platform, arch, version = packageManifest.version) 
 function legacyReleaseArtifactName(platform, arch, version = packageManifest.version) {
   const archSuffix = arch === 'x64' ? '' : `-${arch}`;
   if (platform === 'win32') {
-    return `${packageManifest.build.productName} Setup ${version}${archSuffix}.exe`;
+    return arch === 'x64' ? `${packageManifest.build.productName} Setup ${version}.exe` : null;
   }
   return `${releaseArtifactPrefix}${version}${archSuffix}${releaseArtifactExtension(platform)}`;
 }
@@ -31,7 +31,7 @@ function releaseArtifactNames(platform, arch, version = packageManifest.version)
   return [
     releaseArtifactName(platform, arch, version),
     legacyReleaseArtifactName(platform, arch, version),
-  ];
+  ].filter(Boolean);
 }
 
 module.exports = {

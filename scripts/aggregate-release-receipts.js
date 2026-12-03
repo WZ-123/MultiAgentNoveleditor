@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { releaseArtifactName, releaseArtifactPrefix } = require('./release-artifact-name');
+const { releaseArtifactName, releaseArtifactPrefix } = require('../src/main/release/artifactName');
 
 const ROOT = path.resolve(__dirname, '..');
 const EXPECTED_TARGETS = Object.freeze([

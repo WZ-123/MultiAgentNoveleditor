@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -10,7 +11,7 @@ const { EventEmitter } = require('node:events');
 const { Readable } = require('node:stream');
 
 const { downloadUpdate, selectUpdateAsset } = require('../src/main/updater/downloadManager');
-const { releaseArtifactName } = require('../scripts/release-artifact-name');
+const { releaseArtifactName } = require('../src/main/release/artifactName');
 
 const VERSION = '1.2.3';
 const CANONICAL_NAMES = Object.freeze({
@@ -34,7 +35,6 @@ const LEGACY_NAMES = Object.freeze({
   },
   win32: {
     x64: `MultiAgentNovelAssistant Setup ${VERSION}.exe`,
-    arm64: `MultiAgentNovelAssistant Setup ${VERSION}-arm64.exe`,
   },
   linux: {
     x64: `MultiAgentNovelAssistant-${VERSION}.AppImage`,
@@ -128,6 +128,16 @@ test('only evidenced legacy names are compatible, canonical wins, and ambiguity 
     () => selectUpdateAsset({ assets: [asset(`MultiAgentNovelAssistant-${VERSION}-unidentified.dmg`)] }, VERSION, 'darwin', 'arm64'),
     /未找到适用于当前平台/u,
   );
+  for (const legacyName of [
+    `MultiAgentNovelAssistant Setup ${VERSION}.exe`,
+    `MultiAgentNovelAssistant Setup ${VERSION}-arm64.exe`,
+  ]) {
+    assert.throws(
+      () => selectUpdateAsset({ assets: [asset(legacyName)] }, VERSION, 'win32', 'arm64'),
+      /未找到适用于当前平台/u,
+      'an old Windows filename cannot prove that its bytes are arm64',
+    );
+  }
   const canonicalName = CANONICAL_NAMES.darwin.arm64;
   assert.throws(
     () => selectUpdateAsset({ assets: [asset(canonicalName), asset(canonicalName)] }, VERSION, 'darwin', 'arm64'),
@@ -190,5 +200,103 @@ test('a verified canonical cache entry skips the network', async () => {
     assert.equal(result.skipped, true);
     assert.equal(path.basename(result.filePath), canonical);
     assert.deepEqual(requests, []);
+  });
+});
+
+test('a failed concurrent download cannot damage a successfully published package', async () => {
+  const canonical = CANONICAL_NAMES[process.platform]?.[process.arch];
+  if (!canonical) return;
+  const correct = asset(canonical, 'RIGHT');
+
+  await withDownloads([correct], {}, async ({ updateDir }) => {
+    const syntheticGet = https.get;
+    let failFirstRequest;
+    let markFirstRequested;
+    const firstRequested = new Promise((resolve) => { markFirstRequested = resolve; });
+    https.get = (url, options, callback) => {
+      const respond = typeof options === 'function' ? options : callback;
+      if (url === correct.browser_download_url && !failFirstRequest) {
+        const request = new EventEmitter();
+        request.setTimeout = () => request;
+        request.destroy = (error) => {
+          if (error) queueMicrotask(() => request.emit('error', error));
+        };
+        failFirstRequest = () => {
+          const response = Readable.from([Buffer.from('BROKEN')]);
+          response.statusCode = 200;
+          response.headers = {};
+          respond(response);
+        };
+        markFirstRequested();
+        return request;
+      }
+      return syntheticGet(url, options, callback);
+    };
+
+    const failed = downloadUpdate({ assets: [correct] }, VERSION);
+    await firstRequested;
+    const succeeded = await downloadUpdate({ assets: [correct] }, VERSION);
+    assert.equal(fs.readFileSync(succeeded.filePath, 'utf8'), 'RIGHT');
+
+    failFirstRequest();
+    await assert.rejects(failed, /完整性校验失败/u);
+    assert.equal(fs.readFileSync(path.join(updateDir, canonical), 'utf8'), 'RIGHT');
+
+    const retry = await downloadUpdate({ assets: [correct] }, VERSION);
+    assert.equal(retry.skipped, true);
+    assert.equal(fs.readFileSync(retry.filePath, 'utf8'), 'RIGHT');
+    assert.deepEqual(fs.readdirSync(updateDir), [canonical]);
+  });
+});
+
+test('a failed replacement preserves the previous package and can be retried', async () => {
+  const canonical = CANONICAL_NAMES[process.platform]?.[process.arch];
+  if (!canonical) return;
+  const correct = asset(canonical, 'NEW GOOD');
+  const checksum = asset(
+    `${canonical}.sha256`,
+    crypto.createHash('sha256').update('EXPECTED').digest('hex'),
+  );
+
+  await withDownloads([correct, checksum], { [canonical]: 'OLD GOOD' }, async ({ updateDir, requests }) => {
+    const release = { assets: [correct, checksum] };
+    await assert.rejects(downloadUpdate(release, VERSION), /完整性校验失败/u);
+    assert.equal(fs.readFileSync(path.join(updateDir, canonical), 'utf8'), 'OLD GOOD');
+
+    checksum.contents = Buffer.from(crypto.createHash('sha256').update(correct.contents).digest('hex'));
+    const retry = await downloadUpdate(release, VERSION);
+    assert.notEqual(retry.skipped, true);
+    assert.equal(fs.readFileSync(retry.filePath, 'utf8'), 'NEW GOOD');
+    assert.equal(requests.filter((url) => url === correct.browser_download_url).length, 2);
+  });
+});
+
+test('an unreadable declared checksum fails before downloading the package', async () => {
+  const canonical = CANONICAL_NAMES[process.platform]?.[process.arch];
+  if (!canonical) return;
+  const correct = asset(canonical, 'RIGHT');
+  const checksum = asset(`${canonical}.sha256`, 'not served');
+
+  await withDownloads([correct], {}, async ({ requests }) => {
+    await assert.rejects(
+      downloadUpdate({ assets: [correct, checksum] }, VERSION),
+      /校验和/u,
+    );
+    assert.deepEqual(requests, [checksum.browser_download_url]);
+  });
+});
+
+test('a malformed declared checksum fails instead of disabling integrity verification', async () => {
+  const canonical = CANONICAL_NAMES[process.platform]?.[process.arch];
+  if (!canonical) return;
+  const correct = asset(canonical, 'RIGHT');
+  const checksum = asset(`${canonical}.sha256`, 'not a sha256 digest');
+
+  await withDownloads([correct, checksum], {}, async ({ requests }) => {
+    await assert.rejects(
+      downloadUpdate({ assets: [correct, checksum] }, VERSION),
+      /校验和/u,
+    );
+    assert.deepEqual(requests, [checksum.browser_download_url]);
   });
 });

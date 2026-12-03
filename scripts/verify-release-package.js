@@ -14,7 +14,7 @@ const { containingApp, findRuntimeRoots, signatureInfo, verifyMacSignature } = r
 const { scanArtifact } = require('./security-preflight');
 const { parseArgs, sha256File } = require('./prepare-codex-runtime');
 const { verify: verifySidecar } = require('./verify-codex-runtime-package');
-const { releaseArtifactExtension, releaseArtifactName } = require('./release-artifact-name');
+const { releaseArtifactExtension, releaseArtifactName } = require('../src/main/release/artifactName');
 const { withMountedDmg } = require('./verify-mac-dmg');
 const asar = require('@electron/asar');
 
