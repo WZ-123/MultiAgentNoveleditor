@@ -300,3 +300,64 @@ test('a malformed declared checksum fails instead of disabling integrity verific
     assert.deepEqual(requests, [checksum.browser_download_url]);
   });
 });
+
+test('a mid-stream failure closes its temporary file before cleanup and allows a retry', async () => {
+  const canonical = CANONICAL_NAMES[process.platform]?.[process.arch];
+  if (!canonical) return;
+  const correct = asset(canonical, 'RIGHT');
+
+  await withDownloads([correct], {}, async ({ updateDir }) => {
+    const syntheticGet = https.get;
+    const createWriteStream = fs.createWriteStream;
+    const files = [];
+    let failResponse = true;
+    fs.createWriteStream = (...args) => {
+      const file = createWriteStream(...args);
+      files.push(file);
+      return file;
+    };
+    https.get = (url, options, callback) => {
+      if (url !== correct.browser_download_url || !failResponse) {
+        return syntheticGet(url, options, callback);
+      }
+      failResponse = false;
+      const respond = typeof options === 'function' ? options : callback;
+      const response = Readable.from((async function* () {
+        yield Buffer.from('PARTIAL');
+        throw new Error('response interrupted');
+      })());
+      response.statusCode = 200;
+      response.headers = {};
+      const request = new EventEmitter();
+      request.setTimeout = () => request;
+      request.destroy = (error) => {
+        if (error) queueMicrotask(() => request.emit('error', error));
+      };
+      queueMicrotask(() => respond(response));
+      return request;
+    };
+
+    try {
+      await assert.rejects(downloadUpdate({ assets: [correct] }, VERSION), /response interrupted/u);
+      assert.equal(files.length, 1);
+      assert.equal(files[0].closed, true, 'the destination must close before temporary-file cleanup');
+      assert.deepEqual(fs.readdirSync(updateDir), []);
+
+      const retry = await downloadUpdate({ assets: [correct] }, VERSION);
+      assert.notEqual(retry.skipped, true);
+      assert.equal(fs.readFileSync(retry.filePath, 'utf8'), 'RIGHT');
+      assert.equal(files.length, 2);
+      assert.equal(files[1].closed, true);
+      assert.deepEqual(fs.readdirSync(updateDir), [canonical]);
+
+      const cached = await downloadUpdate({ assets: [correct] }, VERSION);
+      assert.equal(cached.skipped, true);
+      assert.equal(fs.readFileSync(cached.filePath, 'utf8'), 'RIGHT');
+      assert.equal(files.length, 2);
+      assert.deepEqual(fs.readdirSync(updateDir), [canonical]);
+    } finally {
+      fs.createWriteStream = createWriteStream;
+      for (const file of files) file.destroy();
+    }
+  });
+});

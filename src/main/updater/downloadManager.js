@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const https = require('node:https');
 const crypto = require('node:crypto');
+const { pipeline } = require('node:stream/promises');
 const { paths } = require('../store/paths');
 const { releaseArtifactName, releaseArtifactNames } = require('../release/artifactName');
 
@@ -68,14 +69,13 @@ function downloadText(url, redirectsLeft = 2) {
 
 function streamToFile(url, filePath, redirectsLeft = 2) {
   return new Promise((resolve, reject) => {
-    const fail = reject;
     const req = https.get(url, (res) => {
       if (res.statusCode === 301 || res.statusCode === 302) {
         const loc = res.headers.location;
         res.resume();
         req.setTimeout(0);
         if (!loc || redirectsLeft <= 0 || !isAllowedDownloadHost(loc)) {
-          fail(new Error('Redirect target is not a trusted release host'));
+          reject(new Error('Redirect target is not a trusted release host'));
           return;
         }
         resolve(streamToFile(loc, filePath, redirectsLeft - 1));
@@ -83,16 +83,13 @@ function streamToFile(url, filePath, redirectsLeft = 2) {
       }
       if (res.statusCode !== 200) {
         res.resume();
-        fail(new Error(`Unexpected response status ${res.statusCode}`));
+        reject(new Error(`Unexpected response status ${res.statusCode}`));
         return;
       }
       const file = fs.createWriteStream(filePath, { flags: 'wx' });
-      file.on('error', fail);
-      res.on('error', fail);
-      res.pipe(file);
-      file.on('finish', () => { file.close(() => resolve()); });
+      pipeline(res, file).then(resolve, reject);
     });
-    req.on('error', fail);
+    req.on('error', reject);
     req.setTimeout(120000, () => { req.destroy(new Error('Download timeout')); });
   });
 }
