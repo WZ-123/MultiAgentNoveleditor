@@ -225,7 +225,10 @@ async function resolveConflict(id, itemId, decision, { resolvedContent, userNote
 }
 async function resetItem(id, itemId) {
   const session = mustGet(id); editable(session);
-  for (const item of session.items.filter((item) => !itemId || item.id === itemId)) {
+  if (itemId !== undefined && (typeof itemId !== 'string' || !itemId || !session.items.some((item) => item.id === itemId))) {
+    throw Object.assign(new Error('invalid merge item identity'), { code: 'invalid_merge_item' });
+  }
+  for (const item of session.items.filter((item) => itemId === undefined || item.id === itemId)) {
     Object.assign(item, { resolution: null, resolvedContent: null, userNote: '', status: 'pending' });
   }
   await save(session);

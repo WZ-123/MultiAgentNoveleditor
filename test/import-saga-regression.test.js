@@ -217,9 +217,13 @@ async function run() {
     const Module = require('node:module');
     const originalLoad = Module._load;
     const ipcPath = require.resolve('../src/main/ipc/import');
-    const ipcHandlers = new Map(), sagaResolveCalls = [], legacyResolveCalls = [];
+    const ipcHandlers = new Map(), sagaResolveCalls = [], legacyResolveCalls = [], legacyResetItemCalls = [], legacyResetAllCalls = [];
     const sagaDouble = { resolveConflict: async (...args) => { sagaResolveCalls.push(args); return { state: 'merging' }; } };
-    const legacyMergeDouble = { resolveConflict: async (...args) => { legacyResolveCalls.push(args); return { id: args[1] }; } };
+    const legacyMergeDouble = {
+      resolveConflict: async (...args) => { legacyResolveCalls.push(args); return { id: args[1] }; },
+      resetItem: async (...args) => { legacyResetItemCalls.push(args); },
+      resetAll: async (...args) => { legacyResetAllCalls.push(args); },
+    };
     delete require.cache[ipcPath];
     Module._load = function (request, parent, isMain) {
       if (request === 'electron') return { ipcMain: { handle: (channel, handler) => ipcHandlers.set(channel, handler) }, dialog: {}, webContents: { getAllWebContents: () => [] } };
@@ -242,6 +246,12 @@ async function run() {
       assert.equal(sagaResolveCalls.length, 2);
       assert.equal(legacyResolveCalls.length, 1);
       assert.equal(legacyResolveCalls[0][0], 'merge-only', 'sessionId-only IPC retains the legacy session route');
+      const reset = ipcHandlers.get('mana:import:resetMerge');
+      assert.equal((await reset({}, { sessionId: 'merge-only', itemId: 'item-a' })).ok, true);
+      assert.deepEqual(legacyResetItemCalls, [['merge-only', 'item-a']], 'single-item IPC must retain the reviewed item identity');
+      assert.deepEqual(legacyResetAllCalls, [], 'single-item IPC cannot degrade into resetAll');
+      assert.equal((await reset({}, { sessionId: 'merge-only' })).ok, true);
+      assert.deepEqual(legacyResetAllCalls, [['merge-only']], 'no-itemId IPC retains the legacy global reset route');
     } finally {
       Module._load = originalLoad;
       delete require.cache[ipcPath];

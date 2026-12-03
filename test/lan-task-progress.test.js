@@ -47,12 +47,16 @@ test('desktop and browser import bridges share wire calls and error semantics', 
     await api.import.scanExisting('novel-1', { chapterNames: ['chapter-002.md'] });
     await api.import.resolveConflict('session-a', 'item-1', 'left', options);
     await api.import.resolveRunConflict('run-b', 'item-1', 'right', options);
+    await api.import.resetMerge('session-a', 'item-1');
+    await api.import.resetMerge('session-a');
   }
   const expected = [
     { channel: 'mana:import:scanExisting', payload: { novelId: 'novel-1', options: {} } },
     { channel: 'mana:import:scanExisting', payload: { novelId: 'novel-1', options: { chapterNames: ['chapter-002.md'] } } },
     { channel: 'mana:import:resolveConflict', payload: { sessionId: 'session-a', itemId: 'item-1', decision: 'left', ...options } },
     { channel: 'mana:import:resolveConflict', payload: { runId: 'run-b', itemId: 'item-1', decision: 'right', ...options } },
+    { channel: 'mana:import:resetMerge', payload: { sessionId: 'session-a', itemId: 'item-1' } },
+    { channel: 'mana:import:resetMerge', payload: { sessionId: 'session-a' } },
   ];
   assert.deepEqual(desktopCalls, expected);
   assert.deepEqual(browserCalls, expected);

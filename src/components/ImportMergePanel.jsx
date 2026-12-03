@@ -74,8 +74,9 @@ export function ImportMergePanel({ importId, novelId, onClose }) {
     aiRequest.current++;
     setError('');
     try {
-      await mana.import.resetMerge(sessionId);
-      setItems((prev) => prev.map((i) => ({ ...i, resolution: null, resolvedContent: null, userNote: '', status: 'pending' })));
+      await mana.import.resetMerge(sessionId, itemId);
+      const current = await mana.import.getMerge(sessionId);
+      setItems(current.items || []);
       const s = await mana.import.getMergeSummary(sessionId);
       setSummary(s);
     } catch (err) {

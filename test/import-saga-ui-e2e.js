@@ -334,6 +334,41 @@ async function runImportSagaUiRegressionTest(mainWindow) {
     for (const item of session.items) {
       await flow(`const target = [...document.querySelectorAll('button')].find((button) => button.querySelector('span.truncate')?.textContent === ${JSON.stringify(item.label)}); if (!target) throw new Error('review item missing'); target.click(); await sleep(100); await click('接受导入版');`);
     }
+    const resetTarget = session.items[0], retainedDecision = session.items[1];
+    assert.ok(resetTarget && retainedDecision, 'reset regression requires at least two reviewed items');
+    assert.equal((await engine.getMergeSummary(run.mergeSessionId)).resolved, session.items.length);
+    await flow(`
+      const row = (label) => [...document.querySelectorAll('button')].find((button) => button.querySelector('span.truncate')?.textContent === label);
+      row(${JSON.stringify(resetTarget.label)}).click(); await sleep(100); await click('重置');
+      await wait(() => !row(${JSON.stringify(resetTarget.label)}).textContent.includes('已解决') && document.body.innerText.includes('已解决 ${session.items.length - 1}/${session.items.length}'), 'single reset did not publish the authoritative pending state');
+      if (!row(${JSON.stringify(retainedDecision.label)}).textContent.includes('已解决')) throw new Error('single reset cleared another reviewed item');
+    `);
+    const afterItemReset = await engine.getMergeSession(run.mergeSessionId);
+    assert.equal(afterItemReset.items.find((item) => item.id === resetTarget.id).status, 'pending');
+    assert.equal(afterItemReset.items.find((item) => item.id === retainedDecision.id).status, 'resolved');
+    assert.equal(afterItemReset.items.find((item) => item.id === retainedDecision.id).resolution, 'left');
+    assert.equal((await new (require(path.join(root, 'src/main/import/importRunStore')).ImportRunStore)().get(run.runId)).mergeSummary.resolved, session.items.length - 1);
+
+    await new Promise((resolve) => { mainWindow.webContents.once('did-finish-load', resolve); mainWindow.webContents.reload(); });
+    await delay(800);
+    await flow(`
+      await click('小说'); await click('导入外部小说文件');
+      await wait(() => document.querySelector('[data-testid="import-restore-${run.runId}"]'), 'merge recovery entry missing').then((button) => button.click());
+      await wait(() => button('继续（冲突检测）') || button('继续'), 'merge review continuation missing after reload');
+      (button('继续（冲突检测）') || button('继续')).click(); await sleep(200);
+      await wait(() => button('接受并进入合并模式') || button('无冲突，直接导入'), 'merge conflict recovery missing');
+      (button('接受并进入合并模式') || button('无冲突，直接导入')).click();
+      await wait(() => document.body.innerText.includes('合并模式') && button('接受导入版'), 'merge review did not reopen');
+      const row = (label) => [...document.querySelectorAll('button')].find((button) => button.querySelector('span.truncate')?.textContent === label);
+      if (row(${JSON.stringify(resetTarget.label)}).textContent.includes('已解决') || !row(${JSON.stringify(retainedDecision.label)}).textContent.includes('已解决')) throw new Error('reloaded merge decisions disagree with durable item reset');
+    `);
+    await flow(`await click('放弃修改'); await wait(() => document.body.innerText.includes('已解决 0/${session.items.length}'), 'global reset did not clear every reviewed item');`);
+    assert.ok((await engine.getMergeSession(run.mergeSessionId)).items.every((item) => item.status === 'pending' && item.resolution === null));
+    assert.equal((await new (require(path.join(root, 'src/main/import/importRunStore')).ImportRunStore)().get(run.runId)).mergeSummary.resolved, 0);
+    for (const item of session.items) {
+      await flow(`const target = [...document.querySelectorAll('button')].find((button) => button.querySelector('span.truncate')?.textContent === ${JSON.stringify(item.label)}); target.click(); await sleep(100); await click('接受导入版');`);
+    }
+    pass('IMPORT_UI_RESET_single_item_preserves_other_decisions_on_disk_and_reload_then_global_reset_clears_all');
     const applyDecision = engine.applyDecision;
     let releaseChoice;
     engine.applyDecision = async (...args) => { await new Promise((resolve) => { releaseChoice = resolve; }); return applyDecision(...args); };

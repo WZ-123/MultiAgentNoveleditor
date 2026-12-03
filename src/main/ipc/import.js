@@ -186,8 +186,9 @@ function registerImportIpc() {
     return mergeEngine.resolveConflict(sessionId, itemId, decision, { resolvedContent, userNote, matchCharacterId });
   }));
 
-  ipcMain.handle('mana:import:resetMerge', safeIpc(async (_e, { sessionId }) => {
-    await mergeEngine.resetAll(sessionId);
+  ipcMain.handle('mana:import:resetMerge', safeIpc(async (_e, { sessionId, itemId }) => {
+    if (itemId === undefined) await mergeEngine.resetAll(sessionId);
+    else await mergeEngine.resetItem(sessionId, itemId);
     return { ok: true };
   }));
 

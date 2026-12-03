@@ -637,7 +637,7 @@ function bridgeScript() {
     getMerge: (sessionId) => invoke('mana:import:getMerge', { sessionId }),
     resolveConflict: (sessionId, itemId, decision, opts) => invoke('mana:import:resolveConflict', { sessionId, itemId, decision, ...opts }),
     resolveRunConflict: (runId, itemId, decision, opts) => invoke('mana:import:resolveConflict', { runId, itemId, decision, ...(opts || {}) }),
-    resetMerge: (sessionId) => invoke('mana:import:resetMerge', { sessionId }),
+    resetMerge: (sessionId, itemId) => invoke('mana:import:resetMerge', { sessionId, ...(itemId !== undefined ? { itemId } : {}) }),
     getMergeSummary: (sessionId) => invoke('mana:import:getMergeSummary', { sessionId }),
     finalizeMerge: (sessionId) => invoke('mana:import:finalizeMerge', { sessionId }),
     getStagingCharacters: (importId) => invoke('mana:import:getStagingCharacters', { importId }),

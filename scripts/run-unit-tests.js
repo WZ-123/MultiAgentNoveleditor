@@ -65,6 +65,7 @@ const tests = [
   'test/import-identity-review.test.js',
   'test/existing-chapter-scan.test.js',
   'test/import-saga-regression.test.js',
+  'test/import-merge-reset-regression.test.js',
   'test/import-source-fingerprint.test.js',
   'test/task-progress.test.js',
   'test/import-progress-race.test.js',
