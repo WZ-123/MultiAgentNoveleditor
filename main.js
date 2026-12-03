@@ -10,12 +10,6 @@ if (process.env.ELECTRON_RUN_AS_NODE) {
 const { app, BrowserWindow, session } = require('electron');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
-const backend = require('./src/main/index.js');
-const { verifyLicense } = require('./src/main/license/authVerifier.js');
-const { showAuthDialog } = require('./src/main/license/authDialog.js');
-const { ensureDevAuthRelayConfig } = require('./src/main/license/devAuthBootstrap.js');
-const { getSessionManager } = require('./src/main/license/sessionManager.js');
-const { getRendererDevOrigin } = require('./src/main/lan/rendererDevOrigin.js');
 
 const APP_NAME = 'MultiAgentNovelAssistant';
 // Test escape hatches (license skip, renderer root override) must never be
@@ -23,19 +17,34 @@ const APP_NAME = 'MultiAgentNovelAssistant';
 // environment variables would otherwise bypass license verification.
 const isAutomatedTest = !app.isPackaged
   && (process.argv.some((argument) => String(argument).startsWith('--test-')) || process.env.MANA_AUTOMATED_TEST === '1');
+if (isAutomatedTest) {
+  process.env.MANA_AUTOMATED_TEST = '1';
+  process.on('uncaughtException', (error) => {
+    console.error('TEST_FAIL main_uncaught_exception:', error?.stack || error?.message || String(error));
+    app.exit(1);
+  });
+  process.on('unhandledRejection', (error) => {
+    console.error('TEST_FAIL main_unhandled_rejection:', error?.stack || error?.message || String(error));
+    app.exit(1);
+  });
+  if (process.platform === 'darwin') app.setActivationPolicy('accessory');
+  app.commandLine.appendSwitch('mute-audio');
+  app.on('web-contents-created', (_event, contents) => contents.setAudioMuted(true));
+}
+
+const backend = require('./src/main/index.js');
+const { verifyLicense } = require('./src/main/license/authVerifier.js');
+const { showAuthDialog } = require('./src/main/license/authDialog.js');
+const { ensureDevAuthRelayConfig } = require('./src/main/license/devAuthBootstrap.js');
+const { getSessionManager } = require('./src/main/license/sessionManager.js');
+const { getRendererDevOrigin } = require('./src/main/lan/rendererDevOrigin.js');
+
 const isNativeUiTest = process.argv.includes('--test-codex-native-ui');
 const isResponsesConfigUiTest = process.argv.includes('--test-responses-config-v6');
 const isCodexSubscriptionUiTest = process.argv.includes('--test-codex-subscription-ui');
 const isLunaFiftyKUiTest = process.argv.includes('--test-luna-50k-ui');
 const isDeepSeekLiveProviderTest = process.argv.includes('--test-deepseek-live-provider');
 const isDeepSeekLiveNovelTest = process.argv.includes('--test-deepseek-live-novel');
-if (isAutomatedTest) process.env.MANA_AUTOMATED_TEST = '1';
-if (isAutomatedTest) {
-  if (process.platform === 'darwin') app.setActivationPolicy('accessory');
-  app.commandLine.appendSwitch('mute-audio');
-  app.on('web-contents-created', (_event, contents) => contents.setAudioMuted(true));
-}
-
 const rendererRoot = isAutomatedTest && process.env.MANA_TEST_RENDERER_ROOT ? path.resolve(process.env.MANA_TEST_RENDERER_ROOT) : path.join(__dirname, 'dist');
 
 function isTrustedRendererTarget(targetUrl, currentUrl = '') {
