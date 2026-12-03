@@ -2,10 +2,11 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { parse } = require('espree');
-const { auditSource } = require('../scripts/code-quality-audit');
+const { auditSource, auditTree } = require('../scripts/code-quality-audit');
 
 test('moving dataTabLabel below the actual editorTabs initialization reintroduces the historical error', () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/App.jsx'), 'utf8');
@@ -60,4 +61,36 @@ test('JSX observes component and member bindings, keeps the automatic runtime an
   assert.deepEqual(issues.map(issue => issue.type), Array(4).fill('UNUSED_IMPORT'));
   assert.deepEqual(issues.map(issue => /"([^"]+)"/.exec(issue.message)[1]), ['React', 'Unused', 'div', 'Icon']);
   assert.equal(auditSource('const =')[0].type, 'PARSE');
+});
+
+test('audits top-level returns according to entry, extension and host directory', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mana-quality-inventory-'));
+  try {
+    const sources = {
+      'main.js': 'return;',
+      'preload.js': 'return;',
+      'mcp-server-entry.js': 'return;',
+      'relay-worker/src/invalid.js': 'return;',
+      'relay-worker/src/valid.cjs': 'return;',
+      'src/domain/data.json': 'not JavaScript',
+      'src/domain/invalid.js': 'return;',
+      'src/invalid.jsx': 'return;',
+      'src/main/invalid.mjs': 'return;',
+      'src/main/valid.js': 'return;',
+    };
+    for (const [file, content] of Object.entries(sources)) {
+      const target = path.join(root, file);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, content);
+    }
+    const issues = auditTree(root);
+    assert.deepEqual(issues.map(issue => [issue.file, issue.type]), [
+      ['relay-worker/src/invalid.js', 'PARSE'],
+      ['domain/invalid.js', 'PARSE'],
+      ['invalid.jsx', 'PARSE'],
+      ['main/invalid.mjs', 'PARSE'],
+    ]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

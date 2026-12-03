@@ -4,13 +4,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire, isBuiltin } = require('node:module');
 const { parse, VisitorKeys } = require('espree');
-
-const fastGlob = require('fast-glob');
+const { entries, productionFiles } = require('./production-files');
 
 const projectRoot = path.resolve(__dirname, '..');
 const sourceExtensions = ['.js', '.jsx', '.mjs', '.cjs'];
 const viteExtensions = ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.json'];
-const entries = ['main.js', 'preload.js', 'mcp-server-entry.js'];
 
 function visitSource(source, file, inspect) {
   let ast;
@@ -70,10 +68,6 @@ function resolveLocal(file, name, commonjs, root) {
   }
   const target = path.resolve(path.dirname(full), name);
   if (fs.statSync(target, { throwIfNoEntry: false })?.isFile()) return target;
-}
-
-function productionFiles(root) {
-  return [...entries, ...fastGlob.sync('{src,relay-worker/src}/**/*.{js,jsx,mjs,cjs,json}', { cwd: root })].sort();
 }
 
 // This inventory suggests review candidates. Equal syntax can serve different contracts.
@@ -216,4 +210,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { buildGraph, checkArchitecture, cyclicEdges, duplicateFunctions, readImports };
+module.exports = { buildGraph, checkArchitecture, cyclicEdges, duplicateFunctions, entries, productionFiles, readImports };

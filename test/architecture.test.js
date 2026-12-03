@@ -30,6 +30,16 @@ assert.ok(Number.isNaN(jsonInput.rows[0].score));
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const qualityImports = readImports(
+  fs.readFileSync(path.join(__dirname, '../scripts/code-quality-audit.js'), 'utf8'),
+  'scripts/code-quality-audit.js',
+);
+assert.equal(
+  qualityImports.some(({ name }) => name === './check-architecture'),
+  false,
+  'quality scanner must not depend on the architecture composer',
+);
+
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mana-module-boundaries-'));
 try {
   const sources = {
@@ -129,5 +139,5 @@ assert.ok(
 );
 
 const { files, edges, cycles, errors } = checkArchitecture();
-assert.deepEqual(errors, [], errors.join('\n'));
+assert.equal(errors.length === 0, true, errors.join('\n'));
 console.log(`Architecture verified across ${files} modules and ${edges} local imports. Cyclic edges: ${cycles.length}.`);

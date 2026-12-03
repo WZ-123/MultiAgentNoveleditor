@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { Linter } = require('eslint');
+const { entries, productionFiles } = require('./production-files');
 
 const arrayCallbacks = new Set(['every', 'filter', 'find', 'findIndex', 'findLast', 'findLastIndex',
   'flatMap', 'forEach', 'map', 'reduce', 'reduceRight', 'some', 'sort', 'toSorted']);
@@ -84,20 +85,29 @@ const bindingRule = {
 };
 
 const linter = new Linter();
-function auditSource(content) {
+function auditSource(content, { allowTopLevelReturn = false } = {}) {
   return linter.verify(content, {
-    languageOptions: { ecmaVersion: 'latest', sourceType: 'module', parserOptions: { ecmaFeatures: { jsx: true } } },
+    languageOptions: {
+      ecmaVersion: 'latest',
+      sourceType: allowTopLevelReturn ? 'commonjs' : 'module',
+      parserOptions: { ecmaFeatures: { jsx: true } },
+    },
     plugins: { mana: { rules: { bindings: bindingRule } } },
     rules: { 'mana/bindings': 'error' },
   }, { allowInlineConfig: false }).map(message => ({ line: message.line, type: message.messageId || 'PARSE', message: message.message }));
 }
 
 function auditTree(root = path.resolve(__dirname, '..')) {
-  const src = path.join(root, 'src');
   const issues = [];
-  for (const file of fs.readdirSync(src, { recursive: true }).filter(file => /\.(cjs|mjs|js|jsx)$/.test(file)).sort()) {
-    const content = fs.readFileSync(path.join(src, file), 'utf8');
-    for (const issue of auditSource(content)) issues.push({ file, ...issue });
+  for (const file of productionFiles(root)) {
+    if (file.endsWith('.json')) continue;
+    const content = fs.readFileSync(path.join(root, file), 'utf8');
+    const outputFile = file.startsWith('src/') ? file.slice(4) : file;
+    const allowTopLevelReturn = entries.includes(file) || file.endsWith('.cjs')
+      || (file.startsWith('src/main/') && file.endsWith('.js'));
+    for (const issue of auditSource(content, { allowTopLevelReturn })) {
+      issues.push({ file: outputFile, ...issue });
+    }
   }
   return issues;
 }
