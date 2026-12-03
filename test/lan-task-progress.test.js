@@ -8,7 +8,7 @@ const ipc = require('../src/main/lan/ipcBridge');
 const clientEvents = require('../src/main/events/clientEvents');
 const fs = require('node:fs');
 
-test('desktop and browser import bridges share wire calls and error semantics', async () => {
+test('desktop and browser bridges share their public surface and import wire semantics', async () => {
   let desktop;
   const desktopCalls = [];
   vm.runInNewContext(fs.readFileSync(require.resolve('../preload.js'), 'utf8'), {
@@ -40,6 +40,33 @@ test('desktop and browser import bridges share wire calls and error semantics', 
     },
   });
   const browser = browserWindow.mana;
+  const desktopNamespaces = Object.keys(desktop).sort();
+  const browserNamespaces = Object.keys(browser).sort();
+  assert.deepEqual(desktopNamespaces.filter(name => !Object.hasOwn(browser, name)), []);
+  assert.deepEqual(browserNamespaces.filter(name => !Object.hasOwn(desktop, name)), ['isLanRemote']);
+  assert.equal(Object.hasOwn(desktop, 'isLanRemote'), false);
+  assert.equal(Object.hasOwn(browser, 'isLanRemote'), true);
+  assert.equal(browser.isLanRemote, true);
+  for (const namespace of desktopNamespaces.filter(name => name !== 'lanRemote')) {
+    const desktopValue = desktop[namespace];
+    const browserValue = browser[namespace];
+    assert.equal(typeof desktopValue, typeof browserValue, namespace);
+    if (typeof desktopValue !== 'object') continue;
+    const desktopMethods = Object.keys(desktopValue).sort();
+    assert.deepEqual(desktopMethods, Object.keys(browserValue).sort(), namespace);
+    for (const method of desktopMethods) {
+      assert.equal(typeof desktopValue[method], 'function', `desktop ${namespace}.${method}`);
+      assert.equal(typeof browserValue[method], 'function', `browser ${namespace}.${method}`);
+    }
+  }
+  assert.deepEqual(Object.keys(desktop.lanRemote).sort(), ['getStatus', 'rotateCode', 'setEnabled']);
+  assert.deepEqual(Object.keys(browser.lanRemote).sort(), ['getStatus']);
+  for (const method of ['getStatus', 'rotateCode', 'setEnabled']) {
+    assert.equal(typeof desktop.lanRemote[method], 'function', `desktop lanRemote.${method}`);
+  }
+  assert.equal(typeof browser.lanRemote.getStatus, 'function');
+  assert.equal(Object.hasOwn(browser.lanRemote, 'setEnabled'), false);
+  assert.equal(Object.hasOwn(browser.lanRemote, 'rotateCode'), false);
   assert.deepEqual(Object.keys(desktop.import).sort(), Object.keys(browser.import).sort());
   const options = { userNote: 'note', matchCharacterId: 'alice', resolvedContent: 'sample' };
   for (const api of [desktop, browser]) {
