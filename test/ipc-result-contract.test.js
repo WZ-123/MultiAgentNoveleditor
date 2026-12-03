@@ -22,6 +22,9 @@ test('desktop and LAN IPC preserve the event, result, and public error message',
     return load.call(this, name, ...args);
   });
   const worker = { triggerSync: async () => {} };
+  const ipcBridge = require('../src/main/lan/ipcBridge');
+  const remoteServer = require('../src/main/lan/remoteServer');
+  ipcBridge.install();
   require('../src/main/ipc/fs').registerFsIpc();
   require('../src/main/ipc/config').registerConfigIpc();
   require('../src/main/ipc/feedback').registerFeedbackIpc(() => worker);
@@ -46,8 +49,29 @@ test('desktop and LAN IPC preserve the event, result, and public error message',
   assert.equal(loadedConfig.value.language, patch.language);
   assert.deepEqual(savedConfig.value.storageQuota, patch.storageQuota);
   assert.deepEqual(loadedConfig.value.storageQuota, patch.storageQuota);
-  assert.deepEqual(await invoke('updater:checkNow', {}, { lanRemote: true }), {
-    ok: true, value: { silent: true, force: true },
+  await remoteServer._debug.assertRpcAllowed('mana:updater:checkNow');
+  assert.deepEqual(await ipcBridge.invoke('mana:updater:checkNow'), {
+    ok: true, value: { silent: true, force: true, interactive: false },
+  });
+  await assert.rejects(
+    () => remoteServer._debug.assertRpcAllowed('mana:fs:pickDirectory'),
+    /must be completed in the Mac desktop window/u,
+  );
+  const browserCalls = [];
+  const sandbox = {
+    window: {},
+    fetch: async (url, init) => {
+      browserCalls.push(JSON.parse(init.body));
+      return { ok: true, status: 200, json: async () => ({ ok: true, value: { hasUpdate: true } }) };
+    },
+    TextDecoder,
+    console,
+  };
+  require('node:vm').runInNewContext(remoteServer._debug.bridgeScript(), sandbox);
+  assert.deepEqual(await sandbox.window.mana.updater.checkNow(), { hasUpdate: true });
+  assert.equal(browserCalls[0].channel, 'mana:updater:checkNow');
+  assert.deepEqual(await invoke('updater:checkNow'), {
+    ok: true, value: { silent: false, force: true, interactive: true },
   });
   updateResult = () => { throw Object.assign(new Error('fixture error'), { code: 'internal' }); };
   assert.deepEqual(await invoke('updater:checkNow'), { ok: false, error: 'fixture error' });

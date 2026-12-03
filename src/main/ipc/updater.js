@@ -14,7 +14,11 @@ function registerUpdaterIpc() {
   ipcMain.handle('mana:updater:checkNow', safeIpc(async (event) => {
     // LAN remote invocations (event.sender === null, lanRemote) must not pop
     // modal dialogs on the desktop and hang until someone responds there.
-    return await checkForUpdates({ silent: event?.lanRemote === true, force: true });
+    return await checkForUpdates({
+      silent: event?.lanRemote === true,
+      force: true,
+      interactive: event?.lanRemote !== true,
+    });
   }));
 }
 

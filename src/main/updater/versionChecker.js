@@ -124,26 +124,13 @@ async function fetchLatestRelease() {
 }
 
 async function checkForUpdates(options = {}) {
-  const { silent = false, force = false } = options;
+  const { silent = false, force = false, interactive = true } = options;
   const current = app.getVersion();
   const cfg = await appConfig.load();
   const updaterCfg = cfg.updater || {};
 
-  // Respect skip version
-  if (!force && updaterCfg.skipVersion) {
-    try {
-      const release = await fetchLatestRelease();
-      const latest = getReleaseTagName(release).replace(/^v/, '');
-      if (latest === updaterCfg.skipVersion) {
-        return { hasUpdate: false, reason: 'skipped' };
-      }
-    } catch {
-      // ignore fetch error for skip check
-    }
-  }
-
-  // Respect check interval in silent mode
-  if (silent && updaterCfg.lastCheckAt) {
+  // Respect check interval in silent mode unless explicitly forced
+  if (!force && silent && updaterCfg.lastCheckAt) {
     const last = new Date(updaterCfg.lastCheckAt).getTime();
     if (Date.now() - last < CHECK_INTERVAL_MS) {
       return { hasUpdate: false, reason: 'too_soon' };
@@ -164,11 +151,17 @@ async function checkForUpdates(options = {}) {
   await appConfig.save({ updater: { lastCheckAt: new Date().toISOString() } });
 
   const latest = getReleaseTagName(release).replace(/^v/, '');
+  if (!force && updaterCfg.skipVersion && latest === updaterCfg.skipVersion) {
+    return { hasUpdate: false, reason: 'skipped' };
+  }
   if (!semverGt(latest, current)) {
     if (!silent) {
       dialog.showMessageBox({ type: 'info', title: '已是最新版本', message: `当前版本 ${current} 已是最新。` });
     }
     return { hasUpdate: false, current, latest };
+  }
+  if (!interactive) {
+    return { hasUpdate: true, current, latest };
   }
 
   // Show update prompt

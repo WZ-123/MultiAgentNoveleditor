@@ -178,6 +178,95 @@ test('all config readers propagate file access errors without creating a file', 
   await assert.rejects(fs.stat(file), { code: 'ENOENT' });
 });
 
+function createVersionCheckerFixture(t, { updater, release = { tag_name: 'v2.0.0' } }) {
+  const Module = require('node:module');
+  const { Readable } = require('node:stream');
+  const checkerPath = require.resolve('../src/main/updater/versionChecker');
+  const load = Module._load;
+  const messageBoxes = [];
+  const errorBoxes = [];
+  let fetches = 0;
+  t.mock.method(Module, '_load', function (name, ...args) {
+    if (name === '../store/appConfig') return {
+      load: async () => ({ updater: { ...updater } }),
+      save: async patch => Object.assign(updater, patch.updater),
+    };
+    if (name === 'electron') return {
+      app: { getVersion: () => '1.0.0' },
+      dialog: {
+        showMessageBox: async options => {
+          messageBoxes.push(options);
+          return { response: 1, checkboxChecked: updater.autoDownload };
+        },
+        showErrorBox: (...args) => errorBoxes.push(args),
+      },
+      shell: { openExternal: async () => {} },
+    };
+    if (name === 'node:https') return {
+      get(url, options, callback) {
+        fetches++;
+        const response = Readable.from([Buffer.from(JSON.stringify(release))]);
+        response.statusCode = 200;
+        queueMicrotask(() => callback(response));
+        return { on() {}, setTimeout() {} };
+      },
+    };
+    return load.call(this, name, ...args);
+  });
+  delete require.cache[checkerPath];
+  t.after(() => { delete require.cache[checkerPath]; });
+  return {
+    checker: require(checkerPath),
+    messageBoxes,
+    errorBoxes,
+    fetches: () => fetches,
+  };
+}
+
+test('a silent startup check still announces a newer release', async t => {
+  const fixture = createVersionCheckerFixture(t, {
+    updater: { autoDownload: false, skipVersion: '', lastCheckAt: '' },
+  });
+  const result = await fixture.checker.checkForUpdates({ silent: true });
+  assert.equal(result.hasUpdate, true);
+  assert.equal(result.latest, '2.0.0');
+  assert.equal(fixture.fetches(), 1);
+  assert.equal(fixture.messageBoxes.length, 1);
+  assert.equal(fixture.messageBoxes[0].title, '新版本可用');
+  assert.equal(fixture.errorBoxes.length, 0);
+});
+
+test('a forced check bypasses the recent-check interval and skipVersion', async t => {
+  const fixture = createVersionCheckerFixture(t, {
+    updater: { autoDownload: false, skipVersion: '2.0.0', lastCheckAt: new Date().toISOString() },
+  });
+  const result = await fixture.checker.checkForUpdates({ silent: true, force: true });
+  assert.equal(result.hasUpdate, true);
+  assert.equal(fixture.fetches(), 1);
+  assert.equal(fixture.messageBoxes.length, 1);
+});
+
+test('a non-interactive check returns a new version without host dialogs', async t => {
+  const fixture = createVersionCheckerFixture(t, {
+    updater: { autoDownload: false, skipVersion: '', lastCheckAt: '' },
+  });
+  const result = await fixture.checker.checkForUpdates({ silent: true, force: true, interactive: false });
+  assert.deepEqual(result, { hasUpdate: true, current: '1.0.0', latest: '2.0.0' });
+  assert.equal(fixture.fetches(), 1);
+  assert.equal(fixture.messageBoxes.length, 0);
+  assert.equal(fixture.errorBoxes.length, 0);
+});
+
+test('skipVersion compares against the sole release metadata response', async t => {
+  const fixture = createVersionCheckerFixture(t, {
+    updater: { autoDownload: false, skipVersion: '1.9.0', lastCheckAt: '' },
+  });
+  const result = await fixture.checker.checkForUpdates({ silent: true });
+  assert.equal(result.hasUpdate, true);
+  assert.equal(fixture.fetches(), 1);
+  assert.equal(fixture.messageBoxes.length, 1);
+});
+
 test('checking for an update and skipping it keeps the check time and checkbox choice', async t => {
   const Module = require('node:module');
   const { Readable } = require('node:stream');
