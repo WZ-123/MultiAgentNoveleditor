@@ -5,17 +5,11 @@ const path = require('node:path');
 const https = require('node:https');
 const crypto = require('node:crypto');
 const { paths } = require('../store/paths');
+const { releaseArtifactExtension, releaseArtifactName, releaseArtifactNames } = require('../release/artifactName');
 
 function getPlatformAssetPattern() {
-  const platform = process.platform;
-  const arch = process.arch;
-  if (platform === 'darwin') {
-    return { ext: '.dmg', pattern: /\.dmg$/ };
-  }
-  if (platform === 'win32') {
-    return { ext: '.exe', pattern: /\.exe$/ };
-  }
-  return { ext: '.AppImage', pattern: /\.AppImage$/ };
+  const ext = releaseArtifactExtension(process.platform);
+  return { ext, pattern: new RegExp(`${ext.replace('.', '\\.')}$`) };
 }
 
 function ensureDir(dir) {
@@ -100,18 +94,31 @@ function streamToFile(url, filePath, redirectsLeft = 2) {
   });
 }
 
-async function downloadUpdate(release, version) {
-  const { pattern, ext } = getPlatformAssetPattern();
-  const asset = release.assets?.find((a) => pattern.test(a.name));
-  if (!asset) {
-    throw new Error(`未找到适用于当前平台 (${process.platform}) 的安装包`);
+function selectUpdateAsset(release, version, platform = process.platform, arch = process.arch) {
+  const [canonicalName, legacyName] = releaseArtifactNames(platform, arch, version);
+  const assets = Array.isArray(release?.assets) ? release.assets : [];
+  const canonicalMatches = assets.filter((asset) => asset.name === canonicalName);
+  if (canonicalMatches.length > 1) {
+    throw new Error(`无法唯一确定适用于当前平台 (${platform}-${arch}) 版本 ${version} 的安装包`);
   }
+  if (canonicalMatches.length === 1) return canonicalMatches[0];
+
+  const legacyMatches = assets.filter((asset) => asset.name === legacyName);
+  if (legacyMatches.length === 1) return legacyMatches[0];
+  if (legacyMatches.length > 1) {
+    throw new Error(`无法唯一确定适用于当前平台 (${platform}-${arch}) 版本 ${version} 的安装包`);
+  }
+  throw new Error(`未找到适用于当前平台 (${platform}-${arch}) 版本 ${version} 的安装包`);
+}
+
+async function downloadUpdate(release, version) {
+  const asset = selectUpdateAsset(release, version);
   if (!isAllowedDownloadHost(asset.browser_download_url || '')) {
     throw new Error('安装包下载地址不是可信的发布源');
   }
 
   const updateDir = ensureDir(path.join(paths().root, 'updates'));
-  const fileName = `MultiAgentNovelAssistant-${version}${ext}`;
+  const fileName = releaseArtifactName(process.platform, process.arch, version);
   const filePath = path.join(updateDir, fileName);
   const expectedSize = Number(asset.size) || 0;
   const expectedSha256 = await fetchExpectedSha256(release, asset.name).catch(() => null);
@@ -140,4 +147,4 @@ async function downloadUpdate(release, version) {
   return { downloaded: true, filePath };
 }
 
-module.exports = { downloadUpdate, getPlatformAssetPattern };
+module.exports = { downloadUpdate, getPlatformAssetPattern, selectUpdateAsset };

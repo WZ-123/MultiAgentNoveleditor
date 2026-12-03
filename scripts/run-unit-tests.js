@@ -9,6 +9,7 @@ const tests = [
   'test/code-quality-audit.test.js',
   'test/script-catalog.test.js',
   'test/codex-package-signature-regression.test.js',
+  'test/updater-download-manager.test.js',
   'test/codex-runtime-manifest.test.js',
   'test/runtime-provider-config.test.js',
   'test/action-beats.test.js',
