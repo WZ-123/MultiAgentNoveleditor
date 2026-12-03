@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const { loadReleasePublicConfig } = require('../release/publicConfig');
 const secrets = require('../store/secrets');
+const { createSerialQueue } = require('../store/serialQueue');
 const appConfig = require('../store/appConfig');
 const { verifySignedToken } = require('./jwtVerifier');
 const { appError, normalizeAppError, userMessage: appUserMessage } = require('../appError');
@@ -65,6 +66,7 @@ class SessionManager {
     this.access = null;
     this.prepared = false;
     this.preparePromise = null;
+    this.lifecycle = createSerialQueue();
   }
 
   async prepareSecureState() {
@@ -100,8 +102,16 @@ class SessionManager {
 
   async setAuthCode(value) {
     await this.prepareSecureState();
+    return this.lifecycle.run(() => this._setAuthCode(value));
+  }
+
+  async _setAuthCode(value) {
     const authCode = String(value || '').trim();
     if (!authCode) throw stableError('no_auth_code', userMessage('no_auth_code'));
+    const current = await this.secrets.getSecretStatus(AUTH_CODE_SECRET);
+    if (current.readable && current.value === authCode) return true;
+    await this.secrets.deleteSecret(OFFLINE_LEASE_SECRET);
+    this.access = null;
     await this.secrets.setSecret(AUTH_CODE_SECRET, authCode);
     return true;
   }
@@ -150,14 +160,29 @@ class SessionManager {
 
   async exchange(options = {}) {
     await this.prepareSecureState();
-    if (options.authCode) await this.setAuthCode(options.authCode);
+    return this.lifecycle.run(() => this._exchange(options));
+  }
+
+  async _exchange(options = {}) {
+    const controller = new AbortController();
+    const throwIfCancelled = () => {
+      if (!controller.signal.aborted && !options.signal?.aborted) return;
+      const error = new Error('Session exchange cancelled');
+      error.name = 'AbortError';
+      throw appError(error, { domain: 'relay', phase: 'auth_exchange' });
+    };
+    throwIfCancelled();
+    if (options.authCode) await this._setAuthCode(options.authCode);
     const authCodeStatus = await this.secrets.getSecretStatus(AUTH_CODE_SECRET);
     if (!authCodeStatus.readable) throw stableError('no_auth_code', userMessage('no_auth_code'));
     const installationId = await this.ensureInstallationId();
     const config = await this.getReleaseConfig();
-    const controller = new AbortController();
+    const abort = () => controller.abort();
+    if (options.signal?.aborted) abort();
+    else options.signal?.addEventListener('abort', abort, { once: true });
     const timeout = setTimeout(() => controller.abort(), this.exchangeTimeoutMs);
     let response;
+    let data;
     try {
       response = await this.fetch(`${config.relayBaseUrl}/api/v2/session/exchange`, {
         method: 'POST',
@@ -170,12 +195,14 @@ class SessionManager {
           platform: this.getPlatform(),
         }),
       });
+      data = await response.json().catch(() => ({}));
     } catch (error) {
       throw appError(error, { domain: 'relay', phase: 'auth_exchange' });
     } finally {
       clearTimeout(timeout);
+      options.signal?.removeEventListener('abort', abort);
     }
-    const data = await response.json().catch(() => ({}));
+    throwIfCancelled();
     if (!response.ok) {
       const code = String(data.code || (response.status === 426 ? 'upgrade_required' : response.status === 429 ? 'auth_rate_limited' : 'relay_response_invalid'));
       throw appError({ code }, { domain: 'auth', phase: 'auth_exchange', httpStatus: response.status, message: userMessage(code, data.details) });
@@ -196,6 +223,7 @@ class SessionManager {
       requiredScope: 'license:verify',
       installationId,
     });
+    throwIfCancelled();
     await this.secrets.setSecret(OFFLINE_LEASE_SECRET, data.offlineLease);
     this.access = { token: data.accessToken, claims: accessClaims };
     await this._markVerified('verified');
@@ -209,6 +237,10 @@ class SessionManager {
     if (!options.forceOnline && process.env.MANA_FORCE_AUTH !== '1' && isDev && !isPackaged) {
       return { valid: true, skipped: true, reason: 'dev_mode' };
     }
+    return this.lifecycle.run(() => this._verifyLicense(options));
+  }
+
+  async _verifyLicense(options = {}) {
     try {
       await this.prepareSecureState();
       const config = await this.getReleaseConfig();
@@ -220,7 +252,7 @@ class SessionManager {
           return { valid: true, cached: true, offlineLeaseExpiresAt: new Date(offline.claims.exp * 1000).toISOString() };
         }
       }
-      return await this.exchange();
+      return await this._exchange();
     } catch (error) {
       let config;
       let installationId;
@@ -241,14 +273,16 @@ class SessionManager {
   }
 
   async getAccessToken(scope, options = {}) {
-    await this.prepareSecureState();
-    const nowSeconds = Math.floor(this.now() / 1000);
-    if (!options.forceRefresh && this.access?.claims?.exp > nowSeconds + 60 && this.access.claims.scope?.includes(scope)) {
-      return this.access.token;
-    }
-    const result = await this.exchange();
-    if (!this.access?.claims?.scope?.includes(scope)) throw stableError('insufficient_scope', '当前设备令牌不允许此操作。');
-    return result.accessToken;
+    return this.lifecycle.run(async () => {
+      await this.prepareSecureState();
+      const nowSeconds = Math.floor(this.now() / 1000);
+      if (!options.forceRefresh && this.access?.claims?.exp > nowSeconds + 60 && this.access.claims.scope?.includes(scope)) {
+        return this.access.token;
+      }
+      const result = await this._exchange();
+      if (!this.access?.claims?.scope?.includes(scope)) throw stableError('insufficient_scope', '当前设备令牌不允许此操作。');
+      return result.accessToken;
+    });
   }
 
   clearAccessToken() { this.access = null; }

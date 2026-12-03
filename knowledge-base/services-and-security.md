@@ -36,6 +36,7 @@ Relay 的 Cloudflare / SCF 入口位于 [relay-worker](../relay-worker)，共享
 - `appConfig.save` 的读-改-写经队列串行化，并发保存不再触发 `storage_readback_mismatch` 或丢失补丁。
 - 更新下载校验目标 URL 必须指向 github.com/githubusercontent.com，重定向响应检查状态码并有超时；缓存包仅在大小与发布元数据一致（发布方提供 `<asset>.sha256` 时再校验哈希）时才跳过重新下载；`shell.openExternal` 只放行 http(s) URL。发布流水线当前不产出校验和文件，哈希校验处于"有则验"状态。
 - 离线许可租约额外校验本机时钟未回拨到最近一次成功验证之前（appConfig `license.lastAuthAt`），回拨后必须重新在线验证。
+- 重复设置相同授权码保留内存访问令牌和有效离线租约。换码时先删除旧离线租约，再清除内存令牌并写新码。删除失败时保留旧状态，写码失败时旧码可重试。
 - Relay 上游（飞书）终态错误以 `upstream_terminal` 返回客户端并直接落 `failed_terminal`，不再按 500 指数退避重试；409 映射为 `request_in_progress` 可重试；同一幂等键携带不同请求体返回 409 `idempotency_key_reused`，不再静默返回缓存结果。
 - `appConfig` 的 `feishuSync` 只保留 enabled/endpointProfile/relayUrl/relayApiKey；旧直连字段（appId/appSecret/appToken/tableId）在保存与加载时剥离，凭据只存 secrets。
 

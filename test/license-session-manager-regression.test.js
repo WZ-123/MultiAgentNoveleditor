@@ -10,6 +10,12 @@ const {
   SessionManager,
 } = require('../src/main/license/sessionManager');
 
+function deferred() {
+  let resolve;
+  const promise = new Promise((resolvePromise) => { resolve = resolvePromise; });
+  return { promise, resolve };
+}
+
 async function run() {
   const previousForceAuth = process.env.MANA_FORCE_AUTH;
   process.env.MANA_FORCE_AUTH = '1';
@@ -29,7 +35,7 @@ async function run() {
     env,
     now: () => now,
     handlers: {
-      exchangeLicense: async ({ authCode }) => authCode === 'valid-code'
+      exchangeLicense: async ({ authCode }) => ['valid-code', 'replacement-code'].includes(authCode)
         ? { valid: true, deviceCount: 1, maxDevices: 5, expiresAt: '2026-09-01T00:00:00.000Z' }
         : { valid: false, reason: 'invalid_code' },
       uploadFeedback: async () => ({ fileToken: 'unused' }),
@@ -44,6 +50,7 @@ async function run() {
       return { value, present: Boolean(value), readable: Boolean(value), issue: value ? null : 'missing', revision: value ? 1 : 0 };
     },
     async setSecret(id, value) { records.set(id, String(value)); return id; },
+    async deleteSecret(id) { records.delete(id); },
   };
   let clearedLegacy = false;
   const fakeConfig = {
@@ -60,10 +67,35 @@ async function run() {
   };
   let exchanges = 0;
   let networkDown = false;
+  let heldExchange = null;
+  let heldBody = null;
   const fakeFetch = async (url, options) => {
     if (networkDown) throw new Error('simulated offline');
     assert.equal(url, `${relayBaseUrl}/api/v2/session/exchange`);
     exchanges += 1;
+    const hold = heldExchange;
+    heldExchange = null;
+    if (hold) {
+      hold.started.resolve();
+      await hold.release.promise;
+    }
+    const bodyHold = heldBody;
+    heldBody = null;
+    if (bodyHold) {
+      return {
+        ok: true,
+        status: 200,
+        json: () => new Promise((resolve, reject) => {
+          bodyHold.started.resolve();
+          const onAbort = () => reject(options.signal.reason);
+          options.signal.addEventListener('abort', onAbort, { once: true });
+          bodyHold.release.promise.then(() => {
+            options.signal.removeEventListener('abort', onAbort);
+            reject(new Error('held body released by test'));
+          });
+        }),
+      };
+    }
     const result = await route({
       method: options.method,
       path: '/api/v2/session/exchange',
@@ -112,6 +144,85 @@ async function run() {
   const recovered = await manager.verifyLicense({ forceOnline: true });
   assert.equal(recovered.valid, true);
   assert.equal(exchanges, 2);
+
+  const staleHold = { started: deferred(), release: deferred() };
+  heldExchange = staleHold;
+  const staleExchange = manager.getAccessToken('feedback:submit', { forceRefresh: true });
+  await staleHold.started.promise;
+  const replacement = manager.setAuthCode('replacement-code');
+  staleHold.release.resolve();
+  await staleExchange;
+  await replacement;
+  assert.equal(records.get(AUTH_CODE_SECRET), 'replacement-code');
+  assert.equal(manager.access, null, 'late exchange must not restore the replaced access token');
+  assert.equal(records.has(OFFLINE_LEASE_SECRET), false, 'replacement must not retain the previous license lease');
+
+  const replaced = await manager.exchange();
+  assert.equal(replaced.valid, true);
+  assert.equal(manager.access.token, replaced.accessToken);
+  assert.equal(records.get(OFFLINE_LEASE_SECRET), replaced.offlineLease);
+  const accessSubject = JSON.parse(Buffer.from(replaced.accessToken.split('.')[1], 'base64url').toString('utf8')).sub;
+  const leaseClaims = JSON.parse(Buffer.from(replaced.offlineLease.split('.')[1], 'base64url').toString('utf8'));
+  assert.equal(accessSubject, leaseClaims.sub);
+
+  const cancelledHold = { started: deferred(), release: deferred() };
+  heldExchange = cancelledHold;
+  const controller = new AbortController();
+  const cancelledExchange = manager.exchange({ signal: controller.signal });
+  await cancelledHold.started.promise;
+  controller.abort();
+  cancelledHold.release.resolve();
+  await assert.rejects(cancelledExchange, (error) => {
+    assert.equal(error.code, 'relay_timeout');
+    return true;
+  });
+  assert.equal(manager.access.token, replaced.accessToken);
+  assert.equal(records.get(OFFLINE_LEASE_SECRET), replaced.offlineLease);
+
+  const bodyHold = { started: deferred(), release: deferred() };
+  heldBody = bodyHold;
+  const bodyController = new AbortController();
+  const bodyExchange = manager.exchange({ signal: bodyController.signal });
+  await bodyHold.started.promise;
+  bodyController.abort();
+  const bodyOutcome = await Promise.race([
+    bodyExchange.then(
+      () => ({ status: 'resolved' }),
+      (error) => ({ status: 'rejected', error }),
+    ),
+    new Promise((resolve) => setTimeout(() => resolve({ status: 'stalled' }), 100)),
+  ]);
+  const continuedAfterBodyAbort = manager.exchange();
+  bodyHold.release.resolve();
+  await bodyExchange.catch(() => {});
+  assert.equal(bodyOutcome.status, 'rejected', 'cancelling response body reading must release the exchange');
+  assert.equal(bodyOutcome.error.code, 'relay_timeout');
+  const continued = await continuedAfterBodyAbort;
+  assert.equal(continued.valid, true, 'the serial queue must continue after body cancellation');
+  const continuedLeaseClaims = JSON.parse(Buffer.from(continued.offlineLease.split('.')[1], 'base64url').toString('utf8'));
+
+  const preCancelledController = new AbortController();
+  preCancelledController.abort();
+  await assert.rejects(manager.exchange({ authCode: 'cancelled-code', signal: preCancelledController.signal }), (error) => {
+    assert.equal(error.code, 'relay_timeout');
+    return true;
+  });
+  assert.equal(records.get(AUTH_CODE_SECRET), 'replacement-code');
+  assert.equal(manager.access.token, continued.accessToken);
+  assert.equal(records.get(OFFLINE_LEASE_SECRET), continued.offlineLease);
+
+  networkDown = true;
+  await assert.rejects(manager.exchange({ authCode: 'replacement-code' }), (error) => {
+    assert.equal(error.code, 'relay_unreachable');
+    return true;
+  });
+  assert.equal(records.get(OFFLINE_LEASE_SECRET), continued.offlineLease);
+  const temporaryOffline = await manager.verifyLicense({ forceOnline: true });
+  assert.equal(temporaryOffline.valid, true);
+  assert.equal(temporaryOffline.offline, true);
+  assert.equal(temporaryOffline.offlineLeaseExpiresAt, new Date(continuedLeaseClaims.exp * 1000).toISOString());
+  assert.equal(manager.access.token, continued.accessToken);
+  networkDown = false;
 
   if (previousForceAuth == null) delete process.env.MANA_FORCE_AUTH;
   else process.env.MANA_FORCE_AUTH = previousForceAuth;

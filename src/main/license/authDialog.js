@@ -40,6 +40,7 @@ function showAuthDialog() {
     try { ipcMain.removeHandler(VERIFY_CHANNEL); } catch {}
     try { ipcMain.removeAllListeners(QUIT_CHANNEL); } catch {}
     const win = createAuthDialog();
+    const exchangeController = new AbortController();
     let settled = false;
 
     function isTrusted(event) {
@@ -51,6 +52,7 @@ function showAuthDialog() {
     function finish(callback, value) {
       if (settled) return;
       settled = true;
+      exchangeController.abort();
       try { ipcMain.removeHandler(VERIFY_CHANNEL); } catch {}
       try { ipcMain.removeAllListeners(QUIT_CHANNEL); } catch {}
       callback(value);
@@ -60,7 +62,7 @@ function showAuthDialog() {
       if (!isTrusted(event)) return { valid: false, reason: 'tool_scope_denied', message: '授权窗口来源无效。' };
       const authCode = String(payload.authCode || '').trim();
       if (!authCode || authCode.length > 256) return { valid: false, reason: 'invalid_request', message: '请输入有效授权码。' };
-      const result = await getSessionManager().exchange({ authCode }).catch((error) => {
+      const result = await getSessionManager().exchange({ authCode, signal: exchangeController.signal }).catch((error) => {
         const normalized = normalizeAppError(error, { domain: 'auth', phase: 'auth_dialog' });
         return { valid: false, reason: normalized.code, message: normalized.message, error: normalized };
       });
