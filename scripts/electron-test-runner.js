@@ -26,15 +26,59 @@ function terminateProcessTree(child, signal = 'SIGTERM') {
   }
 }
 
-function parseMarkers(output) {
-  const lines = String(output || '').split(/\r?\n/u);
+const MAX_MARKER_LINE_LENGTH = 64 * 1024;
+const MAX_MARKERS_PER_KIND = 256;
+
+function createMarkerScanner(onLine = () => {}, sharedMarkers) {
+  const markers = sharedMarkers || { passed: [], failed: [], summaries: [], done: false, screenshots: [] };
+  let pendingLine = '';
+  let nonWhitespaceTail = false;
+
+  function inspectLine(rawLine, hasNonWhitespaceTail = false) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    let marker = false;
+    for (const [prefix, key] of [['TEST_PASS', 'passed'], ['TEST_FAIL', 'failed'], ['TEST_SUMMARY', 'summaries'], ['TEST_SCREENSHOT', 'screenshots']]) {
+      if (!line.startsWith(prefix)) continue;
+      marker = true;
+      if (markers[key].length < MAX_MARKERS_PER_KIND) markers[key].push(line.slice(prefix.length).trim());
+    }
+    if (!hasNonWhitespaceTail && line.trim() === 'TEST_DONE') {
+      marker = true;
+      markers.done = true;
+    }
+    onLine({ marker, terminal: markers.done || line.startsWith('TEST_SUMMARY') });
+  }
+
+  function append(text) {
+    let offset = 0;
+    while (offset < text.length) {
+      const newline = text.indexOf('\n', offset);
+      const end = newline === -1 ? text.length : newline;
+      const remaining = MAX_MARKER_LINE_LENGTH - pendingLine.length;
+      const keptEnd = Math.min(end, offset + remaining);
+      if (remaining > 0) pendingLine += text.slice(offset, keptEnd);
+      if (keptEnd < end && /\S/u.test(text.slice(keptEnd, end))) nonWhitespaceTail = true;
+      if (newline !== -1) {
+        inspectLine(pendingLine, nonWhitespaceTail);
+        pendingLine = '';
+        nonWhitespaceTail = false;
+      }
+      offset = newline === -1 ? text.length : newline + 1;
+    }
+  }
+
   return {
-    passed: lines.filter((line) => line.startsWith('TEST_PASS')).map((line) => line.slice('TEST_PASS'.length).trim()),
-    failed: lines.filter((line) => line.startsWith('TEST_FAIL')).map((line) => line.slice('TEST_FAIL'.length).trim()),
-    summaries: lines.filter((line) => line.startsWith('TEST_SUMMARY')).map((line) => line.slice('TEST_SUMMARY'.length).trim()),
-    done: lines.some((line) => line.trim() === 'TEST_DONE'),
-    screenshots: lines.filter((line) => line.startsWith('TEST_SCREENSHOT')).map((line) => line.slice('TEST_SCREENSHOT'.length).trim()),
+    markers,
+    append,
+    finish() { if (pendingLine) inspectLine(pendingLine, nonWhitespaceTail); },
   };
+}
+
+function parseMarkers(output) {
+  const scanner = createMarkerScanner();
+  scanner.append(String(output || ''));
+  scanner.finish();
+  return scanner.markers;
 }
 
 async function runManagedCase(options = {}) {
@@ -67,53 +111,75 @@ async function runManagedCase(options = {}) {
     detached: process.platform !== 'win32',
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  let output = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
   let phase = 'startup';
   let timedOut = false;
   let settled = false;
   let teardownTimer = null;
+  let logBackpressure = false;
   const startupTimeoutMs = Math.max(100, Number(options.startupTimeoutMs) || 45_000);
   const testTimeoutMs = Math.max(100, Number(options.testTimeoutMs) || 180_000);
   const teardownTimeoutMs = Math.max(100, Number(options.teardownTimeoutMs) || 10_000);
 
-  const append = (chunk) => {
-    const text = chunk.toString('utf8');
-    output += text;
-    log.write(text);
-    if (phase === 'startup' && /TEST_(?:PASS|FAIL|SUMMARY|DONE|SCREENSHOT)/u.test(output)) {
+  const onMarkerLine = ({ marker, terminal }) => {
+    if (phase === 'startup' && marker) {
       phase = 'test';
       clearTimeout(activeTimer);
       activeTimer = setTimeout(() => timeout('test'), testTimeoutMs);
     }
-    if (phase === 'test' && (/^TEST_DONE\s*$/mu.test(output) || /^TEST_SUMMARY\s+/mu.test(output))) {
+    if (phase === 'test' && terminal) {
       phase = 'teardown';
       clearTimeout(activeTimer);
       if (!teardownTimer) teardownTimer = setTimeout(() => timeout('teardown'), teardownTimeoutMs);
     }
   };
-  child.stdout.on('data', append);
-  child.stderr.on('data', append);
+  const stdoutScanner = createMarkerScanner(onMarkerLine);
+  const stderrScanner = createMarkerScanner(onMarkerLine, stdoutScanner.markers);
+  const writeLog = (text) => {
+    if (!text) return;
+    if (log.write(text) || logBackpressure) return;
+    logBackpressure = true;
+    child.stdout.pause();
+    child.stderr.pause();
+    log.once('drain', () => {
+      logBackpressure = false;
+      child.stdout.resume();
+      child.stderr.resume();
+    });
+  };
+  child.stdout.on('data', (text) => {
+    stdoutScanner.append(text);
+    writeLog(text);
+  });
+  child.stderr.on('data', (text) => {
+    stderrScanner.append(text);
+    writeLog(text);
+  });
 
   const timeout = (timeoutPhase) => {
     if (settled) return;
     timedOut = true;
     phase = timeoutPhase;
-    log.write(`\nTEST_RUNNER_TIMEOUT phase=${timeoutPhase} diagnosticId=${diagnosticId}\n`);
+    writeLog(`\nTEST_RUNNER_TIMEOUT phase=${timeoutPhase} diagnosticId=${diagnosticId}\n`);
     terminateProcessTree(child, 'SIGTERM');
     setTimeout(() => terminateProcessTree(child, 'SIGKILL'), 2_000).unref();
   };
   let activeTimer = setTimeout(() => timeout('startup'), startupTimeoutMs);
 
   const result = await new Promise((resolve) => {
-    child.once('error', (error) => resolve({ exitCode: null, signal: null, spawnError: error }));
-    child.once('exit', (exitCode, signal) => resolve({ exitCode, signal, spawnError: null }));
+    let spawnError = null;
+    child.once('error', (error) => { spawnError = error; });
+    child.once('close', (exitCode, signal) => resolve({ exitCode, signal, spawnError }));
   });
+  stdoutScanner.finish();
+  stderrScanner.finish();
   settled = true;
   clearTimeout(activeTimer);
   if (teardownTimer) clearTimeout(teardownTimer);
   await new Promise((resolve) => log.end(resolve));
 
-  const markers = parseMarkers(output);
+  const markers = stdoutScanner.markers;
   const terminalMarker = markers.done || markers.summaries.length > 0;
   const ok = !timedOut
     && !result.spawnError
