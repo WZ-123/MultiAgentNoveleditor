@@ -61,3 +61,34 @@ if (mode === 'backpressure') {
   console.log('TEST_PASS backpressure');
   console.log('TEST_DONE');
 }
+if (mode === 'local-secret') {
+  const assert = require('node:assert/strict');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  (async () => {
+    const protectedRoot = process.env.MANA_TEST_PROTECTED_USER_DATA_ROOT;
+    const isolatedRoot = process.env.MANA_USER_DATA_ROOT;
+    assert.ok(protectedRoot, 'the fixture requires a protected pre-existing user directory');
+    assert.equal(isolatedRoot, process.env.MANA_TEST_EXPECTED_USER_DATA_ROOT, 'the managed runner replaces the inherited user directory');
+    assert.notEqual(isolatedRoot, protectedRoot);
+    assert.equal(process.env.MANA_AUTOMATED_TEST, '1');
+    assert.equal(process.env.NODE_ENV, 'test');
+
+    const secrets = require('../../src/main/store/secrets');
+    assert.equal(secrets.automatedTestStorageEnabled(), true);
+    assert.equal(secrets.isAvailable(), true, 'local credential storage must not depend on an OS credential service');
+    await secrets.setSecret('test:e2e-provider', 'fixture-only');
+    const status = await secrets.getSecretStatus('test:e2e-provider');
+    assert.equal(status.readable, true);
+    assert.equal(status.value, 'fixture-only');
+    const stored = JSON.parse(fs.readFileSync(path.join(isolatedRoot, 'secrets.json'), 'utf8'));
+    assert.equal(stored.records['test:e2e-provider'].localOnly, true);
+    assert.equal(fs.existsSync(path.join(protectedRoot, 'secrets.json')), false);
+    console.log('TEST_PASS local-secret-isolation');
+    console.log('TEST_DONE');
+  })().catch((error) => {
+    console.error(`TEST_FAIL local-secret-isolation: ${error.stack || error}`);
+    console.log('TEST_DONE');
+    process.exitCode = 1;
+  });
+}

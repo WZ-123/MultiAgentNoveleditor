@@ -30,7 +30,7 @@ const electron = {
 Module._load = function load(request, parent, isMain) {
   if (request === 'electron') return electron;
   if (request === './src/main/index.js' && parent?.filename === mainPath) {
-    console.log(`SYNTHETIC_BEFORE_BACKEND uncaught=${process.listenerCount('uncaughtException')} rejection=${process.listenerCount('unhandledRejection')}`);
+    console.log(`SYNTHETIC_BEFORE_BACKEND uncaught=${process.listenerCount('uncaughtException')} rejection=${process.listenerCount('unhandledRejection')} automated=${process.env.MANA_AUTOMATED_TEST === '1' ? 1 : 0}`);
     if (mode.endsWith('-sync')) throw new ReferenceError('getPlatformAssetPattern is not defined');
     if (mode.endsWith('-exception')) {
       setImmediate(() => { throw new Error('synthetic asynchronous startup failure'); });

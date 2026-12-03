@@ -28,7 +28,7 @@ for (const testCase of cases) {
     assert.equal(result.status === 0, false, `${testCase.mode} must fail`);
     assert.equal(output.includes('getPlatformAssetPattern is not defined') || !testCase.mode.endsWith('-sync'), true, `${testCase.mode} preserves the original failure`);
     assert.equal(output.includes('SYNTHETIC_ERROR_BOX'), false, `${testCase.mode} must not show a synthetic error box`);
-    assert.equal(output.includes(`SYNTHETIC_BEFORE_BACKEND uncaught=${testCase.automated ? 1 : 0} rejection=${testCase.automated ? 1 : 0}`), true, `${testCase.mode} protection boundary`);
+    assert.equal(output.includes(`SYNTHETIC_BEFORE_BACKEND uncaught=${testCase.automated ? 1 : 0} rejection=${testCase.automated ? 1 : 0} automated=${testCase.automated || testCase.managed ? 1 : 0}`), true, `${testCase.mode} protection boundary`);
     assert.equal(output.includes(`TEST_FAIL main_${testCase.failure || ''}`), testCase.automated, `${testCase.mode} TEST_FAIL contract`);
     assert.equal(output.includes('SYNTHETIC_APP_EXIT 1'), testCase.automated, `${testCase.mode} app.exit contract`);
     if (testCase.automated) assert.equal(output.includes(testCase.message), true, `${testCase.mode} asynchronous error detail`);

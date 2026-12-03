@@ -29,6 +29,17 @@ try {
   spawnMock.mock.restore();
 }
 
+const unitSpawnMock = mock.method(childProcess, 'spawnSync', () => ({ status: 0 }));
+try {
+  require('../scripts/run-unit-tests');
+  const unitTests = unitSpawnMock.mock.calls.map(call => call.arguments[1][0]);
+  for (const filename of ['test/electron-e2e-local-secret-regression.test.js', 'test/license-session-manager-regression.test.js', 'test/release-public-config-regression.test.js']) {
+    assert.equal(unitTests.filter(test => test === filename).length, 1, `${filename} is registered once in the main unit suite`);
+  }
+} finally {
+  unitSpawnMock.mock.restore();
+}
+
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'mana-script-catalog-'));
 try {
   const fixtureScripts = path.join(temporary, 'scripts');

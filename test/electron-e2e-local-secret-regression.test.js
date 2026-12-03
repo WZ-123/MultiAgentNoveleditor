@@ -4,42 +4,42 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { runManagedCase } = require('../scripts/electron-test-runner');
+
+const fixture = path.join(__dirname, 'fixtures/electron-runner-child.js');
 
 async function run() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mana-e2e-local-secret-'));
-  const previous = {
-    root: process.env.MANA_USER_DATA_ROOT,
-    automated: process.env.MANA_AUTOMATED_TEST,
-    nodeEnv: process.env.NODE_ENV,
-  };
-  process.env.MANA_USER_DATA_ROOT = root;
-  process.env.MANA_AUTOMATED_TEST = '1';
-  process.env.NODE_ENV = 'test';
-  const secrets = require('../src/main/store/secrets');
+  const protectedRoot = path.join(root, 'protected-user-data');
+  const caseRoot = path.join(root, 'managed-case');
+  const artifactRoot = path.join(root, 'artifacts');
+  const previousRoot = process.env.MANA_USER_DATA_ROOT;
+  fs.mkdirSync(protectedRoot, { recursive: true });
+  fs.writeFileSync(path.join(protectedRoot, 'sentinel.txt'), 'do-not-change', { mode: 0o600 });
+  process.env.MANA_USER_DATA_ROOT = protectedRoot;
   try {
-    assert.equal(secrets.automatedTestStorageEnabled(), true);
-    assert.equal(secrets.isAvailable(), true, 'local credential storage must not depend on an OS credential service');
-    await secrets.setSecret('test:e2e-provider', 'fixture-only');
-    const status = await secrets.getSecretStatus('test:e2e-provider');
-    assert.equal(status.readable, true);
-    assert.equal(status.value, 'fixture-only');
-    const stored = JSON.parse(fs.readFileSync(path.join(root, 'secrets.json'), 'utf8'));
-    assert.equal(stored.records['test:e2e-provider'].localOnly, true);
-
-    const wrapper = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'run-codex-runtime-p4-ui-e2e.js'), 'utf8');
-    const runner = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'electron-test-runner.js'), 'utf8');
-    assert.match(wrapper, /runElectronCase/u, 'UI wrappers must delegate environment isolation to the unified runner');
-    assert.match(runner, /MANA_AUTOMATED_TEST:\s*'1'/u);
-    assert.match(runner, /NODE_ENV:\s*'test'/u);
-    const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-    const marker = main.indexOf("process.env.MANA_AUTOMATED_TEST = '1'");
-    const backendLoad = main.indexOf("require('./src/main/index.js')");
-    assert.ok(marker >= 0 && marker < backendLoad, 'all --test-* app entries must isolate test credentials before backend modules load');
+    const receipt = await runManagedCase({
+      label: 'local-secret-isolation',
+      executable: process.execPath,
+      args: [fixture, 'local-secret'],
+      tempRoot: caseRoot,
+      artifactRoot,
+      env: {
+        MANA_TEST_PROTECTED_USER_DATA_ROOT: protectedRoot,
+        MANA_TEST_EXPECTED_USER_DATA_ROOT: path.join(caseRoot, 'user-data'),
+      },
+    });
+    assert.equal(receipt.status, 'passed', receipt.message);
+    assert.deepEqual(receipt.markers.passed, ['local-secret-isolation']);
+    assert.equal(receipt.markers.done, true);
+    assert.equal(receipt.userDataRoot, path.join(caseRoot, 'user-data'));
+    assert.equal(fs.existsSync(caseRoot), false, 'successful managed cases remove their isolated temporary root');
+    assert.deepEqual(fs.readdirSync(protectedRoot), ['sentinel.txt'], 'the pre-existing user directory gains no credential files');
+    assert.equal(fs.readFileSync(path.join(protectedRoot, 'sentinel.txt'), 'utf8'), 'do-not-change');
     console.log('TEST_PASS electron-e2e-local-secret-regression');
   } finally {
-    for (const [key, value] of Object.entries({ MANA_USER_DATA_ROOT: previous.root, MANA_AUTOMATED_TEST: previous.automated, NODE_ENV: previous.nodeEnv })) {
-      if (value == null) delete process.env[key]; else process.env[key] = value;
-    }
+    if (previousRoot == null) delete process.env.MANA_USER_DATA_ROOT;
+    else process.env.MANA_USER_DATA_ROOT = previousRoot;
     fs.rmSync(root, { recursive: true, force: true });
   }
 }
