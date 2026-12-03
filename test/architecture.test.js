@@ -99,6 +99,35 @@ try {
   fs.rmSync(root, { recursive: true, force: true });
 }
 
+const qualityRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mana-architecture-quality-'));
+try {
+  const sources = {
+    'package.json': JSON.stringify({ dependencies: {} }),
+    'main.js': '',
+    'preload.js': '',
+    'mcp-server-entry.js': '',
+    'src/domain/helper.js': 'export const helper = value => value;',
+    'src/domain/unused.js': "import { helper } from './helper.js';\nexport const value = 1;",
+  };
+  for (const [file, content] of Object.entries(sources)) {
+    const target = path.join(qualityRoot, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, content);
+  }
+  assert.deepEqual(checkArchitecture(qualityRoot), {
+    files: 5,
+    edges: 1,
+    cycles: [],
+    errors: ['[UNUSED_IMPORT] domain/unused.js:1 — imported "helper" is never used'],
+  });
+} finally {
+  fs.rmSync(qualityRoot, { recursive: true, force: true });
+}
+assert.ok(
+  require.cache[path.join(__dirname, 'code-quality-audit.js')] === undefined,
+  'architecture composition must not load the test CLI',
+);
+
 const { files, edges, cycles, errors } = checkArchitecture();
 assert.deepEqual(errors, [], errors.join('\n'));
 console.log(`Architecture verified across ${files} modules and ${edges} local imports. Cyclic edges: ${cycles.length}.`);

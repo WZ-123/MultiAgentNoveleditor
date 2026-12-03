@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { parse } = require('espree');
-const { auditSource } = require('./code-quality-audit');
+const { auditSource } = require('../scripts/code-quality-audit');
 
 test('moving dataTabLabel below the actual editorTabs initialization reintroduces the historical error', () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/App.jsx'), 'utf8');

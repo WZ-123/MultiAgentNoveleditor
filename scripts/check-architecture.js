@@ -180,14 +180,20 @@ function cyclicEdges(graph) {
   return result.sort();
 }
 
-function checkArchitecture() {
-  const { graph, violations } = buildGraph();
+function checkArchitecture(directory = projectRoot) {
+  const { graph, violations } = buildGraph(directory);
   const cycles = cyclicEdges(graph);
+  const { auditTree } = require('./code-quality-audit');
+  const qualityIssues = auditTree(directory);
   return {
     files: graph.size,
     edges: [...graph.values()].reduce((n, deps) => n + deps.size, 0),
     cycles,
-    errors: [...violations, ...cycles.map(edge => 'Cyclic dependency: ' + edge)],
+    errors: [
+      ...violations,
+      ...cycles.map(edge => 'Cyclic dependency: ' + edge),
+      ...qualityIssues.map(issue => `[${issue.type}] ${issue.file}:${issue.line} — ${issue.message}`),
+    ],
   };
 }
 
