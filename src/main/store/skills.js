@@ -123,14 +123,45 @@ async function migrateLegacyNow() {
   await writeJson(marker, { schemaVersion: 1, marker: 'codex-native-v1', migratedAt: new Date().toISOString(), migrated: migrated.map((item) => ({ name: item.name, source: item.source })) }, { mode: 0o600 });
 }
 async function migrateLegacy() { return transactions.exclusive(root(), migrateLegacyNow); }
+async function readBody(file, name) {
+  try { return await fsp.readFile(file, 'utf8'); }
+  catch (error) {
+    const failure = new Error(`无法读取 Skill 正文：${name}（${error.message}）`, { cause: error });
+    failure.code = error.code;
+    throw failure;
+  }
+}
+async function readRecord(record, file, tolerant = false) {
+  try { return { ...record, content: await readBody(file, record.name) }; }
+  catch (error) {
+    if (!tolerant) throw error;
+    return { ...record, contentError: error.message };
+  }
+}
+function readBuiltin(name, tolerant = false) {
+  return readRecord({ id: name, name, description: name, enabled: true, builtIn: true }, path.join(builtinRoot(), name, 'SKILL.md'), tolerant);
+}
+function readCustom(entry, tolerant = false) {
+  return readRecord({ id: entry.name, ...entry }, path.join(root(), entry.name, 'SKILL.md'), tolerant);
+}
 async function listSkills() {
   await migrateLegacy();
-  const index = await loadIndex();
-  const builtins = await Promise.all(BUILTIN_NAMES.map(async (name) => ({ id: name, name, description: name, enabled: true, builtIn: true, content: await fsp.readFile(path.join(builtinRoot(), name, 'SKILL.md'), 'utf8') })));
-  const custom = await Promise.all((index.skills || []).map(async (entry) => ({ id: entry.name, ...entry, content: await fsp.readFile(path.join(root(), entry.name, 'SKILL.md'), 'utf8').catch(() => '') })));
-  return [...builtins, ...custom];
+  return transactions.exclusive(root(), async () => {
+    const index = await loadIndex();
+    const builtins = await Promise.all(BUILTIN_NAMES.map(name => readBuiltin(name, true)));
+    const custom = await Promise.all((index.skills || []).map(entry => readCustom(entry, true)));
+    return [...builtins, ...custom];
+  });
 }
-async function getSkill(id) { return (await listSkills()).find((skill) => skill.id === id || skill.name === id) || null; }
+async function getSkill(id) {
+  await migrateLegacy();
+  return transactions.exclusive(root(), async () => {
+    if (BUILTIN_NAMES.includes(id)) return readBuiltin(id);
+    const index = await loadIndex();
+    const entry = (index.skills || []).find(item => item.name === id || item.id === id);
+    return entry ? readCustom(entry) : null;
+  });
+}
 async function saveSkill(skill) {
   await migrateLegacy();
   return transactions.transaction(root(), async () => {

@@ -49,6 +49,17 @@ test('existing clients sync changed configuration, retry failures and preserve r
     await store.saveSkill({ ...skill, originalId: skill.id, content: 'edited' });
     await service._initializeProcessClient();
     assert.equal(calls.includes('skills/list'), true);
+    const file = path.join(root, 'codex-home/skills', skill.id, 'SKILL.md');
+    const valid = await fs.readFile(file, 'utf8');
+    await fs.rm(file);
+    await assert.rejects(service._initializeProcessClient(), /正文.*mana-user-sync|mana-user-sync.*正文/u);
+    await store.setSkillEnabled(skill.id, false);
+    await service._initializeProcessClient();
+    assert.equal(nativeSkills.find(s => s.name === skill.id).enabled, false);
+    await fs.writeFile(file, valid);
+    await store.setSkillEnabled(skill.id, true);
+    await service._initializeProcessClient();
+    assert.equal(nativeSkills.find(s => s.name === skill.id).enabled, true);
     calls = [];
     await store.deleteSkill(skill.id);
     await service._initializeProcessClient();
@@ -85,9 +96,16 @@ test('real App Server discovers valid YAML, updates existing client, removes del
     await assert.rejects(service._initializeProcessClient(), /Skill 原生/);
     await fs.writeFile(file, valid);
     await service._initializeProcessClient();
+    await store.setSkillEnabled(skill.id, false);
+    await fs.rm(file);
+    await service._initializeProcessClient();
+    assert.equal((await store.listSkills()).find(s => s.name === skill.id).enabled, false);
+    await fs.writeFile(file, valid);
+    await service._initializeProcessClient();
+    assert.equal((await list()).find(s => s.name === skill.id).enabled, false);
     await store.deleteSkill(skill.id);
     await service._initializeProcessClient();
     assert.equal((await list()).some(s => s.name === skill.id), false);
-    console.log('real App Server Skill discovery/enable/disable/edit/restart/error/retry/delete: passed');
+    console.log('real App Server Skill discovery/enable/disable/edit/restart/error/retry/disabled-missing/delete: passed');
   } finally { await service.dispose(); await fs.rm(root, { recursive: true, force: true }); }
 });

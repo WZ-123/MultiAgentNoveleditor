@@ -411,6 +411,8 @@ class CodexSessionService extends EventEmitter {
 
   async _syncSkillIsolation(client, force = false) {
     const skills = await skillsStore.listSkills();
+    const unreadable = skills.find(skill => skill.enabled !== false && skill.contentError);
+    if (unreadable) throw new Error(unreadable.contentError);
     const fingerprint = JSON.stringify(skills.map(({ name, enabled, content }) => [name, enabled !== false, content]));
     if (!force && this.skillSyncClient === client && this.skillSyncFingerprint === fingerprint) return;
     // Failed or partial synchronization must be retried even if the store is restored.
@@ -432,6 +434,7 @@ class CodexSessionService extends EventEmitter {
     assertLoaded(result);
     const discovered = groups.flatMap(group => group.skills || []);
     for (const skill of skills) {
+      if (skill.enabled === false && skill.contentError) continue;
       if (!discovered.some(item => item.name === skill.name && item.enabled === (skill.enabled !== false))) throw new Error(`Skill 原生同步未生效：${skill.name}`);
     }
     if (client.closed || client !== this.processManager.client) throw contractError('Codex App Server stopped during Skill sync', 'runtime_interrupted');

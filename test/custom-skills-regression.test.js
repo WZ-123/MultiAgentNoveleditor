@@ -60,3 +60,76 @@ test('migration preserves native entries when its marker is missing', () => isol
   const existing = await store.getSkill('mana-user-existing');
   assert.ok(existing); assert.equal(existing.content, content); assert.equal(existing.enabled, false);
 }));
+
+test('listSkills preserves healthy records and isolates an unreadable custom body', () => isolated(async root => {
+  const healthy = await store.saveSkill({ id: 'healthy-list', description: '健康条目', content: '正常正文' });
+  const broken = await store.saveSkill({ id: 'broken-list', content: '不能静默丢失' });
+  await fs.rm(path.join(root, 'codex-home/skills', broken.id, 'SKILL.md'));
+  const listed = await store.listSkills();
+  const healthyRecord = listed.find(skill => skill.id === healthy.id);
+  assert.equal(healthyRecord.description, '健康条目');
+  assert.match(healthyRecord.content, /正常正文/u);
+  assert.equal(healthyRecord.contentError, undefined);
+  const brokenRecord = listed.find(skill => skill.id === broken.id);
+  assert.equal(brokenRecord.enabled, true);
+  assert.equal(brokenRecord.content, undefined);
+  assert.match(brokenRecord.contentError, /正文/u);
+  assert.match(brokenRecord.contentError, /mana-user-broken-list/u);
+  await store.setSkillEnabled(broken.id, false);
+  assert.equal((await store.listSkills()).find(skill => skill.id === broken.id).enabled, false);
+  await store.deleteSkill(broken.id);
+  assert.equal((await store.listSkills()).some(skill => skill.id === broken.id), false);
+  assert.match((await store.getSkill(healthy.id)).content, /正常正文/u);
+}));
+
+test('targeted reads isolate unrelated damage and never export an unreadable body as empty', () => isolated(async root => {
+  const good = await store.saveSkill({ id: 'good', content: '正常正文' });
+  const empty = await store.saveSkill({ id: 'empty', content: '合法空正文将被外部清空' });
+  const broken = await store.saveSkill({ id: 'broken-single', content: '损坏正文' });
+  await fs.writeFile(path.join(root, 'codex-home/skills', empty.id, 'SKILL.md'), '');
+  await fs.rm(path.join(root, 'codex-home/skills', broken.id, 'SKILL.md'));
+
+  assert.match((await store.getSkill(good.id)).content, /正常正文/u);
+  assert.equal((await store.getSkill(empty.id)).content, '');
+  assert.ok((await store.getSkill(store.BUILTIN_NAMES[0])).content.length > 0);
+  assert.equal(await store.resolveEnabledSkillPath(good.id), await fs.realpath(path.join(root, 'codex-home/skills', good.id, 'SKILL.md')));
+  assert.equal(await store.resolveEnabledSkillPath(store.BUILTIN_NAMES[0]), await fs.realpath(await store.resolveEnabledSkillPath(store.BUILTIN_NAMES[0])));
+  await assert.rejects(store.getSkill(broken.id), /正文.*mana-user-broken-single|mana-user-broken-single.*正文/u);
+  await assert.rejects(store.exportSkill(broken.id), /正文.*mana-user-broken-single|mana-user-broken-single.*正文/u);
+  await assert.rejects(store.resolveEnabledSkillPath(broken.id), /正文.*mana-user-broken-single|mana-user-broken-single.*正文/u);
+}));
+
+test('listSkills reads metadata and bodies from one write-side snapshot', () => isolated(async root => {
+  const skill = await store.saveSkill({ id: 'snapshot', description: '旧说明', content: '旧正文' });
+  const file = path.join(root, 'codex-home/skills', skill.id, 'SKILL.md');
+  const originalRead = fs.readFile;
+  let pauseBody = true;
+  let notifyBodyRead;
+  const bodyRead = new Promise(resolve => { notifyBodyRead = resolve; });
+  let releaseBodyRead;
+  const bodyGate = new Promise(resolve => { releaseBodyRead = resolve; });
+  fs.readFile = async function (target, ...args) {
+    if (pauseBody && path.resolve(String(target)) === file) {
+      notifyBodyRead();
+      await bodyGate;
+    }
+    return originalRead.call(this, target, ...args);
+  };
+  try {
+    const listing = store.listSkills();
+    await bodyRead;
+    const saving = store.saveSkill({ ...skill, originalId: skill.id, description: '新说明', content: '新正文' });
+    await Promise.race([saving.catch(() => {}), new Promise(resolve => setTimeout(resolve, 100))]);
+    pauseBody = false;
+    releaseBodyRead();
+    const [listed] = await Promise.all([listing, saving]);
+    const snapshot = listed.find(item => item.id === skill.id);
+    assert.equal(snapshot.description, '旧说明');
+    assert.match(snapshot.content, /旧正文/u);
+    assert.doesNotMatch(snapshot.content, /新正文/u);
+  } finally {
+    pauseBody = false;
+    releaseBodyRead();
+    fs.readFile = originalRead;
+  }
+}));
