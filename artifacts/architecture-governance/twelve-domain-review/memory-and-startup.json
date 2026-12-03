@@ -1,0 +1,54 @@
+{
+  "source": "local macOS kernel and Kimi execution records",
+  "date": "2026-12-03",
+  "timeZone": "Asia/Shanghai",
+  "lowSwapKills": [
+    {
+      "time": "12:10:27",
+      "pid": 78594
+    },
+    {
+      "time": "12:13:06",
+      "pid": 80214
+    },
+    {
+      "time": "12:15:00",
+      "pid": 80932
+    }
+  ],
+  "observedRssKiB": {
+    "80932": 20971120
+  },
+  "actualArchitectureTest": {
+    "normalExit": 0,
+    "forcedFailureExit": 1,
+    "forcedFailureOutputBytes": 877,
+    "maxOldSpaceMiB": 192
+  },
+  "rpc": {
+    "completedRequests": 250000,
+    "beforeRetainedIds": 250000,
+    "afterRetainedIds": 256,
+    "pendingAfter": 0,
+    "afterCloseDataListeners": 0,
+    "afterCloseEndListeners": 0
+  },
+  "electronStartup": {
+    "injectedError": "ReferenceError: getPlatformAssetPattern is not defined",
+    "actualExit": 1,
+    "errorBoxCalls": 0,
+    "focusCalls": 0,
+    "windowsCreated": 0
+  },
+  "normalElectron": {
+    "flow": "custom-skills-ui",
+    "checks": 18,
+    "muted": true,
+    "sampledTreePeakRssMiB": 805
+  },
+  "runnerLog": {
+    "diskBytes": 33554461,
+    "beforeRunnerPeakRssKiB": 200080,
+    "afterRunnerPeakRssKiB": 60784
+  }
+}

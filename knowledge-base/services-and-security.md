@@ -36,11 +36,14 @@ Relay 的 Cloudflare / SCF 入口位于 [relay-worker](../relay-worker)，共享
 - `appConfig.save` 的读-改-写经队列串行化，并发保存不再触发 `storage_readback_mismatch` 或丢失补丁。
 - 更新下载校验目标 URL 必须指向 github.com/githubusercontent.com，重定向响应检查状态码并有超时；缓存包仅在大小与发布元数据一致（发布方提供 `<asset>.sha256` 时再校验哈希）时才跳过重新下载；`shell.openExternal` 只放行 http(s) URL。发布流水线当前不产出校验和文件，哈希校验处于"有则验"状态。
 - 离线许可租约额外校验本机时钟未回拨到最近一次成功验证之前（appConfig `license.lastAuthAt`），回拨后必须重新在线验证。
-- 重复设置相同授权码保留内存访问令牌和有效离线租约。换码时先删除旧离线租约，再清除内存令牌并写新码。删除失败时保留旧状态，写码失败时旧码可重试。
+- 重复设置相同授权码保留内存访问令牌和有效离线租约；同码在线重试失败后，许可验证仍可回退到该有效租约。换码时先删除旧离线租约，再清除内存令牌并写新码。删除失败时保留旧状态；写码失败时旧码保留、旧租约已删除，重启后可重试换码。
+- 授权码设置、会话交换、许可验证和访问令牌获取共享 `SessionManager` 的进程内串行队列。交换超时与取消覆盖响应正文读取，失败或取消后后续操作仍可执行。
 - Relay 上游（飞书）终态错误以 `upstream_terminal` 返回客户端并直接落 `failed_terminal`，不再按 500 指数退避重试；409 映射为 `request_in_progress` 可重试；同一幂等键携带不同请求体返回 409 `idempotency_key_reused`，不再静默返回缓存结果。
 - `appConfig` 的 `feishuSync` 只保留 enabled/endpointProfile/relayUrl/relayApiKey；旧直连字段（appId/appSecret/appToken/tableId）在保存与加载时剥离，凭据只存 secrets。
 
 回归入口：`node test/perimeter-security-regression.test.js`（已加入主集合）；LAN 合同见 `test/chat-chain-lan.test.js`，relay 客户端映射见 `test/relay-client.test.js`。
+
+2026-12-03 本批仅用离线 Node 24.19.0 执行 `license-session-storage-faults`（3/3）、`license-session-manager-regression`、`auth-verifier-timeout-regression` 和 `electron-security-regression`，四份均通过。覆盖了同码离线重用、换码删除失败后的重启重试、写码失败、共享队列在正文取消后的续行及预取消保护；未跑全套、界面、真实在线授权或安装包验收。
 
 ## 安全要求与操作边界
 
