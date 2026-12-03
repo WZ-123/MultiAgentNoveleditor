@@ -69,6 +69,42 @@ async function main() {
   await failed._handleServerRequest({ id: 8, method: 'approval' });
   assert.equal(writeCalls, 1, 'transport failure never sends a duplicate RPC error answer');
   assert.equal(failed.closed, true);
-  console.log('runtime-transport-recovery: ok (real manager/client, fake child streams; handshake, restart, stale exit, closed approval transport)');
+
+  const closingReadable = new PassThrough(), closingWritable = new PassThrough(); closingWritable.resume();
+  const closingClient = new JsonRpcClient({ readable: closingReadable, writable: closingWritable });
+  const completed = closingClient.request('fixture/completed');
+  closingReadable.write(JSON.stringify({ id: 1, result: {} }) + '\n'); await completed;
+  const interrupted = closingClient.request('fixture/interrupted');
+  closingReadable.write('{"id":2');
+  closingClient.close();
+  await assert.rejects(interrupted, { code: 'runtime_interrupted' });
+  assert.equal(closingClient.buffer, '', 'close releases a partial frame');
+  assert.equal(closingClient.seenResponseIds.size, 0, 'close releases response diagnostics');
+  assert.equal(closingClient.pending.size, 0);
+  assert.equal(closingClient.readable, null); assert.equal(closingClient.writable, null);
+  assert.equal(closingReadable.listenerCount('data'), 0); assert.equal(closingReadable.listenerCount('end'), 0);
+  assert.equal(closingReadable.listenerCount('error'), 1, 'late readable errors remain safely observed');
+  assert.equal(closingWritable.listenerCount('error'), 1, 'late writable errors remain safely observed');
+  assert.doesNotThrow(() => {
+    closingReadable.emit('error', new Error('late readable error'));
+    closingWritable.emit('error', new Error('late writable error'));
+  });
+  closingClient.close();
+  assert.equal(closingReadable.listenerCount('error'), 1); assert.equal(closingWritable.listenerCount('error'), 1);
+
+  for (let round = 0; round < 100; round++) {
+    new JsonRpcClient({ readable: closingReadable, writable: closingWritable }).close();
+  }
+  const sharedStream = new PassThrough();
+  for (let round = 0; round < 100; round++) {
+    new JsonRpcClient({ readable: sharedStream, writable: sharedStream }).close();
+  }
+  assert.deepEqual({
+    readable: closingReadable.listenerCount('error'),
+    writable: closingWritable.listenerCount('error'),
+    shared: sharedStream.listenerCount('error'),
+  }, { readable: 1, writable: 1, shared: 1 }, 'repeated closes retain one late error listener per stream');
+  assert.doesNotThrow(() => sharedStream.emit('error', new Error('late shared stream error')));
+  console.log('runtime-transport-recovery: ok (real manager/client, fake child streams; handshake, restart, stale exit, closed approval and stream cleanup)');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -3,6 +3,9 @@
 const { EventEmitter } = require('node:events');
 const { contractError } = require('./contracts');
 
+const MAX_SEEN_RESPONSE_IDS = 256;
+const ignoreLateStreamError = () => {};
+
 class JsonRpcClient extends EventEmitter {
   constructor({ readable, writable, maxFrameBytes = 16 * 1024 * 1024, requestTimeoutMs = 30_000, requestHandler } = {}) {
     super();
@@ -17,11 +20,15 @@ class JsonRpcClient extends EventEmitter {
     this.pending = new Map();
     this.closed = false;
     this.seenResponseIds = new Set();
+    this._onReadableData = (chunk) => this._consume(String(chunk || ''));
+    this._onReadableEnd = () => this.close(contractError('Codex App Server stdout ended', 'runtime_interrupted'));
+    this._onReadableError = (error) => this.close(error);
+    this._onWritableError = (error) => this.close(error);
     readable.setEncoding?.('utf8');
-    readable.on('data', (chunk) => this._consume(String(chunk || '')));
-    readable.on('end', () => this.close(contractError('Codex App Server stdout ended', 'runtime_interrupted')));
-    readable.on('error', (error) => this.close(error));
-    writable.on?.('error', (error) => this.close(error));
+    readable.on('data', this._onReadableData);
+    readable.on('end', this._onReadableEnd);
+    readable.on('error', this._onReadableError);
+    writable.on?.('error', this._onWritableError);
   }
 
   _write(message) {
@@ -81,6 +88,9 @@ class JsonRpcClient extends EventEmitter {
       this.emit('protocolError', contractError(`unknown Codex App Server response id: ${message.id}`));
       return;
     }
+    if (this.seenResponseIds.size >= MAX_SEEN_RESPONSE_IDS) {
+      this.seenResponseIds.delete(this.seenResponseIds.values().next().value);
+    }
     this.seenResponseIds.add(message.id);
     this.pending.delete(message.id);
     clearTimeout(pending.timer);
@@ -139,6 +149,22 @@ class JsonRpcClient extends EventEmitter {
   close(cause = contractError('Codex App Server transport closed', 'runtime_interrupted')) {
     if (this.closed) return;
     this.closed = true;
+    const { readable, writable } = this;
+    readable.removeListener('data', this._onReadableData);
+    readable.removeListener('end', this._onReadableEnd);
+    readable.removeListener('error', this._onReadableError);
+    writable.removeListener?.('error', this._onWritableError);
+    if (!readable.listeners('error').includes(ignoreLateStreamError)) readable.on('error', ignoreLateStreamError);
+    if (!writable.listeners?.('error').includes(ignoreLateStreamError)) writable.on?.('error', ignoreLateStreamError);
+    this._onReadableData = null;
+    this._onReadableEnd = null;
+    this._onReadableError = null;
+    this._onWritableError = null;
+    this.readable = null;
+    this.writable = null;
+    this.requestHandler = null;
+    this.buffer = '';
+    this.seenResponseIds.clear();
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
       pending.reject(cause);

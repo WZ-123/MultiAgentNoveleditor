@@ -59,6 +59,21 @@ async function main(){
  input.write(JSON.stringify({method:'tool/result',params:{text:'长'.repeat(80)}})+'\n');assert.equal(client.closed,true);input.write(frame);assert.equal(messages.length,5,'closed transport must not deliver late tool frames');count++;
  const partial=new PassThrough(),split=new JsonRpcClient({readable:partial,writable:new PassThrough(),maxFrameBytes:100});let splitMessages=0;split.on('notification',()=>splitMessages++);
  partial.write(frame+frame.slice(0,20));partial.write(frame.slice(20));assert.equal(split.closed,false);assert.equal(splitMessages,2);partial.write('x'.repeat(101));assert.equal(split.closed,true);count++;
- console.log('runtime-tool-transport: '+count+' cases passed (close/restart, stale child, batched and oversized frames)');
+ const protocolInput=new PassThrough(),protocolOutput=new PassThrough();protocolOutput.resume();
+ const protocolClient=new JsonRpcClient({readable:protocolInput,writable:protocolOutput});const protocolErrors=[];protocolClient.on('protocolError',error=>protocolErrors.push(error.message));
+ for(let round=0;round<10;round++){
+  const requests=Array.from({length:64},(_,index)=>protocolClient.request('fixture/concurrent',{round,index}));
+  for(let index=63;index>=0;index--){const id=round*64+index+1;protocolInput.write(JSON.stringify({id,result:{round,index}})+'\n');}
+  const results=await Promise.all(requests);assert.equal(results[0].round,round);assert.equal(results[63].index,63);
+ }
+ assert.equal(protocolClient.pending.size,0);assert.ok(protocolClient.seenResponseIds.size<=256,'completed response diagnostics must stay bounded across long sessions');count++;
+ protocolInput.write(JSON.stringify({id:640,result:{duplicate:true}})+'\n');assert.match(protocolErrors.at(-1),/^duplicate Codex App Server response id: 640$/);count++;
+ protocolInput.write(JSON.stringify({id:999999,result:{}})+'\n');assert.match(protocolErrors.at(-1),/^unknown Codex App Server response id: 999999$/);count++;
+ const timedOut=protocolClient.request('fixture/timeout',{}, {timeoutMs:5});let timeoutGuard;
+ try{
+  await assert.rejects(Promise.race([timedOut,new Promise((_,reject)=>{timeoutGuard=setTimeout(()=>reject(new Error('fixture request did not time out')),1000);})]),{code:'runtime_unavailable'});
+ }finally{clearTimeout(timeoutGuard);}
+ protocolInput.write(JSON.stringify({id:641,result:{late:true}})+'\n');assert.match(protocolErrors.at(-1),/^unknown Codex App Server response id: 641$/);assert.equal(protocolErrors.length,3);count++;
+ console.log('runtime-tool-transport: '+count+' cases passed (close/restart, stale child, framing, bounded response diagnostics and protocol errors)');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});
