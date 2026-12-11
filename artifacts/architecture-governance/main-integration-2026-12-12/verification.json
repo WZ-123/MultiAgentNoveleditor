@@ -5,6 +5,7 @@
   "integrationBase": "7021d2206485267b29aa496ebc42cc6e54a2d565",
   "integrationHead": "0dee15b",
   "mergeCommit": "095c48bf6f04baa85977c78a70d37d3e50484d00",
+  "mergedCodeHead": "e533a96f029af76fd0134c54731c72f2535b8437",
   "protectedDraft": {
     "branch": "codex/main-development-draft-2026-12-11",
     "commit": "74fccf1"
@@ -12,6 +13,13 @@
   "checks": {
     "baselineUnit": "npm test -- test:unit — 146 files passed (baseline-unit.log)",
     "integratedUnit": "npm test -- test:unit — 146 files passed (integrated-unit.log)",
+    "masterUnit": "npm test -- test:unit — 146 files passed on master e533a96 (master-unit.log)",
+    "masterViteBuild": "3746 modules transformed, passed on master e533a96",
+    "masterStaticChecks": "265 modules, 833 imports, 0 cycles; quality 0; security 1094 files and 0 findings",
+    "masterNativeUi": "phase 1 and phase 2 passed on master e533a96 (master-native-ui.log)",
+    "masterEditorWorkflowUi": "7/7 plus restart readback passed on master e533a96 (master-editor-ui.log)",
+    "masterImportSagaUi": "35/35 passed on master e533a96 (master-import-ui.log)",
+    "masterStructureSearchInterleavingsUi": "4/4 passed on master e533a96 (master-structure-ui.log)",
     "chapterSave": "2/2 passed",
     "dataImportSafety": "28/28 passed",
     "actionBeats": "14/14 passed",

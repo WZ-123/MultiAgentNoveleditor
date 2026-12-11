@@ -629,12 +629,14 @@ Node 24.19.0 的 `npm test -- test:unit` 跑完 138 个注册文件，退出码 
 
 | 验证层 | 本次实际结果 |
 | --- | --- |
-| 基线与整合主集合 | Node 24.19.0 下 kimi 基线和整合树分别执行 `npm test -- test:unit`，均为 146 个注册文件通过 |
+| 基线、整合树与主目录主集合 | Node 24.19.0 下 kimi 基线、整合树及合入后的 `master` 分别执行 `npm test -- test:unit`，三次均为 146 个注册文件通过 |
 | 冲突直接覆盖 | 章节保存 2/2、数据导入安全 28/28、行动规则 14/14、聊天配额契约及写作工作流集合通过 |
-| 静态检查与构建 | 265 个生产模块、833 条本地依赖、循环边 0；代码质量 0 项；安全扫描 1077 份文件 0 项；Vite 构建 3746 个模块通过 |
-| 桌面完整流程 | 编辑器 7/7及重启读回、导入 35/35、结构搜索交错 4/4；原生 UI 批准、拒绝、部分保存、继续和重启恢复两阶段通过 |
+| 静态检查与构建 | 265 个生产模块、833 条本地依赖、循环边 0；代码质量 0 项；整合树安全扫描 1077 份、主目录 1094 份文件均 0 项；两处 Vite 构建均为 3746 个模块通过 |
+| 桌面完整流程 | 整合树与 `master` 均完成编辑器 7/7及重启读回、导入 35/35、结构搜索交错 4/4，以及原生 UI 批准、拒绝、部分保存、继续和重启恢复两阶段 |
 | 独立评审 | 对 `7021d22..0dee15b` 的新增评审未发现 Critical 或 Important；代码语义层面可合并 |
 
-[验证清单](../artifacts/architecture-governance/main-integration-2026-12-12/verification.json)、[整合主测试日志](../artifacts/architecture-governance/main-integration-2026-12-12/integrated-unit.log)、[原生 UI 回执](../artifacts/architecture-governance/main-integration-2026-12-12/native-ui.log)及[独立评审](../artifacts/architecture-governance/main-integration-2026-12-12/review.md)已归档。代表截图逐张打开核对，导入审阅、合并、离线预览、批准、拒绝和重启状态可见。
+`master` 已从 `6dc082a` 快进到 `e533a96`。主目录本体的完整主测试、构建和上述桌面流程均重新执行通过，四个工作树的跟踪文件状态均为干净。
+
+[验证清单](../artifacts/architecture-governance/main-integration-2026-12-12/verification.json)、[主目录测试日志](../artifacts/architecture-governance/main-integration-2026-12-12/master-unit.log)、[主目录原生 UI 回执](../artifacts/architecture-governance/main-integration-2026-12-12/master-native-ui.log)及[独立评审](../artifacts/architecture-governance/main-integration-2026-12-12/review.md)已归档。代表截图逐张打开核对，导入审阅、合并、离线预览、批准、拒绝和重启状态可见。
 
 本次桌面验收使用 macOS arm64、本机模拟供应商和隔离数据，没有新增真实模型、文学质量、Windows/Linux 安装包或线上部署结论。低优先级收尾项保留在验证清单：一处未使用的配额导入、一个测试按钮选择条件，以及 `53aed35` 历史证据路径。

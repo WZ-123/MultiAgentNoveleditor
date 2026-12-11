@@ -1,0 +1,36 @@
+
+> multi-agent-novel-assistant@0.0.9 test
+> node scripts/run-test-script.js test:structure-search:interleavings-ui
+
+vite v8.2.2 building client environment for production...
+transforming...
+✓ 3746 modules transformed.
+rendering chunks...
+computing gzip size...
+.cache/structure-search-interleavings-dist/index.html                                  1.29 kB │ gzip:   0.55 kB
+.cache/structure-search-interleavings-dist/assets/index-CBWMC2e1.css                 467.57 kB │ gzip:  48.17 kB
+.cache/structure-search-interleavings-dist/assets/rolldown-runtime-hePW80VL.js         0.71 kB │ gzip:   0.42 kB
+.cache/structure-search-interleavings-dist/assets/useAppSettingsForm-dtMBgAML.js       1.08 kB │ gzip:   0.57 kB
+.cache/structure-search-interleavings-dist/assets/LanguageSettings-C-dqi81V.js         1.39 kB │ gzip:   0.66 kB
+.cache/structure-search-interleavings-dist/assets/AppSettingsPanel-DowGj0w8.js         1.52 kB │ gzip:   0.96 kB
+.cache/structure-search-interleavings-dist/assets/SearchSettings-rd0jb6Gb.js           3.75 kB │ gzip:   1.79 kB
+.cache/structure-search-interleavings-dist/assets/StorageSettings-Cqov1eeq.js          4.69 kB │ gzip:   1.64 kB
+.cache/structure-search-interleavings-dist/assets/OfflineSyncDialog-DY874r4t.js        4.93 kB │ gzip:   2.10 kB
+.cache/structure-search-interleavings-dist/assets/SkillSettings-DguBZmIm.js            5.70 kB │ gzip:   2.17 kB
+.cache/structure-search-interleavings-dist/assets/SearchPanel-CQMheHbw.js              5.85 kB │ gzip:   2.38 kB
+.cache/structure-search-interleavings-dist/assets/NovelDataBrowser-D91BJLTu.js         7.31 kB │ gzip:   2.39 kB
+.cache/structure-search-interleavings-dist/assets/FactReviewDialog-BuGfCI_g.js         8.79 kB │ gzip:   3.51 kB
+.cache/structure-search-interleavings-dist/assets/LanRemoteSettings-DShCdCf1.js        9.31 kB │ gzip:   2.97 kB
+.cache/structure-search-interleavings-dist/assets/ImportMergePanel-Bzv9DhKx.js        17.24 kB │ gzip:   5.31 kB
+.cache/structure-search-interleavings-dist/assets/vendor-diff-BflPwFzc.js             19.01 kB │ gzip:   6.31 kB
+.cache/structure-search-interleavings-dist/assets/ImportNovelPanel-Cy-6M9a9.js        33.96 kB │ gzip:   9.84 kB
+.cache/structure-search-interleavings-dist/assets/ProviderSettingsPanel-Bm3yVCU4.js   38.36 kB │ gzip:  12.68 kB
+.cache/structure-search-interleavings-dist/assets/DataTabContent-Dty6JxOV.js          64.49 kB │ gzip:  17.46 kB
+.cache/structure-search-interleavings-dist/assets/vendor-misc-cLIm073y.js             91.40 kB │ gzip:  30.56 kB
+.cache/structure-search-interleavings-dist/assets/vendor-markdown-Og84yWAm.js        161.49 kB │ gzip:  48.51 kB
+.cache/structure-search-interleavings-dist/assets/vendor-react-PbHSxmxs.js           179.43 kB │ gzip:  56.81 kB
+.cache/structure-search-interleavings-dist/assets/index-DgZG7_Z5.js                  189.29 kB │ gzip:  60.78 kB
+.cache/structure-search-interleavings-dist/assets/vendor-editor-CINcjdpy.js          537.28 kB │ gzip: 185.62 kB
+
+✓ built in 1.06s
+{"schemaVersion":2,"label":"interleavings-structure-search","diagnosticId":"diag-aeed39eb-d60a-40c7-81c8-338d405dd402","command":"/Users/potablewater/Desktop/MultiAgentNovelAssistant/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron /Users/potablewater/Desktop/MultiAgentNovelAssistant/test/fixtures/structure-search-interleavings-bootstrap.cjs --no-sandbox --test-structure-search-ui --mute-audio","phase":"completed","status":"passed","exitCode":0,"signal":null,"durationMs":21322,"markers":{"passed":["RI-01 old tree cannot remove local creation","pending local recreation and refresh preserve typing","late single-delete receipt preserves concurrent creation","RI-02 old generation cannot save into recreation","RI-03 retained draft returns with its project","RI-04 latest search navigation wins"],"failed":[],"summaries":["4/4 fixed interleaving counterexamples passed, 0 failed"],"done":true,"screenshots":[]},"logPath":"/Users/potablewater/Desktop/MultiAgentNovelAssistant/artifacts/data-import-safety-audit/structure-search-2026-10-20/interleaving-fix/interleavings-structure-search-diag-aeed39eb-d60a-40c7-81c8-338d405dd402.log","userDataRoot":"/var/folders/br/44srhwzs2dg61r7fgk_g2drc0000gp/T/mana-interleavings-structure-search-RWHjUG/user-data","errorCode":"","message":""}
