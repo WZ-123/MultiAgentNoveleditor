@@ -1,0 +1,46 @@
+{
+  "date": "2026-12-12",
+  "node": "24.19.0",
+  "platform": "macOS arm64",
+  "integrationBase": "7021d2206485267b29aa496ebc42cc6e54a2d565",
+  "integrationHead": "0dee15b",
+  "mergeCommit": "095c48bf6f04baa85977c78a70d37d3e50484d00",
+  "protectedDraft": {
+    "branch": "codex/main-development-draft-2026-12-11",
+    "commit": "74fccf1"
+  },
+  "checks": {
+    "baselineUnit": "npm test -- test:unit — 146 files passed (baseline-unit.log)",
+    "integratedUnit": "npm test -- test:unit — 146 files passed (integrated-unit.log)",
+    "chapterSave": "2/2 passed",
+    "dataImportSafety": "28/28 passed",
+    "actionBeats": "14/14 passed",
+    "chatChainContract": "passed",
+    "writingWorkflow": "passed (writing-workflow.log)",
+    "architecture": "265 modules, 833 local imports, 0 cyclic edges",
+    "codeQuality": "0 issues",
+    "security": "1077 files scanned, 0 findings",
+    "viteBuild": "3746 modules transformed, passed",
+    "editorWorkflowUi": "7/7 plus restart readback passed",
+    "importSagaUi": "35/35 passed (import-ui.log)",
+    "structureSearchInterleavingsUi": "4/4 passed",
+    "nativeUi": "phase 1 and phase 2 passed (native-ui.log)"
+  },
+  "review": {
+    "critical": 0,
+    "important": 0,
+    "minor": 3,
+    "verdict": "Ready to merge at code-semantics level",
+    "report": "review.md"
+  },
+  "deferredMinors": [
+    "Remove the unused quotaTarget import in chatHistory.js.",
+    "Make enrichment-partial-failure-ui click the same enabled button it waits for.",
+    "Repair the historical 53aed35 draft-review evidence path."
+  ],
+  "unverified": [
+    "New real-provider or literary-quality acceptance",
+    "Windows and Linux installation packages",
+    "Online service deployment behavior"
+  ]
+}

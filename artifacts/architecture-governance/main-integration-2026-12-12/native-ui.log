@@ -1,0 +1,86 @@
+
+> multi-agent-novel-assistant@0.0.9 test
+> node scripts/run-test-script.js test:ui-e2e
+
+vite v8.2.2 building client environment for production...
+transforming...
+✓ 3746 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                                  1.29 kB │ gzip:   0.55 kB
+dist/assets/index-CBWMC2e1.css                 467.57 kB │ gzip:  48.17 kB
+dist/assets/rolldown-runtime-hePW80VL.js         0.71 kB │ gzip:   0.42 kB
+dist/assets/useAppSettingsForm-dtMBgAML.js       1.08 kB │ gzip:   0.57 kB
+dist/assets/LanguageSettings-C-dqi81V.js         1.39 kB │ gzip:   0.66 kB
+dist/assets/AppSettingsPanel-DowGj0w8.js         1.52 kB │ gzip:   0.96 kB
+dist/assets/SearchSettings-rd0jb6Gb.js           3.75 kB │ gzip:   1.79 kB
+dist/assets/StorageSettings-Cqov1eeq.js          4.69 kB │ gzip:   1.64 kB
+dist/assets/OfflineSyncDialog-DY874r4t.js        4.93 kB │ gzip:   2.10 kB
+dist/assets/SkillSettings-DguBZmIm.js            5.70 kB │ gzip:   2.17 kB
+dist/assets/SearchPanel-CQMheHbw.js              5.85 kB │ gzip:   2.38 kB
+dist/assets/NovelDataBrowser-D91BJLTu.js         7.31 kB │ gzip:   2.39 kB
+dist/assets/FactReviewDialog-BuGfCI_g.js         8.79 kB │ gzip:   3.51 kB
+dist/assets/LanRemoteSettings-DShCdCf1.js        9.31 kB │ gzip:   2.97 kB
+dist/assets/ImportMergePanel-Bzv9DhKx.js        17.24 kB │ gzip:   5.31 kB
+dist/assets/vendor-diff-BflPwFzc.js             19.01 kB │ gzip:   6.31 kB
+dist/assets/ImportNovelPanel-Cy-6M9a9.js        33.96 kB │ gzip:   9.84 kB
+dist/assets/ProviderSettingsPanel-Bm3yVCU4.js   38.36 kB │ gzip:  12.68 kB
+dist/assets/DataTabContent-Dty6JxOV.js          64.49 kB │ gzip:  17.46 kB
+dist/assets/vendor-misc-cLIm073y.js             91.40 kB │ gzip:  30.56 kB
+dist/assets/vendor-markdown-Og84yWAm.js        161.49 kB │ gzip:  48.51 kB
+dist/assets/vendor-react-PbHSxmxs.js           179.43 kB │ gzip:  56.81 kB
+dist/assets/index-DgZG7_Z5.js                  189.29 kB │ gzip:  60.78 kB
+dist/assets/vendor-editor-CINcjdpy.js          537.28 kB │ gzip: 185.62 kB
+
+✓ built in 458ms
+UI_SCREENSHOT codex-writing-authorization-choice.png
+UI_SCREENSHOT codex-continuous-writing-progress.png
+UI_SCREENSHOT codex-native-chat.png
+UI_SCREENSHOT chat-chain-character-refreshed.png
+TEST_CHECK memory-send
+TEST_CHECK memory-approval-visible
+UI_SCREENSHOT design-memory-correction-pending.png
+TEST_CHECK memory-rejected-terminal
+TEST_CHECK memory-second-send
+TEST_CHECK memory-second-approval
+TEST_CHECK memory-approved
+UI_SCREENSHOT design-memory-correction-approved.png
+UI_SCREENSHOT chat-chain-existing-character-updated.png
+UI_SCREENSHOT chat-chain-world-refreshed.png
+UI_SCREENSHOT chat-chain-world-dirty-conflict.png
+UI_NAVIGATION start
+UI_NAVIGATION loaded
+UI_SCREENSHOT codex-native-de-ai.png
+UI_SCREENSHOT chat-chain-project-b.png
+UI_SCREENSHOT chat-chain-restored-approval.png
+UI_SCREENSHOT codex-native-write-confirmation.png
+UI_SCREENSHOT codex-native-approved-write.png
+UI_SCREENSHOT codex-native-rejected-write.png
+UI_SCREENSHOT chat-chain-stopped-history.png
+UI_SCREENSHOT chat-chain-partial-save-stopped.png
+UI_SCREENSHOT chat-chain-bound-selection.png
+UI_SCREENSHOT chat-chain-insertion.png
+[codex] selection_stale 编辑目标或选区版本已经变化，请重新选择
+UI_SCREENSHOT chat-chain-stale-selection.png
+UI_SCREENSHOT task-completion-shortfall-saved.png
+UI_NAVIGATION start
+UI_NAVIGATION loaded
+UI_NAVIGATION start
+UI_NAVIGATION loaded
+UI_SCREENSHOT continuation-old-draft-active.png
+UI_SCREENSHOT task-completion-continued.png
+[codex] continuation_unavailable 该任务已有更新尝试或已完成，请刷新任务状态后继续
+UI_SCREENSHOT continuation-old-draft-completed-rejected.png
+TEST_PASS restored_old_continue_button active_send_disabled_then_completed_source_rejected_before_model_and_write
+UI_SCREENSHOT formal-readonly-review-verified.png
+UI_SCREENSHOT editor-workflow-new-chapter-shortfall.png
+UI_SCREENSHOT editor-workflow-new-chapter-continued.png
+TEST_PASS legacy_next_chapter_ui shortfall_100_then_continue_1000_without_counting_or_changing_old_chapters
+[codex] memory_baseline_unavailable 原任务缺少开始时的记忆快照，无法验证保留原始记忆；请明确以当前状态开始新任务
+UI_SCREENSHOT legacy-continuation-missing-memory-baseline.png
+TEST_PASS legacy_missing_memory_baseline_ui failed_before_approval_without_formal_changes
+codex-native-ui-e2e: phase 1 complete
+UI_SCREENSHOT task-completion-restart-incomplete.png
+UI_SCREENSHOT codex-native-restart-resume.png
+codex-native-ui-e2e: phase 2 complete
+codex-native-ui-e2e: ok

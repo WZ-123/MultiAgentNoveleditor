@@ -1,0 +1,76 @@
+
+> multi-agent-novel-assistant@0.0.9 test
+> node scripts/run-test-script.js test:writing-workflow
+
+PASS direct-dialogue original complaint and ordinary discussion reach one native dialogue without an intent parser or output form
+PASS direct-dialogue legacy new-writing and exact-edit requests keep the original input on the selected native model
+PASS direct-dialogue roleplay mode preserves normal chat scope until an enactment starts
+PASS direct-dialogue writing skills do not impose scene, memory, review or output contracts on normal chat
+PASS direct-dialogue ordinary, continuous and de-AI mode hints alone preserve normal project work
+PASS direct-dialogue changing the selected writing skill rebuilds native context and imports only dialogue
+PASS direct-dialogue obsolete rejection instructions rebuild context while preserving the rejected draft for a new proposal
+PASS direct-dialogue explicit read-only and explicit resource scope remain hard constraints without semantic preclassification
+PASS direct-dialogue optional declaration persists actual task goals and survives a stale host checkpoint
+PASS direct-dialogue model declarations cannot override caller restrictions or target a foreign resource
+PASS direct-dialogue optional continuation reuses the same task identity, original requirements and persisted checkpoint
+PASS direct-dialogue highest supported effort is selected independent of metadata order and verification is specific to it
+PASS direct-dialogue an explicit subscription medium selection survives chat routing and task delegation
+direct-dialogue-runtime: ok (13 scenarios)
+PASS preparation-stage an inactive failed stage can be replaced for full preparation while active, paused and frozen stages stay bound
+PASS preparation-stage one native child completes while parent and project ownership stay active; same preparation implementation produces atomic candidate
+PASS preparation-stage durable candidate survives module reload, old timestamp and more than eight other candidates; retrieval never increments revision
+PASS preparation-stage host and MCP processes cannot overwrite each other or drop candidates during concurrent checkpoints
+PASS preparation-stage handoff binds exact revision; changed candidate or invented native bytes cannot enter approval
+PASS preparation-stage ordinary native approval and mutation service commit chapter and canonical memory together, then real readback settles stage
+PASS preparation-stage cancel propagates to a running native preparation child; late output cannot prepare or commit
+PASS preparation-stage a source edited while the model prepares cannot be silently rebound to its newer version
+PASS preparation-stage below and above target drafts can be approved and saved while original zero-tolerance acceptance stays incomplete
+PASS preparation-stage new process recovery retains candidate material but invalidates running stage and approvals
+writing-preparation-stage: ok (10 scenarios)
+✔ a preparation checkpoint failure releases its cancellation controller and preserves the original error (0.908208ms)
+✔ unstructured preparation prose fails without another author or a native commit (430.338459ms)
+✔ stopping during context delivery prevents the preparation model call (374.334875ms)
+✔ stopping during the handoff checkpoint cannot return native commit input (595.181375ms)
+✔ a review request already aborted before entry does not enqueue an inference (240.141292ms)
+✔ candidate and saved-text reviews receive independent duties while source instructions stay data (561.889459ms)
+✔ late review success after stop cannot mutate the parent or publish a completed review (571.484917ms)
+✔ late review failure after stop cannot mutate the parent or publish a completed review (416.92375ms)
+✔ a canonical source changed during assessment cannot become a successful review (354.063833ms)
+✔ a missing canonical review source publishes a terminal result instead of retrying inference (459.837792ms)
+✔ a canonical review source read failure is terminal without leaking filesystem paths (351.375917ms)
+✔ read-only formal review freezes the durable snapshot and binds the real parent (1704.127042ms)
+✔ stopping during native thread binding prevents a direct dialogue request (405.15675ms)
+ℹ tests 13
+ℹ suites 0
+ℹ pass 13
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 6477.705792
+PASS writing-safety whole book scope cannot collapse to the single chapter read by the model
+PASS writing-safety report must cover every read target, including implied targets
+PASS writing-safety whole book reading also requires both chapters
+PASS writing-safety post writing review is independent of a valid formal save
+PASS writing-safety real quotes with current hashes and actual reads can be anchored
+PASS writing-safety invented quotes, nonexistent lines and missing reads are not verified
+PASS writing-safety review reads expose exact line numbers without altering original evidence
+PASS writing-safety native approval validation keeps the real reason for UI and continuation
+PASS writing-safety ordinary editing cannot delete a whole resource as a patch workaround
+PASS writing-safety timeline checks handle canonical boat durations and never assume missing data feasible
+PASS writing-safety same evidence repeated with another line notation is not independent
+PASS writing-safety malformed issues cannot silently become a clean report
+PASS writing-safety forged read content with the right hash does not prove coverage
+PASS writing-safety new reviews are not erased by an older invalidation event
+PASS writing-safety all missing addressable resources are normal not-found results
+PASS writing-safety character form preserves object relationships and extended relationship and skin fields
+PASS writing-safety distinct character IDs never share memory, and legacy memory remains readable
+PASS writing-safety bound review scope preserves explicitly excluded source kinds
+PASS writing-safety requested character memories require actual current commits independently of prose and review
+PASS writing-safety a fully read source supports local review without claiming whole-source review coverage
+PASS writing-safety corrupt project metadata and world places cannot masquerade as empty canonical context
+writing-workflow-safety: ok (21 scenarios)
+review-ledger-contract: ok
+writing-provider-completion: ok (5 scenarios)
+writing-native-truncation evidence: {"verificationRequests":6,"toolResultRequests":2,"revisionChanged":true,"terminal":"turn_failed","truncatedRequests":1,"formalChapters":0}
+writing-native-truncation: ok (turn_failed)

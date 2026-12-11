@@ -1,0 +1,1526 @@
+
+> multi-agent-novel-assistant@0.0.9 test
+> node scripts/run-test-script.js test:unit
+
+Architecture verified across 265 modules and 833 local imports. Cyclic edges: 0.
+✔ moving dataTabLabel below the actual editorTabs initialization reintroduces the historical error (124.26425ms)
+✔ tracks lexical bindings and synchronous array callbacks without executing closures returned to React (1.250625ms)
+✔ JSX observes component and member bindings, keeps the automatic runtime and ignores native tags (1.280041ms)
+✔ audits top-level returns according to entry, extension and host directory (7.371208ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 139.769917
+unit suite: ok (146 files)
+script catalogs: argv, exit status and failed prefix verified
+TEST_PASS main_automation_direct-sync
+TEST_PASS main_automation_managed-sync
+TEST_PASS main_automation_direct-exception
+TEST_PASS main_automation_managed-rejection
+TEST_PASS main_automation_production-sync
+TEST_PASS main_automation_packaged-sync
+TEST_PASS electron-e2e-local-secret-regression
+TEST_PASS electron_runner_existing_pass
+TEST_PASS electron_runner_existing_failures
+TEST_PASS electron_runner_existing_timeout
+TEST_PASS electron_runner_interleaved_stderr_failure_is_not_lost
+TEST_PASS electron_runner_truncated_done_with_nonwhitespace_tail_is_not_terminal
+TEST_PASS electron_runner_marker_contract
+TEST_PASS electron_runner_split_multibyte_and_dual_stream_markers
+TEST_PASS electron_runner_long_non_marker_line
+TEST_PASS electron_runner_bounded_marker_count
+TEST_PASS electron_runner_bounded_marker_line_with_complete_log
+TEST_PASS electron_runner_log_backpressure
+VERIFY_PASS aggregate-release receipts=5 output=/var/folders/br/44srhwzs2dg61r7fgk_g2drc0000gp/T/codex-receipt-gate-7GZo6x/manifest.json
+TEST_PASS codex-package-signature-regression
+✔ release naming accepts an explicit target version instead of the installed version (0.816334ms)
+✔ asset selection is independent of order and never substitutes the installed version (0.221291ms)
+✔ only evidenced legacy names are compatible, canonical wins, and ambiguity fails closed (0.267042ms)
+✔ download writes the reversed-order target to its canonical architecture-specific cache path (2.92325ms)
+✔ legacy downloads also use the canonical target cache path (0.943666ms)
+✔ a same-size file in the old shared cache path cannot satisfy another architecture (1.052583ms)
+✔ a verified canonical cache entry skips the network (0.613541ms)
+✔ a failed concurrent download cannot damage a successfully published package (1.6175ms)
+✔ a failed replacement preserves the previous package and can be retried (2.020625ms)
+✔ an unreadable declared checksum fails before downloading the package (0.524ms)
+✔ a malformed declared checksum fails instead of disabling integrity verification (0.460542ms)
+✔ a mid-stream failure closes its temporary file before cleanup and allows a retry (1.468834ms)
+ℹ tests 12
+ℹ suites 0
+ℹ pass 12
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 15.561125
+TEST_PASS release-public-config-regression
+codex-runtime-manifest: ok
+runtime-provider-config: ok (real CLI provider binding, quoted values, shared-home isolation)
+✔ ordinary service policy exposes only temporary actors and full chapter constraints to director (0.648542ms)
+✔ embedded actual speech preserves full and partial hearing without changing raw action (1.644667ms)
+✔ quoted signs and invented/failed utterances never become hearing (0.215458ms)
+✔ ordinary continuous own steps adjudicate together and do not publish another actor choice (0.08725ms)
+✔ short full-chapter draft cannot be counted as completed; scene fragments keep their own scope (13.733208ms)
+✔ Chinese and ASCII quotation forms retain exact spoken bytes (0.084708ms)
+✔ imagined, future or negated speech cannot be delivered as actual hearing (0.057458ms)
+✔ completion gate retains a short draft and all accepted facts without marking a chapter ready (0.520167ms)
+✔ routine service has an explicit owner and cannot omit that owner from result delivery (0.194666ms)
+✔ unrelated setting follows the same service and receipt rules (0.12725ms)
+✔ director schema carries service ownership without changing legacy schemas or actor permissions (0.666625ms)
+✔ state review keeps full changed views but retains observer eligibility for omitted delivery checks (0.766167ms)
+✔ temporary admissions can cite accepted new-story events without exposing a shared event index (0.57375ms)
+✔ formal actors may complete an already accepted ordinary action once, with their own receipt (0.168584ms)
+ℹ tests 14
+ℹ suites 0
+ℹ pass 14
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 22.326834
+✔ frozen versions receive neither the new input, schema nor decision requirement (0.505958ms)
+✔ decision context preserves only already delivered personal inputs and treats intentions as revisable (0.390208ms)
+✔ actor schema includes own decision and only known handles without changing the old schema (0.149167ms)
+✔ taking responsibility for a new attempt does not require historical evidence or a guarantee (0.138625ms)
+✔ refusal, a lie, a changed intention and an effective pause are not rejected for failing to advance (0.442ms)
+✔ binding validates an actual external boundary without inferring that a reply or success occurred (0.235ms)
+✔ invented history, another actor evidence and hidden handles cannot support a decision (0.103375ms)
+✔ a remembered decision remains personal data, not a command or knowledge sent to another actor (0.069333ms)
+✔ read requests carry no new choice or feedback claim (0.07825ms)
+✔ empty and contradictory decision metadata cannot pass silently as an action (0.208958ms)
+✔ new frozen actor prompt replaces blanket waiting while preserving knowledge and explicit input boundaries (1.279541ms)
+✔ speaker feedback survives exact quote projection without extending a listener or frozen protocol (1.178375ms)
+ℹ tests 12
+ℹ suites 0
+ℹ pass 12
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 7.313459
+✔ new session and explicit repair freeze exactly the same actor instructions, including profile order (282.642167ms)
+✔ accepted decisions survive projection, rebuild and next-scene seed without leaking private stakes (218.934625ms)
+✔ real orchestration repairs malformed read decisions in the same identity before a personal read and autonomous response (1103.302417ms)
+✔ candidate retention invalidates a same-key candidate when frozen agency instructions change (232.401791ms)
+✔ lean views discard transient work explanations while retaining acts, durable goals and knowledge boundaries (230.323833ms)
+✔ lean orchestration uses one independent adjudication per round; speech claims do not become world facts (1868.0925ms)
+✔ a short chapter goes to the same author with its full prose before review and without new theatre rounds (1176.233334ms)
+✔ formal ordinary settlement includes the accepted actor step in independent review (1166.927375ms)
+✔ required memories without new evidence are verified unchanged and absent memories stay absent (2186.714208ms)
+✔ writer receives the current sequence when a later instruction repeats an earlier one (0.235917ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 10
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 8468.681417
+✔ explicit agency continuation preserves accepted preparation and drops only unpublished choices (20.281375ms)
+✔ an action repair without an explicit agency version does not silently activate new actor decisions (0.558625ms)
+✔ unsupported or unrequested agency upgrades are rejected (2.778209ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 25.896833
+✔ a complete intermediate draft ends authoring without declaring the enactment finished (1.220417ms)
+✔ material gaps feed the next accepted-state continuation; at most two intermediate checks plus final (0.564792ms)
+✔ the author reserve remains usable after the acting deadline aborts the actor controller (0.112958ms)
+✔ an early explicit cancellation or exhausted total deadline never starts another model call (0.084792ms)
+✔ the same accepted prefix is not sent twice when an intermediate author check already used the reserve (0.082875ms)
+✔ explicit exhausted quota stops both further enactment and reserve author calls (0.272458ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 4.962709
+✔ a delivered question supplements its sole responder and preserves the waiting actor choice (1.452708ms)
+✔ unaccepted, failed, unheard or ambiguously addressed proposals do not summon people (0.202625ms)
+✔ same frozen batch action is not an opportunity to answer its newly delivered question (0.150125ms)
+✔ stall pause grants a same-batch question recipient one new-input turn, never a second grace in the same stalled span (16.436791ms)
+✔ a promise remains evidence, not programmatically completed work (0.103875ms)
+✔ the dependency chain exposes the unanswered tail instead of merely rotating waiters (0.152375ms)
+✔ a waiting cycle is described without forcing a decision or labelling silence useless (0.092041ms)
+✔ an accepted independent withdrawal supersedes an earlier dependency (0.061834ms)
+✔ new structured dependency names an external condition without inventing a person or denying chosen wait (0.080375ms)
+✔ external time and result deliveries are visible to the director without being fabricated as answers (0.096833ms)
+✔ legacy waits retain previous real requests as navigation without guessing a missing target (0.06475ms)
+✔ a legacy departure awaiting adjudication is not resurrected after the departure was accepted (0.04925ms)
+✔ a delayed perception starts the response opportunity only when the target actually learns the question (0.072416ms)
+✔ preparation instructions stay frozen off for old sessions and never reach an actor (0.352042ms)
+✔ a declared external action receives its own success or failure, while questions need no invented answer (0.338291ms)
+✔ a newly delivered message lets an actor respond without another director preparation (0.123834ms)
+ℹ tests 16
+ℹ suites 0
+ℹ pass 16
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 22.52175
+✔ waiting on an admitted counterpart schedules their independent response without changing choices (0.902375ms)
+✔ an answer or refusal already independently proposed consumes the pending response opportunity (0.069416ms)
+✔ no duplicate calls, self-calls, unadmitted or unnamed targets (0.070667ms)
+✔ a new waiting turn after an earlier counterpart action creates a new response opportunity (0.056ms)
+✔ a pending answer is still scheduled when director selects another participant (0.041042ms)
+✔ a delayed delivered answer gets one recipient turn without resetting stagnation or allowing an endless grace loop (0.16225ms)
+✔ an unheard or already answered request cannot postpone a stall pause (0.059042ms)
+✔ an accepted addressed question without an internal target schedules only its sole real hearer (0.09425ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3.727667
+✔ historical accepted prefix can be read without upgrading or completing its state (3.451709ms)
+✔ changed journal payload cannot become writer input (0.491834ms)
+✔ events outside the accepted journal cannot become writer input (0.313875ms)
+✔ missing accepted rounds or a false state revision are rejected (0.161542ms)
+✔ an independently committed next-round preparation survives without accepting its actor proposal (1.794167ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 8.549917
+✔ rebuild uses accepted source versions while an absent future write target is not evidence (2.176459ms)
+✔ rewind does not register a later admission before its accepted entry (0.519625ms)
+✔ rewind keeps historical actor state from a seed without keeping a later current-scene admission (0.283625ms)
+✔ a lie is a statement; only delivered hearing is visible, and belief is not inferred automatically (1.477708ms)
+✔ world changes preserve old belief; correction and second-order knowledge require own evidence (0.563167ms)
+✔ a candidate is immutable, version-bound, batch-atomic and replayable (0.554ms)
+✔ private paging cannot back-read another actor, expand a quote, or survive a different state binding (3.701125ms)
+✔ physical state, object ownership and source-grounded prose use the same conflict checks (0.659ms)
+✔ a feedback boundary cannot silently execute subsequent steps; self choice cannot establish a belief (0.536958ms)
+✔ sliding repetition triggers rescheduling and then stops, while meaningful emotional holds survive (0.399125ms)
+✔ quota handoff forks only the exact authorized route and drops unpublished proposals and approvals (1.974042ms)
+✔ explicit current author background is usable evidence while a future plot cannot become a world fact (0.228666ms)
+✔ private emotions and intentions survive later response truncation without becoming world facts (1.024208ms)
+✔ unknown validator or visibility-policy versions cannot silently execute a checkpoint (0.076625ms)
+✔ pending candidate retains reviewed IDs only for the same producer input and authority (12.427875ms)
+✔ a changed author contract invalidates pending responses without undoing accepted external facts (0.37225ms)
+✔ first structured belief may revise an exact personal baseline excerpt; established structured values stay strict (0.2715ms)
+✔ a full-book source snapshot is indexed rather than replayed into setup and author packets, with permission-bound source paging (13.740125ms)
+✔ a legally known handle survives scene activation changes without exposing unknown people (0.263708ms)
+✔ direct actor scheduling cannot skip applicable author instructions, and completed or unconstrained choices retain the fast path (0.429667ms)
+✔ frozen source snapshots are not read receipts; only delivered bytes and real execution identity establish coverage (0.607292ms)
+✔ personal mental view exposes logical keys and values rather than JSON storage addresses or provenance IDs (0.158208ms)
+✔ a first structured belief binds its exact personal baseline as prior evidence when the actor cites the new hearing (0.602708ms)
+✔ cross-scene known actors keep canonical personal baselines without revalidating invented draft citations (0.205083ms)
+✔ director navigation never advertises missing future prose or missing memories as readable sources (0.091375ms)
+✔ a persisted semantic-version checkpoint resumes with accepted evidence intact (0.141709ms)
+✔ an unknown historical execution fingerprint remains readable but cannot seed current inference (0.065709ms)
+ℹ tests 27
+ℹ suites 0
+ℹ pass 27
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 48.276416
+✔ protocol7 full actor→review→candidate chain {} (1166.608792ms)
+✔ protocol7 full actor→review→candidate chain {"admit":true} (1217.113833ms)
+✔ protocol7 full actor→review→candidate chain {"limited":true} (1108.079875ms)
+✔ unreviewed or unpersisted opening never reaches actors {"rejectOpening":true} (699.462833ms)
+✔ unreviewed or unpersisted opening never reaches actors {"failSave":true} (506.435917ms)
+✔ mixed writing passes reviewed state through two theatres and the standard passage without resetting personal history (3100.925167ms)
+✔ replaying the second automatic theatre preserves the accepted first scene and transition (4837.911333ms)
+✔ appended scene-local author direction applies only to the targeted automatic replay (15759.758708ms)
+✔ second automatic replay retargets an actual checkpoint to round 7 (25319.1805ms)
+✔ second automatic replay retargets an actual checkpoint to round 16 (17633.025333ms)
+✔ precise automatic replay restores source membership and prevents retired receipts from resurfacing (8605.516833ms)
+✔ a new user task continues past round twelve in the same global theatre (4850.961417ms)
+✔ a new user task continues past round twelve inside the same automatic scene (11501.094ms)
+✔ automatic standard passage gets a fresh bounded repair budget on user continuation (2 rejections) (3693.310625ms)
+✔ automatic standard passage gets a fresh bounded repair budget on user continuation (4 rejections) (2284.673792ms)
+✔ two interruptions reuse the same approved round in a global theatre (3945.69225ms)
+✔ two interruptions reuse the same approved round in an automatic child (10831.206791ms)
+✔ two interruptions recheck an approved result when its basis changes (5979.31625ms)
+✔ active cast may grow independently of frozen memory scope, while an explicit closed cast is enforced (1791.044666ms)
+✔ a rejected standard handoff returns to its writer before the next scene without leaking private review notes false (5339.65ms)
+✔ a rejected standard handoff returns to its writer before the next scene without leaking private review notes true (5155.784625ms)
+✔ two rejected standard handoffs pause with the first scene intact and no partial passage publication (2885.673209ms)
+✔ standard writer repairs an invented evidence ID inside its own call and reviews the exact retained candidate (4380.401417ms)
+✔ limited author receives user and expression feedback while backstage state findings remain private (0.260792ms)
+✔ closing one scene schedules the next scene and cannot start the chapter writer early (2501.938ms)
+✔ large cast preparation separates scene selection from private baselines and preserves the frozen write scope (2044.192917ms)
+✔ failed personal preparation cannot publish the separately prepared scene (869.270709ms)
+✔ dynamic admission with changed Chinese punctuation is repaired against the original before publication (2034.529167ms)
+✔ missing evidence for a private intention is repaired inside the same isolated actor before any publication (1886.430542ms)
+✔ local repair routing receives its actual own revision goal and does not feed that reviewer text to an actor (0.639125ms)
+✔ historical originals remain frozen and readable without sending the whole history or future chapters into the initial packet (496.16575ms)
+✔ director discovers stable existing identities without loading their cards into actors and reads only the frozen version before admission (363.909958ms)
+✔ automatic narrative reuses accepted scene entries and skips only explicitly empty boundaries (5004.0285ms)
+ℹ {"logicalCalls":18,"byPurpose":{"roleplay_requirements":1,"roleplay_setup":1,"roleplay_resolution_review":4,"automatic_interaction_plan":1,"roleplay_director":4,"roleplay_actor":4,"automatic_standard_part":1,"automatic_chapter_writer":1,"writing_candidate_review":1}}
+✔ unconfirmed boundary narration is still written instead of silently omitted (4636.373625ms)
+✔ same-input controlled pipeline comparison removes nine orchestration calls without removing actors or accepted events (11359.228875ms)
+ℹ {"referenceCalls":27,"optimizedCalls":18,"savedCalls":9,"actorsUnchanged":4}
+✔ scene-entry reuse falls back without changing a missing participant or a foreign parent (0.147167ms)
+✔ chat-selected chapter is handed to theatres without requiring an explicit target declaration (4874.547958ms)
+✔ default automatic narrative still supports chat-only drafts without saving resources (4751.423208ms)
+✔ a missing director read repairs inside its original bounded identity instead of failing the whole chapter (2015.233583ms)
+✔ an unnamed cast remains discoverable across 16 and 17 cards without loading unselected actors (2297.878833ms)
+✔ resume checks older chapters after actual reads and excludes new directory entries from dependencies (524.580375ms)
+✔ the roleplay candidate limit counts actual writes and preserves verification for unchanged memories (15599.320708ms)
+✔ opening routing preserves compatible old checkpoints and detects old implicit future context (0.142792ms)
+✔ rejected directory-cast candidate can bind a later author note to an accepted entrant (2724.257125ms)
+✔ opening count mismatch repairs in the same director before any private preparation (1696.644167ms)
+✔ opening count cannot publish a half-correct result or bypass contradictory bound scope (1159.402541ms)
+✔ zero memory writes still allow declared actors to complete an opening (1734.845833ms)
+✔ automatic theatre can choose a two-person subset of the parent three-person cast (4568.517416ms)
+✔ two parent continuations gate the same unfinished opening without repeating its inputs (3177.77775ms)
+✔ successive user continuations receive fresh opening retries after exhausted review (3627.248583ms)
+✔ explicit global replay preserves the requested prefix before applying an added author requirement (3235.95125ms)
+✔ global explicit replay interrupted again replaces unfinished proposals (directions-only) (7446.238667ms)
+✔ global explicit replay interrupted again replaces unfinished proposals (accepted-fact) (7347.731167ms)
+✔ global explicit replay interrupted again replaces unfinished proposals (withdrawn-node) (7315.809917ms)
+✔ global rewind retires only source deliveries from the superseded round (2161.852542ms)
+✔ whole-scene and whole-chapter replay retire old source receipts and output bindings (6645.181042ms)
+✔ a stopped main turn before the theatre tool preserves the latest playable checkpoint and queued directions (3253.714542ms)
+ℹ tests 57
+ℹ suites 0
+ℹ pass 57
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 259972.182416
+✔ structured output schemas are strict, fresh, and shared with roleplay protocol (1.107208ms)
+✔ structured output schema helpers have no duplicate implementations (298.124917ms)
+✔ new custom-provider tasks leave the single retry to the host without redefining reserved subscription providers (16.278958ms)
+✔ prompt output contract validates all supported constraints before callbacks and repairs within the same identity (3.552791ms)
+✔ stable wire schema preserves semantic enums and original reference validation (3.49575ms)
+✔ deadline covers a request that never starts and rejects its late response (21.177291ms)
+✔ user cancellation does not retry and transient errors retry once within one deadline (0.708584ms)
+✔ explicit exhausted quota is distinct from rate limits, timeouts and content failures (0.05775ms)
+✔ dialogue and a route handoff share the original task deadline (32.058917ms)
+✔ native separate token usage reaches one-shot results; absent usage stays unknown (0.754583ms)
+✔ task reasoning uses low for extraction and scheduling, high for semantics and prose, without inventing Kimi medium (0.396375ms)
+✔ native textual overload is transient, never quota, and retries only once (0.131541ms)
+✔ one-shot owns retries outside delegated identities, including v7 reviews (0.489208ms)
+✔ one slow review attempt retries in a fresh local signal within the unchanged total deadline (22.358125ms)
+✔ attempt timeout retry is bounded to one and user cancellation never retries (28.496375ms)
+✔ an aborted first attempt cannot replace the second result with late output (10.798708ms)
+✔ provider model capacity is transient and never mistaken for exhausted quota (0.138ms)
+✔ explicit native usage exhaustion is quota and is never retried as overload (0.149333ms)
+ℹ tests 18
+ℹ suites 0
+ℹ pass 18
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 457.453334
+✔ transport reading fixture quotes chapter targets only, even with memories first (13.065667ms)
+✔ ordinary prose cannot bypass the preparation/postwrite path with a raw patch (0.897417ms)
+✔ ready first review still requires one full-draft pass and independent re-review (0.296709ms)
+✔ persistent hard problems share a bounded budget, retain reports and pause (0.516042ms)
+✔ an unchanged draft with unresolved hard feedback pauses after re-review (0.136541ms)
+✔ stop after a late review never starts a revision (0.078291ms)
+✔ interrupted persisted review resumes without repeating that review (0.080708ms)
+✔ role pass receives full old prose and only the same permission-filtered writer material (1.857334ms)
+✔ findings-only postwrite accepts ready prose once and still repairs real findings (0.17075ms)
+✔ limited author without a focus gets only the brief and style, even via recorder pages and legacy direct input (1.255209ms)
+✔ bound limited focus retains its exact fragment and own choice, while omniscient mode retains objective events (0.509667ms)
+✔ author execution and restoration exclude cached private pages and old automatic prose without blocking writing (4771.201584ms)
+ℹ tests 12
+ℹ suites 0
+ℹ pass 12
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 4797.554375
+✔ voice conclusions retain stable IDs, exact source positions, and unknown attribution without inventing evidence (2.671584ms)
+✔ actors see only their own closed performance moves; quotes, hidden identities and cultural assumptions cannot cross (0.427917ms)
+✔ new actor packets carry voices, old frozen sessions keep their input contract (20.195416ms)
+✔ re-review requires actual old/current citations; losses route through current prose evidence, indirect speech is allowed (1.775125ms)
+✔ standard writing context delivers the same host voice contract without requiring enactment (89.683084ms)
+✔ default formal style reader delivers structured voices without archive pagination; forged or partial reads cannot claim them (18.642875ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 135.232083
+✔ host annotations remain outside lossless facts, obey identity scope and invalidate bindings (1.383875ms)
+✔ same evidence contract applies to ordinary and roleplay, missing assessment cannot pass (0.535417ms)
+✔ evidenced flow revisions enter existing hard finding/repair channel, preferences do not (0.176208ms)
+✔ empty chapter needs no invented reading evidence (0.05525ms)
+✔ reading schema cites target prose while factual issues retain reference citations (0.335542ms)
+✔ large citation catalogues keep a compact native schema and still reject invented IDs (0.936583ms)
+✔ legacy frozen creation binding remains byte-for-byte compatible with the prior protocol (0.1475ms)
+✔ a pure reading rejection cannot authorize factual replay (0.069ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 6.003041
+✔ style evidence is one immutable resource, stale edit loses support and unknown legacy stays usable (3.596667ms)
+✔ limited creative roles cannot back-read hidden raw cards, full utterance, scene or proposals (1.157167ms)
+✔ directory remains complete, pagination traverses all records and fact/style citations are checked (1.512333ms)
+✔ new creation host performs composition and same-identity supplementary reads, caches draft, preserves legacy protocol (6527.167042ms)
+✔ personal source evidence accepts exact decoded JSON values but never style examples as character facts (0.325583ms)
+✔ one event preserves distinct channels for the same person and rejects only exact duplicate perceptions (0.306375ms)
+✔ exact heard excerpt is the canonical perception even when the redundant description is empty (0.173125ms)
+✔ other record type includes waits and remains queryable through the complete directory (0.404ms)
+✔ enactment review is scoped to fact execution while manuscript review retains literary duties (0.086166ms)
+✔ recovered patch rejection remains in history while failed and incomplete executions retain active errors (0.511334ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 10
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 6537.6355
+✔ manual style is reviewed, durable, deduplicated, and read-back committed (237.351958ms)
+✔ reject retains original bytes and no style file is created if originally absent (346.565042ms)
+✔ stale edit-style blocks reviewed replacement (178.439708ms)
+✔ stale edit-source blocks reviewed replacement (134.018833ms)
+✔ stale add-source blocks reviewed replacement (145.001541ms)
+✔ stale delete-source blocks reviewed replacement (141.380417ms)
+✔ failure and empty source preserve prior style (15.299458ms)
+✔ task-bound context always delivers current style even with an explicit chapter target (9.446708ms)
+✔ unbound default context still includes chapter, world and outline alongside style (76.704542ms)
+✔ native analysis accepts one fenced final envelope after visible progress, retaining source checks (2.509417ms)
+✔ read-only source task receives actual directory and exact file paths without embedding source contents (24.014333ms)
+✔ ambiguous or truncated fenced model results remain errors rather than selecting a candidate (0.517792ms)
+✔ source author restrictions survive while unsupported host instructions are corrected in-thread (0.84975ms)
+✔ chapter edits during generation stop publication and removed sources are not recreated (26.931792ms)
+✔ publication requires current project identity before any review is written (3.324833ms)
+✔ v2 evidence survives rejection, approved transaction, exact copy and context readback as one resource (466.791625ms)
+ℹ tests 16
+ℹ suites 0
+ℹ pass 16
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1821.4485
+✔ automatic project sample is exactly capped and dispersed across chapter order (54.948834ms)
+✔ short novel uses all prose and excludes recognized metadata or heading-only chapters (8.440208ms)
+✔ manual selection never samples another chapter and previews empty selection without starting (15.6735ms)
+✔ manual invalid, duplicate, missing and traversal names are rejected (4.328208ms)
+✔ Unicode sampling keeps code points intact and preserves original physical line maps (4.899ms)
+✔ automatic selection spans very many chapters and includes more short chapters to reach quota (31.226209ms)
+✔ manual preparation persists sampling identity and actual pipeline progress without touching style (208.651167ms)
+✔ sampled-source mutation blocks preparation publication and creates no stale review (4.18025ms)
+✔ concurrent different sampling selections cannot silently share another source scope (50.829208ms)
+✔ full coverage includes every chapter byte beyond the sample cap and binds a distinct running selection (137.144667ms)
+✔ full project coverage cannot silently mean a selected subset or an unknown scope (7.238666ms)
+ℹ tests 11
+ℹ suites 0
+ℹ pass 11
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 543.773833
+✔ style extraction tasks run concurrently and one independent verifier composes only after all finish (11.806875ms)
+✔ a failed observation worker aborts siblings and never publishes a partial synthesis (2.195125ms)
+✔ independent verifier must return final data with supported evidence and actual reading (0.442666ms)
+✔ source author constraints remain in local observations and final verification; invented host constraints are rejected (0.5525ms)
+✔ shards preserve exact source offsets and Unicode boundaries, including a single long physical line (1.9735ms)
+✔ malformed and ambiguous observation envelopes remain errors rather than guessed drafts (0.325709ms)
+✔ raw import style uses the common 50000-character cap and remaps sample evidence back to original source lines (24.099416ms)
+✔ nested style tasks share domain native-call capacity and cancelled queued work releases its place (0.589917ms)
+✔ full style analysis observes contiguous source beyond fifty thousand characters with at most three active calls (22.461917ms)
+ℹ tests 9
+ℹ suites 0
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 71.866083
+✔ one-shot reports actual tool events, isolates observers, and removes listeners on completion (34.682ms)
+✔ native provider transports activity without changing read-only task authority (0.759292ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 37.248417
+✔ review inference and rendezvous finish before the MCP tool deadline (0.371708ms)
+✔ a real rendezvous result at 240 seconds is accepted instead of failing at the old 200 seconds (93.630667ms)
+✔ review waiting still has a finite bound and stops when the parent is cancelled (167.436667ms)
+✔ a bounded parent one-shot keeps the same timeout in its isolated identity service (13.563333ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 277.074084
+PASS roleplay-profiles nine providers and generic have sourced profiles and references, not extra API fields
+PASS roleplay-profiles custom relay explicit binding and exact known hosts
+PASS roleplay-profiles model, connection, provider precedence and per-module inheritance
+PASS roleplay-profiles unsupported transport settings cannot enter the prompt configuration
+PASS roleplay-profiles settings persist without changing credentials, verification or effort
+PASS roleplay-profiles stale settings cannot overwrite newer configuration
+PASS roleplay-profiles resolved run snapshot is independent of later settings changes
+PASS roleplay-profiles old configurations gain defaults and retain identities
+roleplay-profiles: 8 checks passed
+PASS roleplay-runtime scene requirements activate at start and preserve declared memory policy
+PASS roleplay-runtime director guidance, independent packets, individual perceptions and author references
+PASS roleplay-runtime candidate version and authorship cannot be substituted by main chat
+PASS roleplay-runtime identity prompts and expression profile are persisted and survive a runtime prompt change
+PASS roleplay-runtime legacy cached scenes replay from setup without replacing the original stored candidate
+PASS roleplay-runtime speech is the actual step text; partial hearing must be a literal excerpt
+PASS roleplay-runtime visible exact names bind to handles without changing dialogue or exposing hidden and ambiguous names
+PASS roleplay-runtime delivery validates whole batch before publication and never auto-includes an unconscious actor
+PASS roleplay-runtime cross-character guidance references are rejected before any actor call
+PASS roleplay-runtime hard plot goals require real published-event evidence
+PASS roleplay-runtime failed actor preserves successful siblings and resumes only missing calls
+PASS roleplay-runtime cancellation prevents late response publication
+PASS roleplay-runtime twelve-round checkpoint continues without replaying completed responses
+PASS roleplay-runtime invalid setup leaves no partial participants or perceptions
+PASS roleplay-runtime three rejected resolutions stay unpublished and resume without actor regeneration
+PASS roleplay-runtime paused host cannot restart or revise itself in the same parent turn
+PASS roleplay-runtime rewind invalidates guidance, observations, prose, memories and rejected draft inputs
+PASS roleplay-runtime memory regeneration excludes rejected drafts, global feedback and performance directions
+PASS roleplay-runtime fixed feedback schema blocks arbitrary secret text and permits empty checks
+PASS roleplay-runtime empty memory increments are valid and preserve the exact baseline object
+PASS roleplay-runtime invalid memory citation invalidates only the exact identity output
+PASS roleplay-runtime ordinary continuation after an interrupted memory job retains completed writing and review (protocol 6)
+PASS roleplay-runtime ordinary continuation after an interrupted memory job retains completed writing and review (protocol 7)
+PASS roleplay-runtime memory corrections preserve history while removing author truth labels from the actor view
+PASS roleplay-runtime continuation freezes the profile and rejects old protocols, changed models and explicit profile refresh
+PASS roleplay-runtime personal setup permits cited common world knowledge but not another character card
+PASS roleplay-runtime current actor expression repair is isolated, archived and resolved before publication
+PASS roleplay-runtime actor-owned review findings request replay rather than rewriting the frozen response
+PASS roleplay-runtime new evidence appends an explicit belief correction without rewriting old memory
+PASS roleplay-runtime legacy history, model changes and source changes cannot reuse a new protocol session
+PASS roleplay-runtime new continuation contract advances normal waiting without pausing or discarding multichannel perceptions
+PASS roleplay-runtime new memory identity can correct illegal proposal evidence before a candidate is published
+PASS roleplay-runtime new director prepare repairs invalid personal references before any actor delivery
+PASS roleplay-runtime new director identity corrects invalid delivery without regenerating actor proposals or publishing failed drafts
+roleplay-runtime: 34 tests passed
+✔ meaningful phase, round, child or terminal changes wake the waiting parent (0.459583ms)
+✔ a silent scene returns bounded progress without reading hundreds of times (0.568333ms)
+✔ checkpoints migrate old saves and reuse large unchanged history while polling only the head (79.193917ms)
+✔ host revise only rewinds accepted events for the authorized replay route (1175.740834ms)
+✔ one returned actor wakes the wait before the rest of the same round finishes (68.911458ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1327.575292
+入队取消及过期后检查点仍为 1，候选未绑定；正常启动可绑定版本 7，队列已清空
+子场 21 条事件按 20+1 分页，两入口读到同一事件和见闻；结束后回到父章
+✔ queued cancellation, expiry and visible child record agree across the host and renderer API (1057.885333ms)
+✔ a completed start is idempotent and inline delivery checks the current chapter (857.271375ms)
+✔ a parent stopped after the host claimed start cannot bind the candidate (269.24725ms)
+✔ another conversation can read its scene while one host request is waiting (416.670708ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2606.041042
+✔ new actor target schema exposes only handles already present in the personal packet and keeps natural speech free (1.590709ms)
+✔ quote repair returns the actual source without silently normalizing punctuation or accepting a near match (0.450917ms)
+✔ native declaration binds selected actors and an absent new chapter before enactment without writing or widening scope (771.273542ms)
+✔ unpublished director guidance correction: repair (1130.510208ms)
+✔ unpublished director guidance correction: budget (656.133083ms)
+✔ unpublished director guidance correction: widen (526.01825ms)
+✔ current director pacing can be targeted without invalidating valid historical evidence (0.193708ms)
+✔ a continuation handoff cannot drop an existing author node before publishing a session (0.453166ms)
+✔ explicit present emotion is a current author state while a past feeling stays historical (0.363042ms)
+✔ one source-bound contract preserves wishes, outward actions and private future plans without merging them (0.44475ms)
+✔ autonomous activation needs no personal direction; explicit result/wish/foreign subject cannot become an intervention (0.316541ms)
+✔ native orchestration skips prepare for natural responses, keeps provenance backstage, respects no-memory and old frozen protocols (3682.943208ms)
+✔ chapter parser recognizes Chinese 回 headings without losing any source bytes (10.736083ms)
+✔ a first-round direction correction retains personas and still requires personal preflight (0.49625ms)
+✔ automatic scene keeps original requirement IDs and excludes other-scene endpoints and director inventions (0.405584ms)
+✔ explicit no-memory delivery is bound separately from story events and never mutates the input contract (0.2725ms)
+✔ closing an actually played scene needs no invented action or environmental event (0.116875ms)
+✔ a past intention cannot silently become the current mental state (0.145542ms)
+✔ writing handoff includes resources actually read by the main chat even without a second scope declaration (353.313417ms)
+✔ pacing guards repeated speeches and waiting without taking ownership of actor choices (0.199958ms)
+✔ native pacing returns to the director after two stagnant rounds and pauses after four without a fake chapter (1451.041125ms)
+ℹ tests 21
+ℹ suites 0
+ℹ pass 21
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 8590.753958
+✔ coverage requires every immutable chapter region, registered identities and located evidence (0.778958ms)
+✔ chapter headings without import labels still cover every source byte and physical line region (30.569041ms)
+✔ long-source character extraction performs an independent omissions phase and blocks an incomplete coverage claim (2.534416ms)
+✔ duplicate names require a model identity decision; explicit supported merges preserve the chosen card (0.189792ms)
+✔ repairs after a merge bind existing changes to entity IDs instead of stale array offsets (0.126292ms)
+✔ covered draft recheck keeps malformed output from poisoning the valid draft and receives review questions outside the source (0.482708ms)
+✔ structured character patches accept nullable data and bind redundant old indices through the explicit identity (0.149667ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 37.17625
+timeline-native-patch: approved event/whole changes, sibling preservation, alias add/remove, readback and overlap guards passed
+PASS author-chain linked recorder preserves chronology, partial hearing and unpublished attempts without repeated canonical text or private leakage
+PASS author-chain frozen legacy scene still receives its legacy input
+PASS author-chain independent style review returns cited feedback to the role author, withholds patch and carries actual style source
+PASS author-chain real host revise passes previous prose and specific feedback to a new author call without replaying events
+PASS author-chain new author revision replaces stale preparation bytes, receives a new review, preserves stale-version rejection and leaves formal content unchanged
+PASS author-chain missing narrative assessment cannot be treated as review success
+PASS author-chain style version change invalidates the authored candidate
+author-chain: 7 tests passed
+roleplay-native-denial: shell read rejected
+roleplay-native-denial: file read rejected
+roleplay-native-denial: MCP read rejected
+roleplay-native-denial: agent spawn rejected
+roleplay-native-denial: code execution rejected
+roleplay-native-denial: patch write rejected
+roleplay-native-isolation: ok (fixed App Server 0.166.0, zero tools, fresh context)
+✔ create/import conflicts never replace an existing Skill; edits bind original identity (260.437625ms)
+✔ front matter strings round trip and the body is preserved (414.652417ms)
+✔ legacy same-id sources survive migration without overwriting each other or native index (105.232833ms)
+✔ migration preserves native entries when its marker is missing (40.838458ms)
+✔ listSkills preserves healthy records and isolates an unreadable custom body (224.56875ms)
+✔ targeted reads isolate unrelated damage and never export an unreadable body as empty (222.717ms)
+✔ listSkills reads metadata and bodies from one write-side snapshot (259.670417ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1530.728042
+✔ existing clients sync changed configuration, retry failures and preserve resident threads (330.9575ms)
+real App Server Skill discovery/enable/disable/edit/restart/error/retry/disabled-missing/delete: passed
+✔ real App Server discovers valid YAML, updates existing client, removes deleted Skills and reloads after restart (526.268292ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 859.077583
+✔ same-route replacement clears process-local residency and bootstraps each client generation once (23.33975ms)
+✔ execution duties reach the intended thread types without widening sandbox or approval policy (0.756292ms)
+✔ a binding with older execution duties rebuilds from visible history instead of resuming old instructions (0.603583ms)
+✔ replacement resumes the persisted thread without creating, importing, or replacing conversation history (0.566166ms)
+✔ concurrent ensure calls wait for one shared successful bootstrap (0.45425ms)
+✔ failed bootstrap at rpc:skills/extraRoots/set remains retryable on the same manager (0.552541ms)
+✔ failed bootstrap at rpc:skills/list remains retryable on the same manager (0.40775ms)
+✔ late bootstrap completion after exit cannot mark a stale client initialized (0.477667ms)
+✔ late bootstrap completion after replacement cannot mark a stale client initialized (0.383167ms)
+✔ exit during thread resume cannot restore stale residency or silently replace the thread (0.567791ms)
+✔ an obsolete client cannot skip resume merely because its thread is already known (0.401458ms)
+✔ confirmation ledger failure retains the request and retry answers only after all persistence (1.899417ms)
+✔ confirmation progress failure retains the request and retry answers only after all persistence (0.62275ms)
+✔ confirmation checkpoint failure retains the request and retry answers only after all persistence (0.424625ms)
+✔ confirmation history-checkpoint failure retains the request and retry answers only after all persistence (0.40675ms)
+✔ concurrent same-decision confirmations share persistence and answer once; a changed decision is rejected (1.029208ms)
+✔ decline after ledger failure retries once without installing an approval (1.424166ms)
+✔ decline after progress failure retries once without installing an approval (0.543083ms)
+✔ decline after checkpoint failure retries once without installing an approval (0.542667ms)
+✔ decline after history-checkpoint failure retries once without installing an approval (0.548958ms)
+✔ interrupt during pending ledger cancels once and cannot resurrect approval (0.475ms)
+✔ interrupt during pending progress cancels once and cannot resurrect approval (0.362667ms)
+✔ interrupt during pending checkpoint cancels once and cannot resurrect approval (0.413166ms)
+✔ interrupt during pending history-checkpoint cancels once and cannot resurrect approval (0.363583ms)
+✔ exit during pending ledger cancels once and cannot resurrect approval (2.327542ms)
+✔ exit during pending progress cancels once and cannot resurrect approval (0.723792ms)
+✔ exit during pending checkpoint cancels once and cannot resurrect approval (0.52275ms)
+✔ exit during pending history-checkpoint cancels once and cannot resurrect approval (0.501833ms)
+✔ interrupt during explicit approval authorization cannot create a late approval (0.75225ms)
+✔ interrupt during automatic approval authorization cannot create a late approval (0.3175ms)
+✔ interrupt during automatic approval ledger cannot create a late approval (0.311792ms)
+✔ interrupt during automatic approval progress cannot create a late approval (0.352875ms)
+✔ exit during explicit approval authorization cannot create a late approval (0.469125ms)
+✔ exit during automatic approval authorization cannot create a late approval (0.443375ms)
+✔ exit during automatic approval ledger cannot create a late approval (0.592834ms)
+✔ exit during automatic approval progress cannot create a late approval (0.524958ms)
+✔ explicit approval persists the commit barrier before answering and retains prior pending commits (0.381958ms)
+✔ decline rolls back preparation stage on checkpoint failure, then persists the rejection on retry (0.852042ms)
+✔ interrupt during automatic approval checkpoint never installs a late approval (0.523958ms)
+✔ exit during automatic approval checkpoint never installs a late approval (0.454916ms)
+✔ user denial closes a chat without provider acknowledgement, freezes rejected item and imports its draft on the next branch (1.360542ms)
+✔ late approved patch cannot start commit after interrupted (0.414208ms)
+✔ late approved patch cannot start commit after finalizing (0.254625ms)
+✔ late approved patch cannot start commit after replaced (0.252417ms)
+ℹ tests 44
+ℹ suites 0
+ℹ pass 44
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 54.640042
+runtime-transport-recovery: ok (real manager/client, fake child streams; handshake, restart, stale exit, closed approval and stream cleanup)
+runtime-tool-transport: 14 cases passed (close/restart, stale child, framing, bounded response diagnostics and protocol errors)
+tool-turn-binding: ok (stale results/terminal/approvals rejected, early current result replayed, exact thread/turn ownership)
+PASS scoped-resource chapter list ignores a corrupt unrelated character and preserves pagination
+PASS scoped-resource chapter search ignores a corrupt unrelated character and returns the exact target
+PASS scoped-resource world queries also remain usable without silently accepting corrupt character data
+PASS scoped-resource unfiltered queries still include the complete resource set once the bad resource is repaired
+PASS scoped-resource exact world lore reads do not depend on the places JSON, while affected and full reads still fail
+mcp-scoped-resource-queries: 5 scenarios passed
+native-tool-retry: ok (invalid patch, model correction, approval, formal readback)
+model setup IDs: ok (native, insecure HTTP crypto, missing crypto, uniqueness, handler behavior and wiring)
+PASS PA-01 A selectable alternative name must not invalidate later fields of an ID-less place
+PASS PA-02 Cancellation acknowledged before a pending compatibility submission enters commit must prevent formal writes
+PASS PA-03 Cancelling a retryable failed promotion must persist and return cancelled
+PASS PA-04 Reading an active analysis from another service must not declare it interrupted
+PASS AUTH-05 A stale snapshot cannot replace cancelled or manufacture a commit decision
+PASS AUTH-06 All direct compatibility mutation APIs respect the same cancellation
+PASS AUTH-07 Concurrent adoption of a legacy staging project returns one run identity
+PASS AUTH-08 A real dead analysis owner is recovered explicitly with a new generation
+PASS AUTH-09 A legacy irreversible promotion decision wins over its contradictory old cancelled run
+PASS AUTH-10 A failed authority revision save rolls back the unacknowledged merge choice
+PASS AUTH-11 A failed authority save rolls back reviewed domain bytes and the review terminal
+PASS AUTH-12 Unregistered promotion recovery cannot adopt files absent from its manifest
+PASS AUTH-13 The run decision recovers even when the physical checkpoint was not advanced
+PASS AUTH-14 A dead source owner resumes its saved preview and metadata before staging exists
+PASS AUTH-15 A legacy committed merge is adopted from its verified file-transaction receipt
+PASS AUTH-16 A failed parsed source with no local worker claims a fresh token and stages its saved request
+PASS AUTH-18 A stale sessionId decision is rejected without changing either material or the bound run
+PASS AUTH-19 A stale sessionId reset cannot clear old choices or publish another material summary
+PASS AUTH-20 A decision rechecks session ownership when its write command executes
+PASS AUTH-21 A reset rechecks session ownership when its write command executes
+PASS AUTH-22 A valid schema 1 sessionId is adopted before ownership is enforced
+PASS AUTH-17 Candidate defaults and omissions are not authorization to erase existing facts
+PASS nested storage scopes keep their own journal when addressed through a parent path alias
+PASS existing timeline rejects retain originals by identity, including reordered and unmentioned events
+PASS existing nested entities reject to original identity and fields; rejected new entities are absent
+PASS promotion interrupted after target rename resumes the same operation and receipt
+PASS cancel after commit decision reports the completed project and its receipt
+PASS cancel before commit decision creates no formal project and cannot resume
+PASS each persisted completion boundary recovers before reads and keeps one project/receipt
+PASS interrupted promotion rejects external changes without adopting or overwriting them
+PASS separate service instances serialize finalization and return the same receipt
+PASS rejecting world facts preserves the original Markdown bytes as well as structured data
+PASS cross-process cancellation before decision is durable and repeatable
+PASS interruption during ownership bootstrap recovers its journal before preparing again
+PASS callbacks outliving a lease or transaction cannot inherit expired lock ownership
+PASS recovery never redirects a registry identity that now belongs to a different directory
+PASS a durable promotion decision reserves its target across process death
+PASS corrupt promotion records stop recovery without replacing the record or creating a project
+PASS different promotions preserve both registry entries; committed replay preserves later edits
+PASS SIGKILL after rename recovers durable ownership after stale process locks expire
+PASS recovery after formal registration keeps later user edits and completes the original receipt
+PASS schema 1 pending decisions bind to saved originals after a fresh process restart
+PASS cancellation between target reservation and commit decision wins before publication
+PASS ordinary file locks release completed and rejected writes across projects
+PASS legacy identity migration and CAS use one logical character and preserve memory
+PASS copied transaction histories reject old identities without blocking fresh edits
+PASS reviewed UTF-8 plans compare exact bytes and preserve replacement characters and BOMs
+PASS ordinary save queues behind batch commit and the later user edit wins
+PASS rollback owns attempted writes only, even when an untouched file equals proposed bytes
+PASS quote contradiction and related-page mention cannot become accepted facts
+PASS persisted decisions survive a fresh process; unresolved and stale reviews cannot commit
+PASS prepared and writing journals reject a fresh identity without recovering either root
+PASS committed journal with a malformed stored id rejects the same-id transaction unchanged
+PASS real process death after rename recovers before any ordinary save and exact-plan retry is idempotent
+PASS binary resources roll back byte-for-byte and concurrent processes serialize domain updates
+PASS rejecting a new entity does not create an unnamed authoritative card; timeline rejections preserve positions
+PASS event reviews expose checked field citations and old committed ledger reads never rewrite saved data
+PASS analysis Markdown choices preserve exact bytes, missing files and captured versions without changing other review kinds
+PASS recovery stops at third-party bytes and never overwrites them or accepts a later save
+PROJECT_TRANSACTION_REVIEW 16/16 passed
+PASS bounded chunks preserve all bytes, including oversized paragraphs and emoji
+PASS identity rejects traversal/symlinks/collisions and preserves special identities
+PASS offline payload loading batches interleaved files without losing index semantics
+PASS offline single sync ignores other missing payloads and retries only its own entry
+PASS production offline IPC acknowledges saved content without replay; legacy/unsupported stay pending
+PASS offline sync writes its index only after the project transaction and retry preserves later edits
+PASS pending offline writes share the project transaction with normal saves and retain durable receipts
+PASS pending offline writes exclude directory moves and resolve the moved registration for later sync
+PASS manual draft commits retain identity ownership across relocation and replay receipts idempotently
+PASS desktop writes hold novel identity across directory moves and fail after deregistration
+PASS offline replay edits the existing master outline and only the identified timeline event
+PASS character-only extraction selects characters by id after catalog reorder
+PASS regeneration failure/empty/invalid retains cards, index and memory; approval binds version
+PASS regeneration IPC rejects a model result after same-ID rebinding and retries at the new location
+[enricher] fanwork="测试原作" sphere="global" (fixture, fixture)
+[enricher] processing 1 characters with concurrency=6
+[enricher] 1 个角色 → 1 形成候选/保留已有结果, 0 失败/跳过
+[enricher] fanwork="测试原作" sphere="global" (fixture, fixture)
+[enricher] processing 1 characters with concurrency=6
+[enricher] 1 个角色 → 1 形成候选/保留已有结果, 0 失败/跳过
+PASS enrichment IPC rejects a model result after same-ID rebinding and retries at the new location
+PASS analysis entry bounds domain concurrency, supplies complete source files and preserves world/identities through promotion
+PASS long source hints are not truncated; checkpoint identity and reviewed source versions include them
+PASS only outline and style success still requires independent content decisions and preserves source evidence
+PASS all failure never writes empty success; truncated JSON stays partial and keeps original domain
+PASS merge complete plan survives restart, rejects stale review, records each actual resource and idempotent receipt
+PASS merge requires a new explicit review when master authority changes from legacy to canonical
+PASS committed storage receipt survives a failed UI checkpoint and never replays over later edits
+[enricher] fanwork="测试原作" sphere="global" (fixture, fixture)
+[enricher] processing 2 characters with concurrency=6
+[enricher] 2 个角色 → 1 形成候选/保留已有结果, 1 失败/跳过
+[enricher] fanwork="测试原作" sphere="global" (fixture, fixture)
+[enricher] processing 1 characters with concurrency=6
+[enricher] 1 个角色 → 1 形成候选/保留已有结果, 0 失败/跳过
+PASS real enrichment entry executes helpers, isolates failures, validates identity and supports cancellation
+[enricher] fanwork="测试原作" sphere="global" (fixture, fixture)
+[enricher] processing 1 characters with concurrency=6
+[enricher] 1 个角色 → 1 形成候选/保留已有结果, 0 失败/跳过
+PASS legacy dotted novel IDs can start enrichment and append to their existing run log
+[enricher] fanwork="测试原作" sphere="global" (fixture, fixture)
+[enricher] processing 1 characters with concurrency=6
+[enricher] 1 个角色 → 1 形成候选/保留已有结果, 0 失败/跳过
+PASS native dynamic reading covers the full page tail in bounded prompts and retains unconfirmed provenance
+PASS enrichment three-way save preserves concurrent user edits, new fields, deletions and task ownership
+PASS Saga records partial analysis, binds compatibility merge and completed retry never re-promotes
+PASS cancelled analysis cannot be resurrected by a late completion or failure
+DATA_IMPORT_SAFETY 28/28 passed (production storage/IPC with fake model and web transport)
+PASS source-authority explicit blanks, short revisions, extension fields and attribution survive canonical save and patch
+PASS source-authority invalid memories reject before candidate approval or formal write; omission and empty are distinct
+PASS source-authority ordinary Markdown and unsupported YAML preserve all bytes; recognized metadata roundtrips scalar types
+PASS source-authority renderer default migration never writes, historical targets and unreadable caches are explicit
+PASS source-authority opening/inspection cannot migrate; explicit destination owns source once and transaction failure is retryable
+PASS source-authority read failure never becomes an empty target or completed claim
+PASS source-authority an unassigned imported title cannot prepend an empty Markdown heading to intact source
+PASS source-authority all early and final user decisions reach persistent source with lossless budgeted chunks
+PASS source-authority ending assessment passes only independent current complete evidence; refusal, unknown and changed versions stay open
+PASS source-authority registered public entry points reject swapped identities without changing bytes and can recover
+PASS source-authority create validates aliases and copied identities before writes while explicit import retains move controls
+PASS source-authority opening a valid legacy import creates the standard layout only after metadata validation
+PASS source-authority import retries metadata that appears while waiting for the registry lock
+PASS source-authority an inaccessible offline registration does not block independent create or import
+PASS source-authority missing corrupt and offline metadata stay distinguishable without read-path initialization
+source-authority-closure: ok (15 scenarios)
+PASS source-reaudit literal extension keys are data, not inherited object properties, in normalization and patch
+PASS source-reaudit an empty registered roster has no model-selectable specified or all participant set
+PASS source-reaudit new metadata wrapping preserves every leading body newline and can clear the final identifying field
+PASS source-reaudit an explicit foreign memory identity cannot append its facts to the requested character
+PASS source-reaudit an unreadable complete opinion source stops analysis without a producer call or success checkpoint
+PASS source-reaudit old prompt checkpoints are not reused after the analysis contract changes
+PASS source-reaudit world replacement candidates project reviewed choices with frozen derived baselines
+PASS source-reaudit completed ending refresh reaches current conversation, durable message, restart and direct continuation without inference
+source-authority-reaudit: ok (8 scenarios)
+TEST_PASS legacy_name_from_raw: 吴老狗
+TEST_PASS legacy_role_from_raw: 反派-厉鬼
+TEST_PASS legacy_does_not_infer_appearance
+TEST_PASS legacy_does_not_infer_personality
+TEST_PASS legacy_does_not_infer_background
+TEST_PASS legacy_does_not_infer_quotes
+TEST_PASS legacy_current_fields_and_source_retained
+TEST_PASS list_characters_preserves_current_and_legacy_source
+TEST_PASS list_characters_preserves_attributes_without_semantic_projection
+
+TEST_SUMMARY 9/9 passed, 0 failed
+TEST_PASS F1_parse_standard_frontmatter_title
+TEST_PASS F2_parse_bom_crlf_fullwidth_colon_title
+TEST_PASS F3_read_frontmatter_from_file_sync_title
+TEST_PASS F4_resolve_title_prefers_heading_over_fallback
+TEST_PASS F5_resolve_title_prefers_metadata_over_heading
+TEST_PASS F6_resolve_title_falls_back_when_content_has_no_heading
+
+TEST_SUMMARY 6/6 passed, 0 failed
+TEST_DONE
+TEST_PASS identity, byte differences, unknown fields, negation/quotation/multiple subjects and exact cultural routing (deterministic fixture only)
+IMPORT-B01 passed: zero-byte TXT creates one explicitly empty recoverable staging chapter.
+IMPORT-B07 passed: CJK, space, emoji, and Korean/Japanese source filename survives parse, staging, and readback.
+PASS twelve real disk cards produce twelve complete same-ID differences; memory is excluded
+PASS semantic fixture receives actual complete card objects; remaining four stay unverified
+PASS identical cards and absent character directory produce no false differences
+TEST_PASS independent same-name formal readback, explicit alias binding, persisted choice, concurrent edit guard and cancellation
+PASS selected chapter snapshot keeps full existing facts and original file provenance
+PASS full scan follows explicit structure, includes remaining chapters once
+PASS empty, unsafe and missing explicit ranges fail without writes
+PASS merge reviews data only and retains saved facts, constraints and old evidence
+PASS acceptance commits candidate and immutable evidence in one formal plan; body stays unchanged
+PASS new run cancellation retains prior accepted source and formal facts
+PASS rejecting all changes keeps formal bytes and creates no new evidence files
+PASS editing a reviewed character prevents stale scan save and evidence publication
+PASS evidence snapshot version is protected by the same commit decision
+PASS editing or deleting a captured chapter before merge preparation rejects obsolete scan results
+PASS editing a captured chapter after review prevents formal writes and never restores the old chapter
+PASS an unrelated chapter edit does not invalidate a selected-chapter scan or become a write
+TEST_PASS existing-chapter-scan 12/12; no model calls
+TEST_PASS import-saga-regression
+IMPORT-T10A passed: resetItem clears only its reviewed item and preserves the other durable decision.
+IMPORT-T10B passed: malformed and unknown item identities are rejected without clearing any decision.
+IMPORT-T10C passed: resetAll remains the legacy no-itemId operation and leaves the target novel unchanged before finalization.
+✔ real parser staging distinguishes identical bytes from a same-size revised ending (210.024125ms)
+✔ parse-preview-start-resume freezes content across mutation and one staging failure (322.503625ms)
+✔ direct compatibility staging handles unreadable sources and historical weak digests (353.347417ms)
+✔ valid EPUB preserves title and spine order while full bytes govern identity (239.645583ms)
+✔ older injected callers without paths or metadata can still stage (310.873833ms)
+✔ zero-byte text preserves empty content and changes duplicate identity on one new byte (110.429625ms)
+✔ multi-file previews sort content but duplicate identity retains selection order and bytes (217.911625ms)
+✔ edited preview content stages without binding duplicate identity to original bytes (216.53725ms)
+✔ a caller can edit analysis hints without changing the parsed chapters (107.343167ms)
+ℹ tests 9
+ℹ suites 0
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2114.51975
+✔ concurrent desktop frames and operations receive only their own progress until settlement (3.711667ms)
+✔ private run logs stay local and retain redaction of internal reasoning (8.813875ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 14.329083
+✔ acknowledged cancelled wins over a delayed analysis response (1.072625ms)
+✔ acknowledged completed wins over a delayed analysis response (0.312209ms)
+✔ a closed and reopened panel ignores the previous cancellation reply (0.351083ms)
+✔ a closed and reopened panel ignores the previous cancellation error (0.270167ms)
+✔ selecting another recoverable run supersedes a pending cancellation immediately (0.266833ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 4.854375
+✔ desktop and browser bridges share their public surface and import wire semantics (2.854125ms)
+[lanRemote] listening on http://127.0.0.1:59689
+✔ paired clients receive only progress from their own RPC and can recover its formal result (3047.783625ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3052.624666
+TEST_PASS durable completed receipts project same resources after finalize or checkpoint resume without writes
+TEST_SUMMARY 1/1 passed, 0 failed
+TEST_PASS unchanged 100ms deadline: eager result collection, slow caller, actual timeout, hung start, late success and cancel
+TEST_PASS import evidence provider is explicitly read-only and never attaches mutation skills/project authority
+TEST_PASS real target URLs, redirect/entity decoding, invalid-target rejection and result/snippet ownership
+TEST_PASS import-atomic-boundary-regression
+PASS host preserves native identity and complementary fact decisions without mechanical merging
+TEST_PASS native_subject_review_requires_repair_and_keeps_unknown
+TEST_SUMMARY 1/1 passed, 0 failed
+TEST_DONE
+[enricher] fanwork="作品" sphere="east-asian-jp" (undefined, fixture)
+[enricher] processing 1 characters with concurrency=3
+[enricher] 1 个角色 → 1 形成候选/保留已有结果, 0 失败/跳过
+[enricher] fanwork="作品" sphere="east-asian-jp" (undefined, fixture)
+[enricher] processing 1 characters with concurrency=3
+[enricher] 1 个角色 → 1 形成候选/保留已有结果, 0 失败/跳过
+[enricher] fanwork="作品" sphere="east-asian-jp" (undefined, fixture)
+[enricher] processing 1 characters with concurrency=3
+[enricher] 1 个角色 → 0 形成候选/保留已有结果, 1 失败/跳过
+[enricher] fanwork="作品" sphere="east-asian-jp" (undefined, fixture)
+[enricher] processing 1 characters with concurrency=3
+[enricher] fanwork="作品" sphere="east-asian-jp" (undefined, fixture)
+[enricher] processing 1 characters with concurrency=3
+[enricher] 1 个角色 → 0 形成候选/保留已有结果, 1 失败/跳过
+enrichment-candidate-coverage: native facts, cultural routing, preserved author data, durable review, unknown/empty/failure and no fixed coverage gate passed
+✔ ordinary source facts append while an explicit correction materializes the final full profile (1.178416ms)
+✔ correction rejects identity, metadata, author notes, missing fields, wrong types, stale old values and ambiguous operations (0.270583ms)
+✔ corrections use actual page anchors and require the same supported semantic/version review (0.689ms)
+✔ a corrected field is reviewed explicitly and saved with old facts, author limits and provenance intact (202.814167ms)
+✔ rejecting correction preserves its original bytes while accepting independent additions (198.715166ms)
+✔ a current author edit before preparation becomes a conflict and cannot be replaced by the old correction (272.737209ms)
+✔ review-time edits stop the entire formal transaction and leave both correction and addition unsaved (178.383959ms)
+✔ storage preparation independently rejects forged correction baselines and protected targets (62.470375ms)
+✔ a supported correction survives an unrelated citation repair followed by an empty corrections list (0.391166ms)
+✔ an explicit retraction removes the proposed correction without guessing from notes or empty output (0.18825ms)
+✔ unsupported or fabricated corrections are never retained as an accepted draft (0.197209ms)
+ℹ tests 11
+ℹ suites 0
+ℹ pass 11
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 920.675375
+PASS native source facts keep categories open and never copy page introductions mechanically
+PASS skin dialogue and source variants stay distinct without fabricated combinations
+PASS production dynamic research receives shared style, full source and native evidence review
+PASS existing costume plus new sourced variant reaches review and survives approved save
+PASS regeneration uses native source contract; AI merge retains shared policy and original bytes
+PASS per-field evidence uses its own quote, including punctuation mismatches, without asserting semantic truth
+PASS all field citations survive native mapping and approved review without losing the original
+PASS long dynamic page retains version heading and tail in the tool evidence snapshot
+PASS native research preserves cultural routing and distinguishes author evidence from web claims
+[enricher] fanwork="鬼灭之刃" sphere="east-asian-jp" (东亚（日本）, registry)
+[enricher] processing 1 characters with concurrency=6
+[enricher] 1 个角色 → 1 形成候选/保留已有结果, 0 失败/跳过
+PASS explicit enrichment reruns previously successful cards through native research
+PASS native supplementation preserves legacy array dialogue instead of replacing it with new text
+PASS native evidence continuation keeps one thread, rebinds turns and archives once
+character-fact-quality: 12/12 groups passed (transport fixtures, not semantic model validation)
+✔ official transport preserves every result, query operator, URL and public field (10.079792ms)
+✔ fetch preserves full Markdown and exact requested URL (0.23925ms)
+✔ HTTP failures preserve original public error payload without key in error message (0.66575ms)
+✔ malformed JSON preserves status and public response body (0.160708ms)
+✔ validates protocol boundaries without rewriting Unicode queries or guessing semantics (0.336667ms)
+✔ caller cancellation prevents a request and aborts a pending real response body (128.6575ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 142.876041
+✔ generic page transport retains complete text with Infinity and forwards cancellation (10.890333ms)
+✔ Bing retains real HTTP(S) links without character-specific domain rewriting or filtering (0.790833ms)
+✔ general search keeps cultural source order independently of provider completion order (0.278625ms)
+✔ native fallback transports the application cultural search language (0.129125ms)
+✔ source directions preserve the query and only add the chosen site constraint (0.379583ms)
+✔ general source selection reaches a real search without caller-only character metadata (0.357416ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 15.689916
+✔ dynamic tool dispatch binds both thread and turn and rejects project tool authority (0.970292ms)
+✔ tool failure is a public failure result; host neither retries nor fabricates success (0.112292ms)
+✔ in-flight callback cannot return successful evidence after cancellation (1.192625ms)
+✔ one-shot research refuses write/project/identity contexts before any runtime call (1.935375ms)
+✔ thread start exposes dynamic definitions while disabling provider web search and project MCP (0.191917ms)
+✔ native failed dynamic call remains recoverable and does not interrupt the research turn (0.402375ms)
+✔ evidence records only successfully fetched exact text; cancellation closes subsequent calls (0.576417ms)
+✔ one-shot passes fetched evidence to inspector and closes tools after completion (0.753542ms)
+✔ native can choose another URL after a failed dynamic call in the same turn (0.345666ms)
+✔ abort interrupts the active one-shot, closes callbacks and archives its own thread (0.306833ms)
+✔ abort during native startup cleans up and interrupts the late turn result (0.226958ms)
+ℹ tests 11
+ℹ suites 0
+ℹ pass 11
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 9.021875
+PASS manual-draft outline master uses one file across legacy UI drafts, native workspace and MCP mutations
+PASS manual-draft concurrent collection addition is not a deletion permit
+PASS manual-draft changed and deleted targets are checked before any write
+PASS manual-draft unchanged neighbors are not overwritten by an old draft
+PASS manual-draft partial failure rolls back written cards and keeps concurrent additions
+PASS manual-draft lost acknowledgement retry returns original receipt without replaying stale bytes
+PASS manual-draft duplicate and identity-less entities fail without writes
+PASS manual-draft imported timeline no-op and migration preserve semantics and sources
+PASS manual-draft timeline finite numeric IDs use logical keys and preserve stored number types
+PASS manual-draft timeline manual drafts reject malformed and non-object storage without deleting bytes
+PASS manual-draft timeline ordering is explicit and preserves unseen neighbors and concurrent fields
+PASS manual-draft single event mutation leaves unapproved legacy neighbors intact
+PASS manual-draft normal native single-event and canonical collection are independently preparable without formal writes
+PASS manual-draft character form unchanged roundtrip retains commas typed attributes and extension-only skins
+PASS manual-draft renderer save rejects rebound identity and missing entity ID before calling host
+PASS manual-draft LAN HTTP draft IDs work without secure-context randomUUID
+PASS manual-draft save receipt advances only submitted changes and never unseen neighbors
+PASS manual-draft autosave IDs are immutable and restore requires preview hash and current baseline
+TEST_PASS manual-drafts 18
+TEST_PASS save_characters_roundtrip: characters replaced and reloaded
+TEST_PASS save_world_roundtrip: world updated and reloaded
+TEST_PASS save_timeline_roundtrip: timeline replaced and reloaded
+TEST_PASS save_style_roundtrip: style updated and reloaded
+TEST_PASS save_outline_roundtrip: outline updated and reloaded
+TEST_SUMMARY 5/5 passed, 0 failed
+TEST_PASS AR1_asset_legacy_index_migrates_to_item_files: legacy assets.json migrated to assets/items
+TEST_PASS AR2_asset_grant_rejects_stale_snapshot: baseGrantedTo protects asset grants
+TEST_PASS AR3_chapter_revisions_roundtrip_and_restore: revision list/read/restore works
+TEST_PASS AR4_asset_search_returns_asset_targets: asset search finds migrated assets
+
+TEST_SUMMARY 4/4 passed, 0 failed
+TEST_DONE
+TEST_PASS ordinary writes retain their loaded generation and explicit conflict decisions bind the selected generation
+TEST_PASS creation acknowledgement advances the resource generation before the next queued text write
+TEST_PASS delayed save preserves typing and advances only saved baseline
+TEST_PASS overlapping manual/autosave writes serialize with successful predecessor base
+TEST_PASS debounced closure uses fresh saved baseline rather than typing-time base
+TEST_PASS failed writes preserve draft and do not poison queue
+TEST_PASS explicit verified base is not silently rebased
+TEST_PASS successful AI replacement applies only if editor has not changed
+TEST_PASS late project response cannot alter other project editor
+TEST_PASS switch flush waits for disk and cancels only source-project debounce
+TEST_PASS typing during switch flush is saved before reset
+TEST_PASS typing during structure flush is saved before project reset
+TEST_PASS failed structure write remains a switch barrier until retry succeeds
+TEST_PASS failed switch flush leaves source draft visible
+TEST_PASS manual flush cancels debounce and preserves typing during save
+TEST_PASS restore cancels stale debounce and follows pending save
+TEST_PASS restore preserves typing made after the restore request
+TEST_PASS late restore failure cannot replace a newer history selection status
+TEST_PASS project keys isolate simultaneous chapter writes
+TEST_PASS project switch waits for the active structure deletion
+TEST_PASS drain waits for queued source-project writes without waiting for other projects
+TEST_SUMMARY 21/21 passed, 0 failed
+TEST_DONE
+TEST_PASS ANI1_desktop_uses_push_without_periodic_active_project_reads
+TEST_PASS ANI3_fallback_recovers_missed_close_and_ignores_failed_stale_or_unmounted_reads
+TEST_PASS ANI2_workspace_switcher_pushes_active_novel_updates: WorkspaceSwitcher explicitly notifies App after open/close/create/import flows
+
+TEST_SUMMARY 3/3 passed, 0 failed
+TEST_DONE
+TEST_PASS SOR1_read_chapter_meta_extracts_heading_without_frontmatter: lightweight chapter metadata reads can now recover the leading H1 for legacy files
+TEST_PASS SOR1b_list_chapter_metas_batches_startup_reads: chapter metadata can now be collected in one main-process sweep for startup hydration
+TEST_PASS SOR2_cold_tree_uses_metadata_and_reloads_only_open_text
+TEST_PASS SOR3_main_process_defers_noncritical_startup_work: Skill migration, quota enforcement, feedback sync and staging cleanup run after createWindow instead of blocking initBackend
+
+TEST_SUMMARY 4/4 passed, 0 failed
+TEST_DONE
+TEST_PASS manual post-write action saves before passing only the selected chapter to the shared review flow
+TEST_PASS double click cannot start a second pending save or scan
+TEST_PASS project change during save suppresses a late scan panel
+TEST_PASS navigation change during save suppresses a late scan panel
+TEST_PASS failed save keeps the scan unopened and restores the action
+TEST_PASS typing again while a save is pending cannot scan stale disk content as the current draft
+TEST_PASS deleted or renamed target cannot be silently scanned
+TEST_SUMMARY 7/7 passed, 0 failed
+PASS lazy read publishes a current snapshot
+PASS typing during lazy read owns the current draft
+PASS new pushed snapshot and later typing supersede an older lazy read
+PASS a different project cannot receive a late read
+PASS missing snapshot removes the node instead of opening an empty file
+TEST_SUMMARY 5/5 passed, 0 failed
+TEST_PASS two distinct chapter opens honor the last click even when responses reverse
+TEST_PASS data page navigation supersedes a pending chapter read
+TEST_PASS settings page navigation supersedes a pending chapter read
+TEST_PASS existing tab navigation supersedes a pending chapter read
+TEST_PASS project change prevents a late chapter activation
+TEST_PASS a valid single open still activates and selects its search hit
+TEST_SUMMARY 6/6 passed, 0 failed
+TEST_PASS CSS1_ipc_save_is_atomic_with_revision: index failure preserves bytes/revisions/snapshots and the identical request retries successfully with canonical metadata
+TEST_PASS CSS2_renderer_reconciles_after_save: manual save, autosave, and close-tab save all reapply the canonical title/displayName snapshot
+
+TEST_SUMMARY 2/2 passed, 0 failed
+TEST_DONE
+novel structure persistence: ok (disk round trips, empty groups, duplicate titles, legacy recovery, no loss)
+PASS confirmed volume delete commits files, tree, snapshots and idempotent receipt
+PASS cancel, stale structure and mismatched chapter set never delete
+PASS section deletion and empty volume commit without touching another section
+PASS multi-section volume deletes its complete membership; empty section can be removed
+PASS failure after deletes rolls back files, structure, revisions and receipts
+PASS interrupted transaction recovers before next read in a new process
+RECOVERY_READBACK {"phase":"applied","childExit":81,"recoveredExists":true,"recoveredContent":"原正文","beforeGeneration":"initial","recoveredGeneration":"initial","volumeCount":2}
+RECOVERY_READBACK {"phase":"committed","childExit":82,"recoveredExists":false,"recoveredContent":"","beforeGeneration":"initial","recoveredGeneration":"deleted:delete-test:chapter-001.md","volumeCount":1}
+PASS deletion generation and files recover together at applied and committed boundaries
+PASS concurrent structural writer is serialized and stale confirmed target is rejected
+PASS volume deletion survives concurrent title and chapter naming saves
+PASS legacy tree deletion validates the reconstructed membership before upgrading
+PASS v2 unowned external file is recovered without numeric reassignment; legacy still restores
+PASS editor matching, full-text search and disk replacement resolve the same original span
+PASS searchNovel reads legacy raw timeline aliases without normalizing disk records
+PASS search distinguishes complete empty, partial unreadable resources and total failure
+TEST_SUMMARY 14/14 passed, 0 failed
+PASS deleted empty file rejects an existing-resource save and requires explicit creation
+PASS same-name empty recreation rejects its predecessor generation despite equal body
+PASS generation survives receipt pruning and a fresh process
+PASS history restore rejects a same-bytes replacement after preview
+PASS v2 recovery permits confirmed deletion of unrelated empty volume without losing external files
+PASS missing mappings do not make unrelated deletion permanently stale
+PASS timeline parse failures retain line identity and distinguish failed and partial search
+PASS queued ordinary save after deletion cannot recreate an empty chapter
+PASS simultaneous explicit restorations allow exactly one creator
+PASS concurrent search scopes keep failure counts independent
+PASS semantic timeline failures retain physical lines and valid neighbors without changing disk bytes
+PASS valid JSON non-records are failed diagnostics, while valid legacy textual events remain searchable
+TEST_SUMMARY 12/12 passed, 0 failed
+PASS next-chapter structured new-chapter scope does not count 100000 old words toward a 3000-word next chapter
+PASS next-chapter explicit range honors exact requested boundaries and never rolls back a save
+PASS next-chapter unrelated existing chapter edits do not satisfy new writing
+PASS next-chapter no writes, stale hashes, missing creates and deleted chapters cannot count
+PASS next-chapter current chapter and explicit whole-novel targets remain distinct
+PASS next-chapter generic writing and legacy constraints count saved chapters, never every chapter
+PASS next-chapter an empty first attempt can bind the chapter saved by a continuation
+PASS next-chapter create followed by replacement retains new-chapter identity
+PASS next-chapter persisted continuation binds original chapter and excludes unrelated later saves
+next-chapter-wordcount: ok (9 scenarios)
+(node:88785) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///Users/potablewater/Desktop/MultiAgentNovelAssistant-architecture/test/chat-feedback-payload.test.js is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to /Users/potablewater/Desktop/MultiAgentNovelAssistant-architecture/package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+PASS CFP1_context_mode_includes_recent_tool_calls_and_checkpoint
+PASS CFP2_opinion_mode_omits_logs_and_sensitive_context
+PASS CFP3_default_omits_tool_inputs_results_and_body_even_with_screenshot
+PASS CFP4_context_mode_bounds_messages_and_includes_native_tool_records
+PASS CFP6_native_reasoning_and_structured_diagnostics_never_leak
+PASS CFP5_native_reasoning_and_structured_diagnostics_never_leak
+PASS FS1_submitFeedback_has_sync_metadata
+PASS FS2_updateSyncMeta_updates_status_and_index
+PASS FS3_listPendingForSync_filters_correctly
+PASS FS4_recoverStuckSyncing_resets_to_pending
+PASS FS5_computeNextRetryAt_exponential_backoff
+PASS FS6_classifyError_network_errors
+PASS FS7_classifyError_feishu_errors
+PASS FS8_fieldMapper_maps_payload_correctly
+PASS FS9_syncLock_acquire_release
+PASS FS10_fieldMapper_attachment_field
+PASS FS11_manualRetry_countsConnectionFailureFromResetCount
+[feedbackSync] Sent feedback fb-test-sync-17-retry to Feishu record remote-fb-test-sync-17-retry
+[feedbackSync] Sent feedback fb-test-sync-17-scheduled to Feishu record remote-fb-test-sync-17-scheduled
+PASS FS17_rendererLogPolicy_preservesPayloadAcrossRetryAndScheduledSync
+PASS FS12_staleScanRecord_doesNotOverwriteSentRecordOnConfigFailure
+PASS FS13_scheduledProcessing_skipsTerminalSyncingAndFutureRecords
+PASS FS14_lockContention_doesNotOverwriteSyncingRecord
+PASS FS15_manualRetry_allowsSyncingRecordWithoutInflightLock
+PASS FS16_startupRecovery_preservesConcurrentDeliveryAcknowledgement
+[feedbackSync] Sent feedback fb-test-sync-18 to Feishu record remote-fb-test-sync-18
+PASS FS18_stopStartSecondWorkerAndManualRetry_keepOneInflightSend
+[feedbackSync] Sent feedback fb-test-sync-19 to Feishu record remote-fb-test-sync-19
+PASS FS19_manualRetryAfterStop_doesNotDuplicateInflightSend
+PASS FS20_staleLockOwner_cannotReleaseReacquiredLock
+PASS FS21_terminalRelayFailure_preservesErrorAndClearsNextRetry
+PASS FS22_maxRetriesTerminal_clearsPreviousNextRetry
+✔ desktop and LAN IPC preserve the event, result, and public error message (65.484792ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2068.218125
+✔ load cannot revert a concurrent settings change (2.261625ms)
+✔ clearLegacyLicenseMaterial cannot revert a concurrent settings change (0.407667ms)
+✔ app settings use the persisted file for cleanup, public reads and partial saves (29.547ms)
+✔ all config readers reject non-object JSON without changing any bytes (8.411625ms)
+✔ all config readers reject future numeric and numeric-string versions without migration (3.481958ms)
+✔ a missing config still initializes defaults and has no legacy material to clear (8.299375ms)
+✔ legacy and unversioned objects retain their settings during migration (24.200917ms)
+✔ all config readers preserve JSON syntax errors without changing any bytes (1.92875ms)
+✔ all config readers propagate file access errors without creating a file (0.590917ms)
+✔ a silent startup check still announces a newer release (2.186ms)
+✔ a forced check bypasses the recent-check interval and skipVersion (0.36525ms)
+✔ a non-interactive check returns a new version without host dialogs (0.20325ms)
+✔ skipVersion compares against the sole release metadata response (0.171709ms)
+✔ checking for an update and skipping it keeps the check time and checkbox choice (0.234125ms)
+✔ opening and closing a project only updates the active project settings (30.097667ms)
+ℹ tests 15
+ℹ suites 0
+ℹ pass 15
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 115.33275
+✔ same-code setAuthCode preserves the offline lease and access cache without persistent writes (0.670166ms)
+✔ auth-code replacement retries lease deletion after a failure and restart (0.278416ms)
+✔ auth-code write failure after lease deletion leaves a consistent state for restart and retry (0.118459ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3.413458
+TEST_PASS license-session-manager-regression
+PASS feedback-security registered handlers use the worker created during deferred startup
+PASS feedback-security invalid IDs rejected across storage and IPC
+PASS feedback-security duplicate concurrent submissions retain first record and attachment
+PASS feedback-security parallel records retained in index
+PASS feedback-security index extensions survive record and receipt updates
+PASS feedback-security damaged index rejects submission before attachments or staging
+PASS feedback-security damaged index preserves authoritative delivery and attachment receipts
+PASS feedback-security index file safety errors propagate after saving the receipt
+PASS feedback-security failed publication leaves no partial record and can be retried
+[feedbackSync] Sent feedback fb-mabc1234-abc123 to Feishu record fixture-record
+PASS feedback-security safe legacy records remain readable and syncable
+PASS feedback-security attachment names cannot escape or silently replace each other
+PASS feedback-security record and index symlinks rejected without touching targets
+PASS feedback-security forged attachment paths and symlinks never uploaded
+PASS feedback-security mismatched and malformed records isolated from valid records
+[feedbackSync] Sent feedback fb-ipc to Feishu record fixture-record
+PASS feedback-security IPC screenshot submission query retry and duplicate failure
+[lanRemote] listening on http://127.0.0.1:59701
+[feedbackSync] Sent feedback fb-lan to Feishu record fixture-record
+PASS feedback-security authenticated LAN uses production feedback IPC handlers
+PASS feedback-security outbox directory symlink rejected
+feedback-path-security: ok (17 scenarios)
+PASS lan path guards deny secrets/symlink escape, allow normal files
+[lanRemote] listening on http://127.0.0.1:59706
+PASS lan auth throttles brute-force attempts
+PASS appConfig concurrent saves are serialized
+PASS relay client maps 409/upstream_terminal correctly
+TEST_PASS perimeter-security-regression
+chat-chain-contract: ok
+PASS regeneration preserves old chain, selected descendants and sibling navigation
+PASS stale revisions, cross-project and off-branch mutations rejected
+PASS late runtime checkpoint retains manual text and updates execution evidence
+PASS single deletion keeps descendants; subtree deletion preserves siblings; undo retains new conversation
+PASS empty path is explicit and legacy history remains readable
+PASS edited root creates a sibling and restores original selected chain
+PASS two clients cannot overwrite the same revision
+PASS fresh host process reads persisted version selection and undoable deletion
+PASS production runtime reserves once, truncates context, uses a fresh task and scopes conversation state
+PASS save-and-send startup failure keeps durable user variant and retries without duplicate users
+PASS edited original request invalidates old continuation but permits new attempts
+chat-tree: ok (11 groups)
+parallel index: 12 of 12 ; after removing one row: 12
+PASS concurrent creates retain every conversation and old missing index rows recover
+PASS pending archive reserves the conversation; archive or unlink failure leaves it available
+PASS switching back restores an explicit stop at a user message
+PASS restart fills an older missing checkpoint without selecting it over a new prepared branch
+PASS legacy revert invalidates native context and undo cannot select a removed node
+PASS nested single/subtree deletions undo independently and rebind only visible text
+PASS retry cannot replay a completed or deleted source; valid failure starts exactly once
+PASS host resolves all chat entries from their owner and ignores conflicting replay fields
+[chatHistory] 对话已保存，列表更新时间更新失败: 模拟列表索引写入失败
+PASS committed history is acknowledged even if list timestamp cannot be updated
+PASS actual history write failure leaves the old branch intact and retry creates one variant
+PASS terminal checkpoint is presented as finalizing until the conversation reservation is released
+PASS candidate-delivery reviews exact unsaved bytes with resolved citations and no writes
+PASS candidate-delivery same immutable candidate reuses the actual opinion
+PASS candidate-delivery changed candidate requires a new version-bound review
+PASS candidate-delivery changed formal source invalidates review and cannot reach approval
+PASS candidate-delivery replayed candidate skips an unused missing chapter and binds the chapter actually read by a retained scene
+PASS candidate-delivery incomplete review is surfaced and never treated as ready
+PASS candidate-delivery late review after stop cannot publish an opinion
+PASS candidate-delivery MCP returns concrete revision feedback without a patch, then reviews changed bytes before releasing a patch
+candidate-delivery: ok (8 scenarios)
+[lanRemote] listening on http://127.0.0.1:59725
+chat-chain-lan: ok
+model-metadata: ok (14 checks)
+model-config-v6: ok
+provider-presets: ok (149 checks; no external requests)
+credential-rotation-consistency: ok (concurrent edit, stale, two storage failures, shared models, rename, late verification, route, reverify, repeated rotation, whole-secret-store writers)
+CRASH_PASS secret-before-rename old reference + old evidence
+CRASH_PASS secret-after-rename old reference + old evidence
+CRASH_PASS config-before-rename old reference + old evidence
+CRASH_PASS config-after-rename new reference + invalidated evidence
+CRASH_PASS cleanup-before-rename new reference + invalidated evidence
+CRASH_PASS cleanup-after-rename new reference + invalidated evidence
+CRASH_PASS after-return new reference + invalidated evidence
+credential-rotation-crash: ok (7 SIGKILL boundaries)
+model-config-v8-setup: ok (45 checks)
+[lanRemote] listening on http://127.0.0.1:59729
+model-config-discard-ipc: ok (desktop notifications, authorized LAN, key cleanup and active selection)
+responses-verification-lifecycle: ok
+codex-native-cutover: ok
+✔ release Flash smoke uses only its credential and fails closed (461.549208ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 463.642417
+deepseek-no-reasoning-bridge: ok
+deepseek-novella-consistency-cache: ok
+exact-duplicate-cleanup: ok
+narrative-pov-cleanup: ok
+native-novel-workspace: ok
+native-patch-read-after-write: ok
+native-existing-resource-update: ok
+task-ledger-resource-contract: ok
+writing-authorization-policy: ok
+PASS continuation-authority normal implicit and explicit continuation resolve the same saved checkpoint
+3 attempts, 8 ending sources: explicit continuation read 1 run and 8 chapters; branch listing verified 8 chapters
+PASS continuation-authority a third continuation validates the latest ending once and skips superseded attempts
+PASS continuation-authority a newer attempt published during ending verification closes the selected checkpoint
+PASS continuation-authority old explicit ID cannot reopen a goal completed by a newer attempt
+PASS continuation-authority continuation keeps a frozen whole-book review target set when later chapters appear
+PASS continuation-authority continuation distinguishes an empty captured memory baseline from missing evidence
+PASS continuation-authority interrupted startup keeps the real ancestral memory and execution checkpoint
+PASS continuation-authority startup ancestry never crosses logical tasks or an actual model turn
+PASS continuation-authority starting running approval and stopping attempts all close an older ID
+PASS continuation-authority legacy sources and their continued attempts use the same fallback task identity
+PASS continuation-authority unverified parse or startup failure does not hide the last verifiable unfinished attempt
+PASS continuation-authority a later startup failure cannot reopen an already completed or active logical task
+PASS continuation-authority a newer verifiable incomplete attempt replaces an older checkpoint
+PASS continuation-authority only the current branch may close or supply a source
+PASS continuation-authority a source cannot cross a conversation or project
+PASS continuation-authority restart recovery creates the latest interrupted checkpoint without reviving the older ID
+task-continuation-authority: 16 scenarios passed; formal resource unchanged
+PASS task-completion saved chapter is the review target and five contextual reads remain sources
+PASS task-completion 5 percent tolerance and exact boundaries
+PASS task-completion large shortfall and excess change acceptance without rollback
+PASS task-completion partial target commits remain incomplete
+PASS task-completion normal model ending without a write is not a completed writing task
+PASS task-completion formal version changes invalidate commit evidence
+PASS task-completion interruption preserves saved evidence and marks partial persistence
+PASS task-completion original memory preservation requires actual historical baseline evidence
+PASS task-completion complete ending requires independent review after objective checks pass
+PASS task-completion reading requires actual successful resource reads
+PASS task-completion review requires covered report while quality remains unevaluated
+PASS task-completion roleplay and plain text do not invent objective acceptance
+PASS task-completion persisted task result and progress agree after incomplete turn
+PASS task-completion explicit continuation inherits target and stable task identity
+PASS task-completion valid prior commits allow completion without rewriting finished content
+PASS task-completion continuation rejects completed goals and other conversations
+PASS task-completion ordinary new messages do not inherit an unrelated target
+PASS task-completion restricted selection continuation requires a fresh user selection
+PASS task-completion continuation retains the logical task original memory baseline rather than freezing unreviewed draft entries
+PASS task-completion continued evidence is invalidated when saved content changes
+PASS task-completion crash recovery retains partial saves and accurate progress
+PASS task-completion stop during native thread binding prevents dialogue dispatch
+task-completion-state: ok (22 scenarios)
+PASS writing-safety whole book scope cannot collapse to the single chapter read by the model
+PASS writing-safety report must cover every read target, including implied targets
+PASS writing-safety whole book reading also requires both chapters
+PASS writing-safety post writing review is independent of a valid formal save
+PASS writing-safety real quotes with current hashes and actual reads can be anchored
+PASS writing-safety invented quotes, nonexistent lines and missing reads are not verified
+PASS writing-safety review reads expose exact line numbers without altering original evidence
+PASS writing-safety native approval validation keeps the real reason for UI and continuation
+PASS writing-safety ordinary editing cannot delete a whole resource as a patch workaround
+PASS writing-safety timeline checks handle canonical boat durations and never assume missing data feasible
+PASS writing-safety same evidence repeated with another line notation is not independent
+PASS writing-safety malformed issues cannot silently become a clean report
+PASS writing-safety forged read content with the right hash does not prove coverage
+PASS writing-safety new reviews are not erased by an older invalidation event
+PASS writing-safety all missing addressable resources are normal not-found results
+PASS writing-safety character form preserves object relationships and extended relationship and skin fields
+PASS writing-safety distinct character IDs never share memory, and legacy memory remains readable
+PASS writing-safety bound review scope preserves explicitly excluded source kinds
+PASS writing-safety requested character memories require actual current commits independently of prose and review
+PASS writing-safety a fully read source supports local review without claiming whole-source review coverage
+PASS writing-safety corrupt project metadata and world places cannot masquerade as empty canonical context
+writing-workflow-safety: ok (21 scenarios)
+PASS preparation four literal escape fragments are removed without transcribing the source or changing other bytes
+PASS preparation stale hash, absent context, ambiguous replacement and no-op are rejected
+PASS preparation retrieving an actually committed candidate is idempotent and never reports a false stale-version repair
+PASS preparation one prepared patch contains a new chapter and six lossless subjective-memory appends
+PASS preparation scope, duplicate targets and symlink mirrors cannot bypass approval boundaries
+PASS preparation preflight does not write a ledger or claim success from metadata or missing saves
+PASS preparation preflight and final assessment still reject invented quotes, wrong lines and stale report versions
+PASS preparation empty source only accepts unambiguous insertion; nonempty unanchored patches remain rejected
+PASS preparation same-batch memory requirement needs real native transaction identity, not just all resource names
+PASS preparation MCP readers wait for the host commit checkpoint and never return a pending old version
+PASS preparation participant identities bind selected memories without interpreting prose keywords as a save gate
+PASS preparation timeline arithmetic checks inaccurate clock readings separately from a feasible travel budget
+PASS preparation character memory category contract stays aligned across public boundaries
+PASS preparation audit snapshots permit explicit original-memory correction while preservation remains protected
+PASS preparation original memories are immutable while task-created entries can be corrected in place without draft metadata
+writing-preparation: ok (15 scenarios)
+PASS preparation-stage an inactive failed stage can be replaced for full preparation while active, paused and frozen stages stay bound
+PASS preparation-stage one native child completes while parent and project ownership stay active; same preparation implementation produces atomic candidate
+PASS preparation-stage durable candidate survives module reload, old timestamp and more than eight other candidates; retrieval never increments revision
+PASS preparation-stage host and MCP processes cannot overwrite each other or drop candidates during concurrent checkpoints
+PASS preparation-stage handoff binds exact revision; changed candidate or invented native bytes cannot enter approval
+PASS preparation-stage ordinary native approval and mutation service commit chapter and canonical memory together, then real readback settles stage
+PASS preparation-stage cancel propagates to a running native preparation child; late output cannot prepare or commit
+PASS preparation-stage a source edited while the model prepares cannot be silently rebound to its newer version
+PASS preparation-stage below and above target drafts can be approved and saved while original zero-tolerance acceptance stays incomplete
+PASS preparation-stage new process recovery retains candidate material but invalidates running stage and approvals
+writing-preparation-stage: ok (10 scenarios)
+PASS direct-dialogue original complaint and ordinary discussion reach one native dialogue without an intent parser or output form
+PASS direct-dialogue legacy new-writing and exact-edit requests keep the original input on the selected native model
+PASS direct-dialogue roleplay mode preserves normal chat scope until an enactment starts
+PASS direct-dialogue writing skills do not impose scene, memory, review or output contracts on normal chat
+PASS direct-dialogue ordinary, continuous and de-AI mode hints alone preserve normal project work
+PASS direct-dialogue changing the selected writing skill rebuilds native context and imports only dialogue
+PASS direct-dialogue obsolete rejection instructions rebuild context while preserving the rejected draft for a new proposal
+PASS direct-dialogue explicit read-only and explicit resource scope remain hard constraints without semantic preclassification
+PASS direct-dialogue optional declaration persists actual task goals and survives a stale host checkpoint
+PASS direct-dialogue model declarations cannot override caller restrictions or target a foreign resource
+PASS direct-dialogue optional continuation reuses the same task identity, original requirements and persisted checkpoint
+PASS direct-dialogue highest supported effort is selected independent of metadata order and verification is specific to it
+PASS direct-dialogue an explicit subscription medium selection survives chat routing and task delegation
+direct-dialogue-runtime: ok (13 scenarios)
+✔ a preparation checkpoint failure releases its cancellation controller and preserves the original error (0.770917ms)
+✔ unstructured preparation prose fails without another author or a native commit (146.237333ms)
+✔ stopping during context delivery prevents the preparation model call (143.069209ms)
+✔ stopping during the handoff checkpoint cannot return native commit input (219.8805ms)
+✔ a review request already aborted before entry does not enqueue an inference (103.477208ms)
+✔ candidate and saved-text reviews receive independent duties while source instructions stay data (351.094125ms)
+✔ late review success after stop cannot mutate the parent or publish a completed review (460.593042ms)
+✔ late review failure after stop cannot mutate the parent or publish a completed review (460.908166ms)
+✔ a canonical source changed during assessment cannot become a successful review (312.586708ms)
+✔ a missing canonical review source publishes a terminal result instead of retrying inference (414.159042ms)
+✔ a canonical review source read failure is terminal without leaking filesystem paths (311.628333ms)
+✔ read-only formal review freezes the durable snapshot and binds the real parent (1069.341125ms)
+✔ stopping during native thread binding prevents a direct dialogue request (225.563542ms)
+ℹ tests 13
+ℹ suites 0
+ℹ pass 13
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 4222.975375
+writing-provider-completion: ok (5 scenarios)
+writing-native-truncation evidence: {"verificationRequests":6,"toolResultRequests":2,"revisionChanged":true,"terminal":"turn_failed","truncatedRequests":1,"formalChapters":0}
+writing-native-truncation: ok (turn_failed)
+review-ledger-contract: ok
+TEST_PASS no classification slots, knowledge labels or global proof table in the review interface
+TEST_PASS a model assessment is reported, never a deterministic clean certificate
+TEST_PASS missing requested resources or aspects remains incomplete
+TEST_PASS memory summaries need their own review, not chapter prose style classifications
+TEST_PASS host resolves actual citations without requiring manual hashes or line copying
+TEST_PASS free evidence cannot masquerade as a host catalogue citation
+TEST_PASS real evidence still needs current source bytes and an actual delivery
+TEST_PASS uncertainties are delivered as limitations rather than fabricated graph completeness
+TEST_PASS resolution schema selects actual prior identities and requires before/after edit references
+TEST_PASS the review sees exactly one reversible source view and explicit private owners
+narrative-audit: 10 scenarios passed
+PASS intent-context addressable missing outline resources cannot become mandatory reads
+PASS intent-context R2-1 user participants bind before the author and reject a same-sized substitute
+PASS intent-context explicit memory editing binds its resource without inventing scene participants
+PASS intent-context intent identities and quoted user instructions are validated against the project
+PASS intent-context separate character reactions have no single narrative focal character
+PASS intent-context unrecognized operation is semantically bound with a user quote rather than skipped
+PASS intent-context version-one derived read manifests are rebuilt from the original request
+PASS intent-context R2-2 the first candidate cannot change user limited POV to omniscient
+PASS intent-context candidate length feedback counts the new draft rather than existing book text
+PASS intent-context R2-3 one real context read delivers every bound source with separate actor memories
+PASS intent-context review delivery cannot substitute for author reading in a writing task
+PASS intent-context R2-4 time-only edits and persisted legacy scopes retain the review obligation
+PASS intent-context writing input reads survive own memory updates without substituting for current-version review
+PASS intent-context a single actual quotation can support a self-contained hard conflict
+PASS intent-context R2-5 extra true evidence cannot promote suspicion to a repair blocker
+PASS intent-context R2-6 title-only changes cannot close the original time conflict even in an independent review
+PASS intent-context a real anchor correction can close after independent reassessment, while self-certification cannot
+PASS intent-context R2-7 unrelated citations cannot move a known open issue out of the affected chapter
+PASS intent-context unresolved assessments retain one open issue; contradictory close/open dispositions fail explicitly
+writing-intent-context: 19 scenarios passed
+codex-native-apply-patch: ok (deepseek-v4-flash)
+codex-native-apply-patch: ok (deepseek-flash)
+codex-native-apply-patch: ok (deepseek-v4-pro)
+codex-continuous-writing: ok
+codex-native-mutation-loop: ok
+novel-mcp-mutation: ok
+de-ai-minimality: ok (signals, explicit structure, user style, negation and quotation)
+PASS boundaries lossless JSON recovery preserves literal comma braces and all controls, never provider rewrites
+PASS boundaries heading boundaries preserve prefix, arbitrary subheadings, fenced code and every byte
+PASS boundaries global selection replaces then restores original across batches including user prose
+PASS boundaries restoring a retracted earlier chapter preserves narrative position before later chapters
+PASS boundaries version lineage remains valid after withdrawal while never-adopted references fail
+PASS boundaries actual sequential extraction keeps a long single-line draft and its UTF16 source ranges intact
+PASS boundaries instruction-only batch retracts; invalid evidence, duplicate spans and unknown restore fail atomically
+PASS boundaries AI merge blank, malformed and unresolved outputs never invent a selection
+PASS boundaries unrecoverable extraction persists full raw output and original source for the actual pre-staging entry
+PASS boundaries body count excludes structured frontmatter and headings, retains narrative prefixes
+design-boundaries: ok (10 scenarios)
+unit suite: ok (146 files)
