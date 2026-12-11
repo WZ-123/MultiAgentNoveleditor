@@ -289,6 +289,11 @@ function withProjectIdentity(id, fn) {
   return storage.exclusive(path.join(paths().root, 'novel-identity-leases', storage.hash(String(id))), fn);
 }
 module.exports.withProjectIdentity = withProjectIdentity;
+module.exports.withRegisteredNovel = (id, operation, missingMessage = `novel not found: ${id}`) => withProjectIdentity(id, async () => {
+  const target = await module.exports.getNovelById(id);
+  if (!target) throw new Error(missingMessage);
+  return operation(target);
+});
 module.exports.importExistingNovel = async (dir, options = {}) => {
   let meta = await readNovelMetadata(dir, { allowMissing: true });
   if (!meta) {

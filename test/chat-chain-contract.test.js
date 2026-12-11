@@ -368,6 +368,7 @@ async function main() {
   await fs.stat(offlinePaths.pending);
   const finalOfflineIndex = JSON.parse(await fs.readFile(offlineIndexPath, 'utf8'));
   assert.equal(finalOfflineIndex.entries.find(entry => entry.id === offlineEntries.pending.id).synced, false);
+  await require('./storage-quota-contract')();
   console.log('chat-chain-contract: ok');
 }
 main().catch(e => { console.error(e); process.exitCode = 1; });

@@ -23,6 +23,7 @@ const fs = require('node:fs').promises;
 const path = require('node:path');
 const { paths, generateId } = require('./paths');
 const { readJson, writeJson } = require('./jsonStore');
+const quotaTarget = require('./storageQuota');
 const clientEvents = require('../events/clientEvents');
 const tree = require('./chatTree');
 const lockfile = require('proper-lockfile');

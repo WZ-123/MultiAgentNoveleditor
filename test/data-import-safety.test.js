@@ -9,7 +9,17 @@ const root = require('node:fs').mkdtempSync(path.join(os.tmpdir(), 'mana-data-im
 process.env.MANA_USER_DATA_ROOT = path.join(root, 'user-data');
 const handlers = new Map();
 let capturedRequests = [], capturedSources = [];
-let mode = 'complete', active = 0, peak = 0, contextObserved = false, searchCalls = 0;
+let mode = 'complete', active = 0, peak = 0, contextObserved = false, searchCalls = 0, modelGate = null;
+function holdModel(task) {
+  const gate = { task, entered: Promise.withResolvers(), release: Promise.withResolvers() };
+  modelGate = gate;
+  return { entered: gate.entered.promise, release: gate.release.resolve };
+}
+async function awaitModelGate(task) {
+  if (modelGate?.task !== task) return;
+  modelGate.entered.resolve();
+  await modelGate.release.promise;
+}
 const outputs = {
   characters: [{ id: 'same', name: '甲', age: '18', evidence: '甲十八岁' }, { id: 'same-b', name: '乙' }],
   factions: [{ name: '远方同盟', goals: '守护' }], timeline: [{ title: '开门', event: '甲推开门', evidence: '甲推开门' }],
@@ -38,6 +48,7 @@ const provider = { sendMessage: async ({ messages, abortSignal, inspectResult, m
     await new Promise((resolve) => setTimeout(resolve, 2));
     if (abortSignal?.aborted) throw abortSignal.reason;
     const text = messages[0].content[0].text, styleObservation=text.includes('你是并行文风观察任务'),styleVerification=sourceDocuments?.some(d=>d.name==='observations.txt'),task=styleObservation||styleVerification?'style':taskFor(text);
+    await awaitModelGate(task);
     capturedRequests.push(text);
     if (text.includes('前面章节已出现的角色：甲')) contextObserved = true;
     if (mode === 'failed') throw new Error('fixture provider failed');
@@ -72,6 +83,7 @@ const originalLoad = Module._load;
 Module._load = function(request, parent, isMain) {
   if (request === 'electron') return { ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) }, webContents: { getAllWebContents: () => [] } };
   if (parent?.filename.endsWith('nativeCharacterResearch.js') && request === '../codex-runtime') return {getCodexSessionService:()=>({runOneShot:async request=>{
+    await awaitModelGate('web');
     capturedRequests.push(request.text);
     return require('./fixtures/native-web-candidate').completeResearch(request,mode==='long-web'?{background:'末页背景原文'}:{appearance:'蓝发，绿眼，身高160cm'});
   }})};
@@ -127,6 +139,13 @@ async function invoke(channel, payload) {
   const result = await handlers.get(`mana:${channel}`)({}, payload);
   if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
   return result.value;
+}
+function bounded(promise, label, timeoutMs = 2000) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out: ${label}`)), timeoutMs); }),
+  ]).finally(() => clearTimeout(timer));
 }
 let total = 0;
 async function test(name, fn) { await fn(); total++; console.log(`PASS ${name}`); }
@@ -347,13 +366,6 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     const entry = await offline.appendEntry({ novelId: target.id, type: 'style', change: { resourceRef: 'style:memory', mode: 'replace', baseHash: hash('旧文风'), content: '离线候选' } });
     await fs.cp(target.dir, movedDir, { recursive: true });
     let ready, release; const entered = new Promise((r) => { ready = r; }), pause = new Promise((r) => { release = r; });
-    const bounded = (promise, label) => {
-      let timer;
-      return Promise.race([
-        promise,
-        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out: ${label}`)), 2000); }),
-      ]).finally(() => clearTimeout(timer));
-    };
     const originalOpen = fs.open; let once = true;
     fs.open = async (file, ...args) => { if (once && String(file).includes('/style/.memory.md.tmp-')) { once = false; ready(); await pause; } return originalOpen(file, ...args); };
     let committing, moving;
@@ -476,6 +488,58 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     }
   });
 
+  await test('desktop writes hold novel identity across directory moves and fail after deregistration', async () => {
+    const target = await novels.createNovel({ dir: path.join(root, 'desktop-write-move-old') });
+    const movedDir = path.join(root, 'desktop-write-move-new');
+    await data.writeStyleMemory(target.dir, '旧文风');
+    await fs.cp(target.dir, movedDir, { recursive: true });
+    let ready, release;
+    const entered = new Promise((resolve) => { ready = resolve; });
+    const pause = new Promise((resolve) => { release = resolve; });
+    const originalWriteStyleMemory = data.writeStyleMemory;
+    data.writeStyleMemory = async (...args) => {
+      ready();
+      await pause;
+      return originalWriteStyleMemory(...args);
+    };
+    let editing, moving;
+    try {
+      editing = invoke('novel:writeStyleMemory', { id: target.id, text: '迁移前一稿' });
+      await bounded(entered, 'desktop write entry');
+      let moveSettled = false;
+      moving = novels.importExistingNovel(movedDir).then((result) => { moveSettled = true; return result; });
+      let timer;
+      const moveState = await Promise.race([
+        moving.then(() => 'settled', () => 'settled'),
+        new Promise((resolve) => { timer = setTimeout(() => resolve('blocked'), 50); }),
+      ]).finally(() => clearTimeout(timer));
+      assert.equal(moveState, 'blocked');
+      assert.equal(moveSettled, false);
+      assert.equal((await novels.getNovelById(target.id)).dir, target.dir);
+      release();
+      await bounded(editing, 'desktop write completion');
+      await bounded(moving, 'directory move completion');
+      assert.equal((await novels.getNovelById(target.id)).dir, movedDir);
+      assert.equal(await data.readStyleMemory(target.dir), '迁移前一稿');
+      assert.equal(await data.readStyleMemory(movedDir), '旧文风');
+
+      data.writeStyleMemory = originalWriteStyleMemory;
+      await invoke('novel:writeStyleMemory', { id: target.id, text: '迁移后二稿' });
+      assert.equal(await data.readStyleMemory(movedDir), '迁移后二稿');
+      assert.equal(await data.readStyleMemory(target.dir), '迁移前一稿');
+
+      await novels.removeFromRegistry(target.id);
+      await assert.rejects(
+        invoke('novel:writeStyleMemory', { id: target.id, text: '删除后不得写入' }),
+        new RegExp(`novel not found: ${target.id}`)
+      );
+      assert.equal(await data.readStyleMemory(movedDir), '迁移后二稿');
+    } finally {
+      release();
+      data.writeStyleMemory = originalWriteStyleMemory;
+      await bounded(Promise.allSettled([editing, moving].filter(Boolean)), 'concurrent desktop write cleanup');
+    }
+  });
   await test('offline replay edits the existing master outline and only the identified timeline event', async () => {
     const novel = await novels.createNovel({ dir: path.join(root, 'offline-legacy') });
     const { readResource } = require('../src/main/mcp/novelResources');
@@ -578,6 +642,81 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     assert.equal((await data.readCharacter(target.dir, 'other')).name, '旧乙');
     assert.equal((await data.readCharacter(target.dir, 'model')).name, '甲');
     assert.deepEqual((await updates.commitRegeneration(target.dir, approved.reviewId, true)).receipt, result.receipt);
+  });
+  await test('regeneration IPC rejects a model result after same-ID rebinding and retries at the new location', async () => {
+    const target = await novels.createNovel({ dir: path.join(root, 'regenerate-move-old'), title: '迁移重建' });
+    const movedDir = path.join(root, 'regenerate-move-new');
+    await data.writeChapterWithMeta(target.dir, 'chapter-001.md', '甲推开门。'.repeat(30), {});
+    await data.writeCharacter(target.dir, { id: 'hero', name: '角色', personality: '原值' });
+    const before = await data.listCharacters(target.dir);
+    await fs.cp(target.dir, movedDir, { recursive: true });
+    const gate = holdModel('characters');
+    let task;
+    try {
+      task = handlers.get('mana:novel:regenerateCharacters')({}, { id: target.id, confirmed: true });
+      await bounded(gate.entered, 'regeneration model entry', 10000);
+      await bounded(novels.importExistingNovel(movedDir), 'regeneration directory rebind', 10000);
+      assert.equal((await novels.getNovelById(target.id)).dir, movedDir);
+      gate.release();
+      const reply = await bounded(task, 'regeneration task completion', 10000); task = null;
+      assert.equal(reply.ok, false);
+      assert.match(reply.error, /角色重建期间项目位置已变化，请重新打开后重建/);
+      assert.deepEqual(await reviews.list(target.dir), []);
+      assert.deepEqual(await reviews.list(movedDir), []);
+      assert.deepEqual(await data.listCharacters(target.dir), before);
+      assert.deepEqual(await data.listCharacters(movedDir), before);
+
+      modelGate = null;
+      const retried = await bounded(invoke('novel:regenerateCharacters', { id: target.id, confirmed: true }), 'regeneration retry', 10000);
+      assert.ok(retried.reviewId);
+      const review = await invoke('novel:getReview', { id: target.id, reviewId: retried.reviewId });
+      assert.equal(review.kind, 'regeneration');
+      assert.equal(review.root, movedDir);
+      assert.deepEqual(await reviews.list(target.dir), []);
+      assert.deepEqual(await data.listCharacters(target.dir), before);
+      assert.deepEqual(await data.listCharacters(movedDir), before);
+    } finally {
+      modelGate = null;
+      gate.release();
+      await bounded(task, 'regeneration task cleanup', 10000);
+    }
+  });
+  await test('enrichment IPC rejects a model result after same-ID rebinding and retries at the new location', async () => {
+    const target = await novels.createNovel({ dir: path.join(root, 'enrich-move-old'), title: '迁移补全' });
+    const movedDir = path.join(root, 'enrich-move-new');
+    await data.writeCharacter(target.dir, { id: 'hero', name: '正确角色', sourceWork: '测试原作', isOriginal: false });
+    const before = await data.listCharacters(target.dir);
+    await fs.cp(target.dir, movedDir, { recursive: true });
+    const gate = holdModel('web');
+    let task;
+    try {
+      task = handlers.get('mana:novel:enrichCharacters')({}, { id: target.id, fanworkName: '测试原作', characterIds: ['hero'] });
+      await bounded(gate.entered, 'enrichment model entry', 10000);
+      await bounded(novels.importExistingNovel(movedDir), 'enrichment directory rebind', 10000);
+      assert.equal((await novels.getNovelById(target.id)).dir, movedDir);
+      gate.release();
+      const reply = await bounded(task, 'enrichment task completion', 10000); task = null;
+      assert.equal(reply.ok, false);
+      assert.match(reply.error, /角色补全期间项目位置已变化，请重新打开后补全/);
+      assert.deepEqual(await reviews.list(target.dir), []);
+      assert.deepEqual(await reviews.list(movedDir), []);
+      assert.deepEqual(await data.listCharacters(target.dir), before);
+      assert.deepEqual(await data.listCharacters(movedDir), before);
+
+      modelGate = null;
+      const retried = await bounded(invoke('novel:enrichCharacters', { id: target.id, fanworkName: '测试原作', characterIds: ['hero'] }), 'enrichment retry', 10000);
+      assert.ok(retried.reviewId);
+      const review = await invoke('novel:getReview', { id: target.id, reviewId: retried.reviewId });
+      assert.equal(review.kind, 'enrichment');
+      assert.equal(review.root, movedDir);
+      assert.deepEqual(await reviews.list(target.dir), []);
+      assert.deepEqual(await data.listCharacters(target.dir), before);
+      assert.deepEqual(await data.listCharacters(movedDir), before);
+    } finally {
+      modelGate = null;
+      gate.release();
+      await bounded(task, 'enrichment task cleanup', 10000);
+    }
   });
   await test('analysis entry bounds domain concurrency, supplies complete source files and preserves world/identities through promotion', async () => {
     mode = 'complete'; peak = 0;
