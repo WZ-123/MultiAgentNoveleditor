@@ -74,6 +74,7 @@ const tests = [
   'test/task-progress.test.js',
   'test/import-progress-race.test.js',
   'test/lan-task-progress.test.js',
+  'test/lan-lifecycle.test.js',
   'test/import-completion-events.test.js',
   'test/import-analysis-deadline.test.js',
   'test/import-provider-isolation.test.js',

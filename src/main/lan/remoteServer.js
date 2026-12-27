@@ -9,6 +9,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
 const appConfig = require('../store/appConfig');
+const { createSerialQueue } = require('../store/serialQueue');
 const { paths } = require('../store/paths');
 const novelsStore = require('../store/novels');
 const clientEvents = require('../events/clientEvents');
@@ -22,6 +23,9 @@ const PROGRESS_CONTENT_TYPE = 'application/x-ndjson';
 const PROGRESS_CHANNELS = new Set(['mana:import:resume', 'mana:novel:enrichCharacters']);
 
 let server = null;
+const lifecycle = createSerialQueue();
+let serverHost = null;
+const eventStreams = new Set();
 let serverPort = DEFAULT_PORT;
 let accessCode = generateAccessCode();
 let sessionToken = generateToken();
@@ -854,7 +858,7 @@ async function handleRpc(req, res) {
   sendJson(res, 200, sanitizeRpcResultForLan(channel, result));
 }
 
-function handleEvents(req, res) {
+function handleEvents(res) {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-store',
@@ -868,10 +872,19 @@ function handleEvents(req, res) {
   const heartbeat = setInterval(() => {
     res.write(':heartbeat\n\n');
   }, 25000);
-  req.on('close', () => {
+  function close() {
+    if (!eventStreams.delete(close)) return;
     clearInterval(heartbeat);
     unsubscribe();
-  });
+    if (res.writableNeedDrain) res.destroy();
+    else if (!res.destroyed) res.end();
+  }
+  eventStreams.add(close);
+  res.once('close', close);
+}
+
+function closeEventStreams() {
+  for (const close of eventStreams) close();
 }
 
 async function handleRequest(req, res) {
@@ -918,7 +931,7 @@ async function handleRequest(req, res) {
         sendJson(res, 401, { ok: false, error: 'Unauthorized' });
         return;
       }
-      handleEvents(req, res);
+      handleEvents(res);
       return;
     }
 
@@ -944,44 +957,54 @@ async function handleRequest(req, res) {
   }
 }
 
-async function start(options = {}) {
+function start(options = {}) {
   const port = Number(options.port ?? DEFAULT_PORT);
-  if (server && serverPort === port) return getStatus();
-  if (server) await stop();
-  serverPort = port;
-  sessionToken = generateToken();
-  accessCode = generateAccessCode();
-  server = http.createServer((req, res) => {
-    handleRequest(req, res).catch((err) => {
-      sendJson(res, 500, { ok: false, error: err?.message || String(err) });
+  const host = options.host || '0.0.0.0';
+  return lifecycle.run(async () => {
+    if (server && serverPort === port && serverHost === host) return getStatus();
+    if (server) await closeServer();
+    const next = http.createServer((req, res) => {
+      if (server !== next) {
+        send(res, 503, 'Service unavailable', { Connection: 'close' });
+        return;
+      }
+      // A request accepted before shutdown may still need to commit its result.
+      res.once('finish', () => {
+        if (server !== next) next.closeIdleConnections();
+      });
+      handleRequest(req, res).catch((err) => {
+        sendJson(res, 500, { ok: false, error: err?.message || String(err) });
+      });
     });
-  });
-  try {
     await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(serverPort, options.host || '0.0.0.0', () => {
-        server.off('error', reject);
-        const address = server.address();
-        if (address && typeof address === 'object' && address.port) {
-          serverPort = address.port;
-        }
+      next.once('error', reject);
+      next.listen(port, host, () => {
+        next.off('error', reject);
         resolve();
       });
     });
-  } catch (err) {
-    server = null;
-    throw err;
-  }
-  console.log(`[lanRemote] listening on http://${options.host || '0.0.0.0'}:${serverPort}`);
-  return getStatus();
+    server = next;
+    serverHost = host;
+    serverPort = next.address().port;
+    console.log(`[lanRemote] listening on http://${host}:${serverPort}`);
+    return rotateCode();
+  });
 }
 
-async function stop() {
-  if (!server) return getStatus();
+async function closeServer() {
+  if (!server) return;
   const closing = server;
   server = null;
-  await new Promise((resolve) => closing.close(() => resolve()));
-  return getStatus();
+  serverHost = null;
+  closeEventStreams();
+  await new Promise(resolve => closing.close(resolve));
+}
+
+function stop() {
+  return lifecycle.run(async () => {
+    await closeServer();
+    return getStatus();
+  });
 }
 
 async function applyConfig(config = {}) {
@@ -1001,6 +1024,7 @@ async function syncFromAppConfig() {
 function rotateCode() {
   accessCode = generateAccessCode();
   sessionToken = generateToken();
+  closeEventStreams();
   return getStatus();
 }
 
