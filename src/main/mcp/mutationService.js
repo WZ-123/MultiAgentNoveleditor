@@ -2,22 +2,18 @@
 
 const { cloneJson: clone } = require('../../domain/json.mjs');
 
-const { createSerialQueue } = require('../store/serialQueue');
-const {MAX_PATCH_RESOURCES}=require('../codex-runtime/limits');
+const { MAX_PATCH_RESOURCES } = require('../codex-runtime/limits');
 
 const path = require('node:path');
 const crypto = require('node:crypto');
 const novelData = require('../store/novelData');
-const { readJson, writeJson } = require('../store/jsonStore');
+const { rawAtomicWriteFile } = require('../store/atomicFile');
+const { assertProjectFile, readProjectText, readOptionalProjectText } = require('../store/entityIdentity');
+const { validateNovelMetadata } = require('../store/novels');
 const storage = require('../store/projectTransactions');
 const { paths, novelPaths } = require('../store/paths');
 const { hash } = require('../codex-runtime/contracts');
 const { parseCandidateJson, parseCharacterJson, parseResourceRef, readResource, writeResource, deleteResource, stableJson, assertTimelineRepresentation } = require('./novelResources');
-const { ResourceLockService } = require('../store/resourceLockService');
-
-const locks = new ResourceLockService();
-const walQueue = createSerialQueue();
-const mutationQueue = createSerialQueue();
 
 async function current(entry, resourceRef) {
   try { return { exists: true, ...(await readResource(entry, resourceRef)) }; }
@@ -117,102 +113,147 @@ async function prepareChanges(entry, request) {
     preview: prepared.map((item) => ({ resourceRef: item.change.resourceRef, mode: item.change.mode, beforeHash: item.beforeHash, afterHash: item.afterHash, before: item.before, after: item.after })),
   };
 }
-async function appendWal(record) {
-  const file = path.join(paths().root, 'mutation-service', 'wal.json');
-  return walQueue.run(async () => {
-    const wal = await readJson(file, { schemaVersion: 1, blocked: false, transactions: [] });
-    if (wal.blocked) { const error = new Error('存在未恢复事务，后续写入已阻止'); error.code = 'recovery_required'; throw error; }
-    const index = wal.transactions.findIndex((item) => item.transactionId === record.transactionId);
-    if (index >= 0) wal.transactions[index] = record; else wal.transactions.push(record);
-    if (record.status === 'recovery_required') wal.blocked = true;
-    await writeJson(file, wal, { mode: 0o600 });
-  });
-}
-async function recoverIncompleteTransactions() {
-  return walQueue.run(async () => {
-    const file = path.join(paths().root, 'mutation-service', 'wal.json');
-    const wal = await readJson(file, { schemaVersion: 1, blocked: false, transactions: [] });
-    if (wal.blocked) { const error = new Error('存在未恢复事务，后续写入已阻止'); error.code = 'recovery_required'; throw error; }
-    for (const transaction of wal.transactions.filter((item) => item.status === 'prepared')) {
-      const entry = { id: transaction.novelId, dir: transaction.novelDir };
-      const refs = transaction.resources.map((item) => item.resourceRef);
-      await locks.withLocks(refs, async () => {
-        const failures = [];
-        for (const item of [...transaction.resources].reverse()) {
-          try {
-            const snapshot = await current(entry, item.resourceRef);
-            if (snapshot.sourceHash === item.beforeHash) continue;
-            if (snapshot.sourceHash !== item.afterHash) throw new Error('资源已出现事务外修改');
-            if (item.existed) await writeResource(entry, item.resourceRef, item.before);
-            else if (snapshot.exists) await undoCreation(entry, item.resourceRef, item.afterHash);
-            if ((await current(entry, item.resourceRef)).sourceHash !== item.beforeHash) throw new Error('恢复后读回校验失败');
-          } catch (error) { failures.push(`${item.resourceRef}: ${error.message}`); }
-        }
-        transaction.status = failures.length ? 'recovery_required' : 'rolled_back';
-        transaction.recoveredAt = new Date().toISOString();
-        transaction.rollbackErrors = failures;
-        if (failures.length) wal.blocked = true;
-      });
-    }
-    await writeJson(file, wal, { mode: 0o600 });
-    if (wal.blocked) { const error = new Error('崩溃事务无法安全恢复，后续写入已阻止'); error.code = 'recovery_required'; throw error; }
-  });
-}
-async function applyPreparedTransaction(entry, prepared, { assertCurrent } = {}) {
-  const refs = [...new Set([...prepared.resources.map((item) => item.change.resourceRef),...(prepared.dependencies||[]).map(item=>item.resourceRef)])];
-  return locks.withLocks(refs, async () => {
-    assertCurrent?.();
-    for(const dependency of prepared.dependencies || []) {
-      const snapshot=await current(entry,dependency.resourceRef);
-      if(snapshot.sourceHash!==(dependency.hash || hash(null)))throw Object.assign(new Error('候选依据资料已变化：'+dependency.resourceRef),{code:'preparation_dependency_changed'});
-    }
-    for (const item of prepared.resources) {
-      const snapshot = await current(entry, item.change.resourceRef);
-      if (snapshot.sourceHash !== item.beforeHash) { const error = new Error(`确认后资源再次变化：${item.change.resourceRef}`); error.code = 'stale_hash'; throw error; }
-    }
-    const transaction = { transactionId: `mutation-${crypto.randomUUID()}`, novelId: entry.id, novelDir: entry.dir, reason: prepared.reason, status: 'prepared', verifiedResources:prepared.verifiedResources||[], resources: prepared.resources.map((item) => ({ resourceRef: item.change.resourceRef, before: item.before, beforeHash: item.beforeHash, afterHash: item.afterHash, existed: item.existedBefore })), createdAt: new Date().toISOString() };
-    await appendWal(transaction);
-    const written = [];
-    try {
-      // Cancellation while waiting for locks or WAL cannot authorize a late write.
-      // Once writing begins, finish this approved atomic transaction and retain its receipt.
-      assertCurrent?.();
-      for (const item of prepared.resources) {
-        if (item.change.mode === 'delete') await deleteResource(entry, item.change.resourceRef);
-        else await writeResource(entry, item.change.resourceRef, item.after);
-        written.push(item);
-      }
-      for (const item of prepared.resources) {
-        const after = await current(entry, item.change.resourceRef);
-        if (after.sourceHash !== item.afterHash) throw new Error(`写后读回校验失败：${item.change.resourceRef}`);
-      }
-      transaction.status = 'committed';
-      transaction.committedAt = new Date().toISOString();
-      await appendWal(transaction);
-      return { transactionId: transaction.transactionId, status: 'committed', verifiedResources:prepared.verifiedResources||[], resources: prepared.resources.map((item) => ({ resourceRef: item.change.resourceRef, beforeHash: item.beforeHash, afterHash: item.afterHash })) };
-    } catch (error) {
-      const rollbackErrors = [];
-      for (const item of written.reverse()) {
-        try {
-          if (!item.existedBefore) await undoCreation(entry, item.change.resourceRef, item.afterHash);
-          else await writeResource(entry, item.change.resourceRef, item.before);
-        } catch (rollbackError) { rollbackErrors.push(`${item.change.resourceRef}: ${rollbackError.message}`); }
-      }
-      transaction.status = rollbackErrors.length ? 'recovery_required' : 'rolled_back';
-      transaction.error = error.message;
-      transaction.rollbackErrors = rollbackErrors;
-      await appendWal(transaction);
-      if (rollbackErrors.length) error.code = 'recovery_required';
-      throw error;
-    }
+async function withNovelLock(entry, operation) {
+  if (typeof entry.id !== 'string' || !entry.id.trim() || !path.isAbsolute(entry.dir)) throw new Error('小说事务身份缺失');
+  const file = path.join(entry.dir, 'novel.json');
+  // Do not create a project lock directory in place of a moved novel.
+  if (!await assertProjectFile(entry.dir, file)) throw new Error('未找到小说元数据');
+  return storage.exclusive(entry.dir, async () => {
+    validateNovelMetadata(JSON.parse(await readProjectText(entry.dir, file)), { expectedId: entry.id, file });
+    return operation();
   });
 }
 
-async function applyPrepared(entry, prepared, options = {}) {
-  return mutationQueue.run(async () => {
-    await recoverIncompleteTransactions();
-    return storage.transaction(entry.dir,()=>applyPreparedTransaction(entry, prepared, options));
+function atBaseline(snapshot, item) {
+  return snapshot.exists === item.existed && snapshot.sourceHash === item.beforeHash;
+}
+
+function atCandidate(snapshot, item) {
+  // Legacy deletions and literal text "null" share a hash. Never overwrite
+  // present text on that ambiguous evidence alone.
+  const exists = item.afterExists === undefined ? item.afterHash !== hash(null) : item.afterExists;
+  return snapshot.exists === exists && snapshot.sourceHash === item.afterHash;
+}
+
+async function recoverTransaction(transaction) {
+  const entry = { id: transaction.novelId, dir: transaction.novelDir };
+  const { resources } = transaction;
+  const refs = resources.map(item => item.resourceRef);
+  if (!refs.length || new Set(refs).size !== refs.length) throw new Error('恢复资源为空或重复');
+  assertTimelineRepresentation(refs);
+  return withNovelLock(entry, () => storage.transaction(entry.dir, async () => {
+    const pending = [];
+    for (const item of resources) {
+      if (typeof item.existed !== 'boolean' || typeof item.before !== 'string'
+          || (!item.existed && item.before !== '') || hash(item.existed ? item.before : null) !== item.beforeHash) {
+        throw new Error(`${item.resourceRef}: 恢复前的原文校验失败`);
+      }
+      const snapshot = await current(entry, item.resourceRef);
+      if (atBaseline(snapshot, item)) continue;
+      if (!atCandidate(snapshot, item)) throw new Error(`${item.resourceRef}: 资源已出现事务外修改`);
+      pending.push(item);
+    }
+    for (const item of pending.reverse()) {
+      if (item.existed) await writeResource(entry, item.resourceRef, item.before);
+      else await undoCreation(entry, item.resourceRef, item.afterHash);
+    }
+    for (const item of resources) {
+      if (!atBaseline(await current(entry, item.resourceRef), item)) throw new Error(`${item.resourceRef}: 恢复后读回校验失败`);
+    }
+  }));
+}
+
+// Always acquire the shared WAL lease before a novel transaction. In particular,
+// no other process can see a live writer's prepared record as a crashed writer.
+async function withRecoveredWal(action) {
+  const dir = path.join(paths().root, 'mutation-service');
+  return storage.exclusive(dir, async () => {
+    const file = path.join(dir, 'wal.json');
+    const text = await readOptionalProjectText(dir, file);
+    const wal = text === null ? { schemaVersion: 1, blocked: false, transactions: [] } : JSON.parse(text);
+    if (wal.blocked || wal.schemaVersion !== 1 || !Array.isArray(wal.transactions)) {
+      throw Object.assign(new Error('存在未恢复事务，后续写入已阻止'), { code: 'recovery_required' });
+    }
+    const save = () => rawAtomicWriteFile(file, JSON.stringify(wal, null, 2), { mode: 0o600 });
+    for (const transaction of wal.transactions) {
+      if (transaction.status !== 'prepared') continue;
+      try {
+        await recoverTransaction(transaction);
+        transaction.status = 'rolled_back';
+        transaction.rollbackErrors = [];
+      } catch (error) {
+        transaction.status = 'recovery_required';
+        transaction.rollbackErrors = [error.message];
+        wal.blocked = true;
+      }
+      transaction.recoveredAt = new Date().toISOString();
+      await save();
+    }
+    if (wal.blocked) throw Object.assign(new Error('崩溃事务无法安全恢复，后续写入已阻止'), { code: 'recovery_required' });
+    return action?.(wal, save);
   });
+}
+
+async function recoverIncompleteTransactions() {
+  return withRecoveredWal();
+}
+
+async function applyPrepared(entry, prepared, { assertCurrent } = {}) {
+  return withRecoveredWal((wal, save) => withNovelLock(entry, async () => {
+    let transaction;
+    try {
+      return await storage.transaction(entry.dir, async () => {
+        assertCurrent?.();
+        for (const dependency of prepared.dependencies || []) {
+          const snapshot = await current(entry, dependency.resourceRef);
+          if (snapshot.sourceHash !== (dependency.hash || hash(null))) throw Object.assign(new Error('候选依据资料已变化：' + dependency.resourceRef), { code: 'preparation_dependency_changed' });
+        }
+        const resources = prepared.resources.map(item => ({
+          resourceRef: item.change.resourceRef, before: item.before, beforeHash: item.beforeHash,
+          afterHash: item.afterHash, existed: item.existedBefore, afterExists: item.change.mode !== 'delete',
+        }));
+        for (const item of resources) {
+          const snapshot = await current(entry, item.resourceRef);
+          if (!atBaseline(snapshot, item) || snapshot.content !== item.before) throw Object.assign(new Error(`确认后资源再次变化：${item.resourceRef}`), { code: 'stale_hash' });
+        }
+        transaction = {
+          transactionId: `mutation-${crypto.randomUUID()}`, novelId: entry.id, novelDir: entry.dir,
+          reason: prepared.reason, status: 'prepared', verifiedResources: prepared.verifiedResources || [],
+          resources, createdAt: new Date().toISOString(),
+        };
+        wal.transactions.push(transaction);
+        await save();
+        // Cancellation while waiting for locks or WAL cannot authorize a late write.
+        // Once writing begins, finish this approved atomic transaction and retain its receipt.
+        assertCurrent?.();
+        for (const item of prepared.resources) {
+          if (item.change.mode === 'delete') await deleteResource(entry, item.change.resourceRef);
+          else await writeResource(entry, item.change.resourceRef, item.after);
+        }
+        for (const item of resources) {
+          if (!atCandidate(await current(entry, item.resourceRef), item)) throw new Error(`写后读回校验失败：${item.resourceRef}`);
+        }
+        transaction.status = 'committed';
+        transaction.committedAt = new Date().toISOString();
+        await save();
+        return {
+          transactionId: transaction.transactionId, status: 'committed', verifiedResources: transaction.verifiedResources,
+          resources: resources.map(({ resourceRef, beforeHash, afterHash }) => ({ resourceRef, beforeHash, afterHash })),
+        };
+      });
+    } catch (error) {
+      // Only the project transaction knows whether all physical writes were undone.
+      if (transaction) {
+        delete transaction.committedAt;
+        transaction.error = error.message;
+        transaction.rollbackErrors = error.recoveryError ? [error.recoveryError] : [];
+        transaction.status = error.recoveryError ? 'recovery_required' : 'rolled_back';
+        if (error.recoveryError) wal.blocked = true;
+        await save();
+      }
+      throw error;
+    }
+  }));
 }
 
 module.exports = { applyPrepared, candidateFor, canonicalCandidate, prepareChanges, recoverIncompleteTransactions };

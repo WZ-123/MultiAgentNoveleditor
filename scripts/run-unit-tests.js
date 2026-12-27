@@ -163,6 +163,7 @@ const tests = [
   'test/codex-continuous-writing.test.js',
   'test/codex-native-mutation-loop.test.js',
   'test/novel-mcp-mutation.test.js',
+  'test/mutation-recovery.test.js',
   'test/de-ai-minimality-regression.test.js',
   'test/design-boundaries-regression.test.js',
 ];
