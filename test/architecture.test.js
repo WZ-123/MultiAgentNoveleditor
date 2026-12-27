@@ -15,6 +15,18 @@ const imports = readImports(`
   const sample = "import('./not-code')";
 `, 'fixture');
 assert.deepEqual(imports.map(item => item.name).sort(), ['./a.mjs', './b.cjs', './c.jsx', '@/domain/shared']);
+assert.deepEqual(readImports(`
+  module[\`require\`](\`./host\`);
+  function injected(require) { require('fs'); }
+  function local(module) { module[\`require\`]('./fake'); }
+  { const require = loader; require('./shadowed'); }
+  module[\`require\${suffix}\`]('./dynamic');
+  return require('./real');
+`, '/main.js'), [
+  { name: './host', commonjs: true },
+  { name: './real', commonjs: true },
+]);
+assert.throws(() => readImports('\nconst =', 'invalid.js'), /invalid\.js:2 /);
 assert.deepEqual(cyclicEdges(new Map([
   ['a', ['b']], ['b', ['c']], ['c', ['a', 'c', 'leaf']], ['leaf', []],
 ].map(([name, deps]) => [name, new Set(deps)]))), ['a → b', 'b → c', 'c → a', 'c → c']);

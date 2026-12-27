@@ -10,16 +10,19 @@ const projectRoot = path.resolve(__dirname, '..');
 const sourceExtensions = ['.js', '.jsx', '.mjs', '.cjs'];
 const viteExtensions = ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.json'];
 
-function visitSource(source, file, inspect) {
+function visitSource(source, file, inspect, withScope = false) {
   let ast;
   try {
-    ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module', ecmaFeatures: { jsx: true, globalReturn: true } });
+    ast = parse(source, {
+      ecmaVersion: 'latest', sourceType: 'module', ecmaFeatures: { jsx: true, globalReturn: true },
+      range: withScope, loc: withScope, tokens: withScope, comment: withScope,
+    });
   } catch (error) {
     throw new Error(file + ':' + error.lineNumber + ' ' + error.message, { cause: error });
   }
   function visit(node, parent) {
     if (!node) return;
-    inspect(node, parent);
+    inspect(node, parent, ast);
     for (const key of VisitorKeys[node.type] || []) {
       const child = node[key];
       if (Array.isArray(child)) child.forEach(item => visit(item, node));
@@ -29,38 +32,40 @@ function visitSource(source, file, inspect) {
   visit(ast);
 }
 
-// Only pay for scope analysis when a module.require call is actually present.
-// A local parameter named module can have an unrelated require method.
-function globalModuleReferences(source) {
-  const { Linter } = require('eslint');
+// Reuse Espree's tree, including its support for top-level returns in host files.
+// Scope analysis is only needed for possible CommonJS calls.
+function globalIdentifiers(source, ast) {
+  const { Linter, SourceCode } = require('eslint');
   const linter = new Linter();
-  linter.verify(source, {
-    languageOptions: { parserOptions: { ecmaFeatures: { jsx: true, globalReturn: true } } },
-  }, { allowInlineConfig: false });
-  const references = linter.getSourceCode().scopeManager.globalScope.through;
-  return new Set(references.filter(ref => ref.identifier.name === 'module').map(ref => ref.identifier.start));
+  linter.verify(new SourceCode(source, ast), {}, { allowInlineConfig: false });
+  return new Set(linter.getSourceCode().scopeManager.globalScope.through.map(ref => ref.identifier));
+}
+
+function staticString(node) {
+  return node?.type === 'TemplateLiteral' && !node.expressions.length
+    ? node.quasis[0].value.cooked : node?.value;
 }
 
 function readImports(source, file) {
-  let globalReferences;
+  let globals;
   const imports = [];
-  visitSource(source, file, node => {
+  visitSource(source, file, (node, parent, ast) => {
     let specifier;
     if (['ImportDeclaration', 'ExportNamedDeclaration', 'ExportAllDeclaration', 'ImportExpression'].includes(node.type)) {
       specifier = node.source;
     } else if (node.type === 'CallExpression') {
       const { callee } = node;
-      if (callee.type === 'MemberExpression' && callee.object.name === 'module'
-          && (callee.computed ? callee.property.value : callee.property.name) === 'require') {
-        globalReferences ??= globalModuleReferences(source);
-        if (!globalReferences.has(callee.object.start)) return;
-      } else if (callee.type !== 'Identifier' || callee.name !== 'require') return;
+      const direct = callee.type === 'Identifier' && callee.name === 'require';
+      const member = callee.type === 'MemberExpression' && callee.object.name === 'module'
+        && (callee.computed ? staticString(callee.property) : callee.property.name) === 'require';
+      if (!direct && !member) return;
+      globals ??= globalIdentifiers(source, ast);
+      if (!globals.has(direct ? callee : callee.object)) return;
       [specifier] = node.arguments;
     }
-    const name = specifier?.type === 'TemplateLiteral' && !specifier.expressions.length
-      ? specifier.quasis[0].value.cooked : specifier?.value;
+    const name = staticString(specifier);
     if (typeof name === 'string') imports.push({ name, commonjs: node.type === 'CallExpression' });
-  });
+  }, true);
   return imports;
 }
 
