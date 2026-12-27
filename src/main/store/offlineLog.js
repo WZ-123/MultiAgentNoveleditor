@@ -23,7 +23,7 @@ const path = require('node:path');
 const { paths, generateId } = require('./paths');
 const { contentHashExact } = require('./resourceIdentity');
 const { readJson, writeJson } = require('./jsonStore');
-const { getQuotaTarget } = require('./storageQuota');
+const { getQuotaTarget } = require('../../domain/storageQuota.mjs');
 
 const LOGS_DIR = 'offline-logs';
 const INDEX_FILE = 'index.json';

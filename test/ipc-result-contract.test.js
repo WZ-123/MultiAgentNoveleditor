@@ -27,6 +27,7 @@ test('desktop and LAN IPC preserve the event, result, and public error message',
   ipcBridge.install();
   require('../src/main/ipc/fs').registerFsIpc();
   require('../src/main/ipc/config').registerConfigIpc();
+  require('../src/main/ipc/chatHistory').registerChatHistoryIpc();
   require('../src/main/ipc/feedback').registerFeedbackIpc(() => worker);
   require('../src/main/ipc/feedbackSync').registerFeedbackSyncIpc(() => worker);
   require('../src/main/ipc/updater').registerUpdaterIpc();
@@ -49,6 +50,23 @@ test('desktop and LAN IPC preserve the event, result, and public error message',
   assert.equal(loadedConfig.value.language, patch.language);
   assert.deepEqual(savedConfig.value.storageQuota, patch.storageQuota);
   assert.deepEqual(loadedConfig.value.storageQuota, patch.storageQuota);
+  await t.test('creating a chat only enforces a valid configured MB limit', async () => {
+    const history = require('../src/main/store/chatHistory');
+    const old = await history.createThread({ title: 'older' });
+    const message = history.createMessage({ role: 'user', text: 'x'.repeat(1048577) });
+    await history.appendMessage(old.id, message);
+    for (const chatHistoryMaxMB of [true, [1], '2', '1']) {
+      const storageQuota = { chatHistoryMaxMB };
+      const saved = await invoke('config:setApp', { patch: { storageQuota } });
+      assert.equal(saved.ok, true);
+      const created = await invoke('chatHistory:createThread', { title: 'newer' });
+      assert.equal(created.ok, true);
+      const thread = await history.getThread(old.id);
+      if (chatHistoryMaxMB === '1') assert.equal(thread, null);
+      else assert.equal(thread?.messages[0]?.text === message.text, true, JSON.stringify(storageQuota));
+    }
+  });
+
   await remoteServer._debug.assertRpcAllowed('mana:updater:checkNow');
   assert.deepEqual(await ipcBridge.invoke('mana:updater:checkNow'), {
     ok: true, value: { silent: true, force: true, interactive: false },

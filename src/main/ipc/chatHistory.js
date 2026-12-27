@@ -4,6 +4,7 @@ const { ipcMain } = require('electron');
 const chatHistory = require('../store/chatHistory');
 const appConfig = require('../store/appConfig');
 const { getCodexSessionService } = require('../codex-runtime');
+const { quotaBytesFromMB } = require('../../domain/storageQuota.mjs');
 const { publicChatThread } = require('../../domain/nativeChatItems.mjs');
 
 function assertThreadMutable(threadId) {
@@ -31,9 +32,7 @@ function registerChatHistoryIpc() {
   ipcMain.handle('mana:chatHistory:createThread', safeIpc(async (_e, payload) => {
     const { title, novelId } = payload || {};
     const cfg = await appConfig.load();
-    const maxBytes = cfg?.storageQuota?.chatHistoryMaxMB
-      ? cfg.storageQuota.chatHistoryMaxMB * 1024 * 1024
-      : 0;
+    const maxBytes = quotaBytesFromMB(cfg?.storageQuota?.chatHistoryMaxMB);
     return chatHistory.createThread({ title, novelId, maxBytes });
   }));
 

@@ -1,5 +1,6 @@
 'use strict';
 
+const { quotaBytesFromMB } = require('../domain/storageQuota.mjs');
 const { ensureLayout } = require('./store/paths');
 const skillsStore = require('./store/skills');
 const appConfig = require('./store/appConfig');
@@ -40,9 +41,11 @@ async function startDeferredStartup() {
     await migrateSkills();
     try {
       const cfg = await appConfig.load();
+      const chatBytes = quotaBytesFromMB(cfg?.storageQuota?.chatHistoryMaxMB);
+      const offlineBytes = quotaBytesFromMB(cfg?.storageQuota?.offlineLogMaxMB);
       const quotaTasks = [];
-      if (cfg?.storageQuota?.chatHistoryMaxMB) quotaTasks.push(chatHistory.enforceQuota(cfg.storageQuota.chatHistoryMaxMB * 1024 * 1024));
-      if (cfg?.storageQuota?.offlineLogMaxMB) quotaTasks.push(offlineLog.enforceQuota(cfg.storageQuota.offlineLogMaxMB * 1024 * 1024));
+      if (chatBytes) quotaTasks.push(chatHistory.enforceQuota(chatBytes));
+      if (offlineBytes) quotaTasks.push(offlineLog.enforceQuota(offlineBytes));
       await Promise.allSettled(quotaTasks);
       if (cfg?.feishuSync && !feedbackSyncWorker) {
         feedbackSyncWorker = new FeedbackSyncWorker();
