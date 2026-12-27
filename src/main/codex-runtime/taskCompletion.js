@@ -1,7 +1,7 @@
 'use strict';
 
 const { normalizeTaskConstraints } = require('./taskLedger');
-const { bodyChineseCharacterCount, listResourceDescriptors, proseRepetitionEvidence, readResource } = require('../mcp/novelResources');
+const { bodyChineseCharacterCount, listChapterResourceRefs, proseRepetitionEvidence, readResource } = require('../mcp/novelResources');
 const { reviewTargets } = require('./reviewLedger');
 const { hasMemoryBaselineSnapshot } = require('./memoryBaseline');
 
@@ -48,7 +48,7 @@ async function evaluateTaskResult(run, modelTurnCompleted) {
   let refs = explicitRefs;
   if (wordTarget) {
     if (constraints.wordCountScope === 'whole_novel') {
-      refs = (await listResourceDescriptors(run.entry)).filter(item => item.kind === 'chapter').map(item => item.resourceRef);
+      refs = await listChapterResourceRefs(run.entry);
     } else if (constraints.wordCountScope === 'target_resources') {
       refs = explicitRefs;
     } else if (constraints.wordCountScope === 'new_writing' && constraints.wordCountResourceRefs.length) {
@@ -64,7 +64,7 @@ async function evaluateTaskResult(run, modelTurnCompleted) {
     }
   } else if (!refs.length) {
     refs = ['read', 'review'].includes(constraints.operation) && constraints.wordCountScope === 'whole_novel'
-      ? (await listResourceDescriptors(run.entry)).filter(item => item.kind === 'chapter').map(item => item.resourceRef)
+      ? await listChapterResourceRefs(run.entry)
       : ['read', 'review'].includes(constraints.operation) ? [...observed]
       : [...commitByRef.keys()].filter(ref => commitByRef.get(ref).mode !== 'delete');
   }
@@ -153,7 +153,7 @@ async function evaluateTaskResult(run, modelTurnCompleted) {
   if (constraints.reviewRequired) {
     const expected = reviewTargets(constraints, currentCommits, observed);
     if (constraints.reviewScope === 'whole_novel' && !constraints.reviewScopeBound) {
-      for (const item of await listResourceDescriptors(run.entry)) if (item.kind === 'chapter') expected.add(item.resourceRef);
+      for (const ref of await listChapterResourceRefs(run.entry)) expected.add(ref);
     }
     const reviewReads=successfulReadItems((run.items || []).slice(run.reviewItemOffset || 0));
     // Target coverage and source reading are different contracts. A source

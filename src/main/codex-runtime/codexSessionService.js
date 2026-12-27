@@ -18,7 +18,7 @@ const chatRuns = require('../store/chatRuns');
 const skillsStore = require('../store/skills');
 const novels = require('../store/novels');
 const { paths } = require('../store/paths');
-const { bodyChineseCharacterCount, chineseCharacterCount, listResourceDescriptors, readResource } = require('../mcp/novelResources');
+const { bodyChineseCharacterCount, chineseCharacterCount, listChapterResourceRefs, readResource } = require('../mcp/novelResources');
 const { applyPrepared, prepareChanges } = require('../mcp/mutationService');
 const { CodexProcessManager } = require('./processManager');
 const { createDeepSeekNoReasoningBridge } = require('./deepseekNoReasoningBridge');
@@ -181,7 +181,7 @@ function validateNativeFileChanges(workspaceRoot, value) {
 }
 async function novelBodyCjk(entry) {
   if (!entry) return 0;
-  const refs = (await listResourceDescriptors(entry)).filter((item) => item.kind === 'chapter').map((item) => item.resourceRef);
+  const refs = await listChapterResourceRefs(entry);
   const resources = await Promise.all(refs.map((resourceRef) => readResource(entry, resourceRef).catch(() => null)));
   return resources.filter(Boolean).reduce((sum, resource) => sum + bodyChineseCharacterCount(resource.content), 0);
 }

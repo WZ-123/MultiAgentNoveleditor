@@ -361,12 +361,18 @@ async function searchResources(entry, options = {}) {
   return { ...page(matches, options.cursor, options.limit), query, truncated: false, skippedMissing, sourceHash: hash(matches) };
 }
 
+async function listChapterResourceRefs(entry) {
+  const chapters = await listResourceDescriptors(entry, { kinds: ['chapter'] });
+  return chapters.map(item => item.resourceRef);
+}
+
 module.exports = {
   assertTimelineRepresentation,
   bodyChineseCharacterCount,
   chineseCharacterCount,
   RESOURCE_KINDS,
   chapterName,
+  listChapterResourceRefs,
   listResourceDescriptors,
   listResources,
   normalizeSearchQuery,

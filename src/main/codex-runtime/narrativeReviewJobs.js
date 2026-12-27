@@ -9,7 +9,7 @@ const path=require('node:path');
 const crypto=require('node:crypto');
 const {paths}=require('../store/paths');
 const {REVIEW_RENDEZVOUS_TIMEOUT_MS}=require('./limits');
-const {readResource}=require('../mcp/novelResources');
+const { readResource, listResourceDescriptors } = require('../mcp/novelResources');
 const { observedReadRefs } = require('./readEvidence');
 const {reviewTargets}=require('./reviewLedger');
 const {narrativeReviewInstructions}=require('./executionPrinciples');
@@ -59,7 +59,8 @@ async function reviewCandidate(service,run,material,{signal,assertCurrent,onStar
   }));
   const reader=async(entry,ref)=>overlay.get(ref)||readResource(entry,ref);
   const targets=[...overlay.keys()];
-  const reviewSources=(await require('../mcp/novelResources').listResourceDescriptors(run.entry)).filter(source=>(run.taskConstraints.reviewSourceKinds||[]).includes(source.kind));
+  const kinds = run.taskConstraints.reviewSourceKinds;
+  const reviewSources = kinds?.length ? await listResourceDescriptors(run.entry, { kinds }) : [];
   const refs=[...new Set([...targets,...(run.preparationStage.dependencies||[]).filter(source=>source.hash).map(source=>source.resourceRef),...reviewSources.map(source=>source.resourceRef)])];
   const resources=readableSources(await Promise.all(refs.map(ref=>reader(run.entry,ref))));
   assertCurrent();
