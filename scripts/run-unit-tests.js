@@ -86,6 +86,7 @@ const tests = [
   'test/character-fact-quality.test.js',
   'test/deepseek-search.test.js',
   'test/web-search-transports.test.js',
+  'test/network-fetch.test.js',
   'test/native-research-protocol.test.js',
   'test/manual-drafts.test.js',
   'test/datatab-save-flow.test.js',

@@ -2,7 +2,7 @@
 
 /**
  * Proxy-aware HTTP fetch for enrichment search (Wikipedia, BWiki, etc.).
- * Reads HTTPS_PROXY / HTTP_PROXY / ALL_PROXY when appConfig.network.useSystemProxy !== false.
+ * Reads HTTPS_PROXY / HTTP_PROXY / ALL_PROXY in that order, including lowercase variants.
  */
 
 const http = require('http');
@@ -21,26 +21,18 @@ function _getProxyUrl() {
   ).trim();
 }
 
-function _useSystemProxy() {
-  return true;
-}
-
-function _getProxyAgent() {
-  const proxy = _getProxyUrl();
-  if (!proxy || !_useSystemProxy()) return null;
-  return new HttpsProxyAgent(proxy);
-}
-
-function _requestWithAgent(url, options = {}) {
+function _requestWithAgent(url, options, agent) {
   const parsed = new URL(url);
   const isHttps = parsed.protocol === 'https:';
   const lib = isHttps ? https : http;
-  const agent = options.agent || _getProxyAgent();
   const method = (options.method || 'GET').toUpperCase();
   const headers = options.headers || {};
   const body = options.body;
   const signal = options.signal;
 
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+
+  let onAbort;
   return new Promise((resolve, reject) => {
     const reqOpts = {
       hostname: parsed.hostname,
@@ -48,13 +40,18 @@ function _requestWithAgent(url, options = {}) {
       path: `${parsed.pathname}${parsed.search}`,
       method,
       headers,
-      agent: agent || undefined,
+      agent,
     };
 
     const req = lib.request(reqOpts, (res) => {
       const chunks = [];
+      const interrupted = () => reject(new Error('Proxy response ended prematurely'));
+      res.on('error', reject);
+      res.once('aborted', interrupted);
+      res.once('close', interrupted);
       res.on('data', (chunk) => chunks.push(chunk));
       res.on('end', () => {
+        res.removeListener('close', interrupted);
         const buf = Buffer.concat(chunks);
         const textBody = buf.toString('utf8');
         resolve({
@@ -76,15 +73,16 @@ function _requestWithAgent(url, options = {}) {
 
     req.on('error', reject);
     if (signal) {
-      const onAbort = () => {
-        req.destroy();
+      onAbort = () => {
         reject(new DOMException('Aborted', 'AbortError'));
+        req.destroy();
       };
-      if (signal.aborted) onAbort();
-      else signal.addEventListener('abort', onAbort, { once: true });
+      signal.addEventListener('abort', onAbort, { once: true });
     }
     if (body) req.write(body);
     req.end();
+  }).finally(() => {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
   });
 }
 
@@ -94,19 +92,14 @@ function _requestWithAgent(url, options = {}) {
  */
 async function networkFetch(url, options = {}) {
   const proxy = _getProxyUrl();
-  const useProxy = _useSystemProxy() && !!proxy;
   const { timeout, ...rest } = options;
-  let signal = rest.signal;
-  if (timeout && !signal) {
-    signal = AbortSignal.timeout(timeout);
-    rest.signal = signal;
-  }
+  if (timeout && !rest.signal) rest.signal = AbortSignal.timeout(timeout);
 
-  if (!useProxy) {
+  if (!proxy) {
     return fetch(url, rest);
   }
 
-  return _requestWithAgent(url, { ...rest, agent: _getProxyAgent() });
+  return _requestWithAgent(url, rest, new HttpsProxyAgent(proxy));
 }
 
 /**
