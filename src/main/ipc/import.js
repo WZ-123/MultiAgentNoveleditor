@@ -1,5 +1,6 @@
 'use strict';
 
+const { safeIpc: plainIpc, safeIpcWithCode } = require('./safeIpc');
 const { ipcMain, dialog } = require('electron');
 const path = require('node:path');
 const fileParser = require('../import/fileParser');
@@ -19,16 +20,7 @@ const { ImportSagaService } = require('../import/importSaga');
 let importSaga = null;
 function saga() { if (!importSaga) importSaga = new ImportSagaService(); return importSaga; }
 
-function safeIpc(handler) {
-  return async (event, ...args) => {
-    try {
-      return { ok: true, value: await handler(event, ...args) };
-    } catch (err) {
-      console.error('[import ipc]', err);
-      return { ok: false, error: err.message || String(err), errorCode: err.code || null };
-    }
-  };
-}
+const safeIpc = (handler) => safeIpcWithCode(handler, '[import ipc]');
 
 function registerImportIpc() {
   ipcMain.handle('mana:import:listReview', safeIpc(async (_e, { id, reviewId, decisions, approved }) => {
@@ -123,30 +115,20 @@ function registerImportIpc() {
     return stagingProject.cleanupExpiredProjects();
   }));
 
-  ipcMain.handle('mana:import:analyze', async (_e, { importId, retry, forceDomains, reviewFeedback }) => {
-    try {
-      const run = await saga().get(importId);
-      if (retry === true) return { ok: true, value: await saga().analyzeImport(run.runId,{forceDomains,reviewFeedback}) };
-      const snapshot = await saga().resume(run.runId);
-      return { ok: true, value: { ...(snapshot.analysis || {}), importRun: snapshot } };
-    } catch (err) {
-      console.error('[import analyze]', err);
-      return { ok: false, error: err.message || String(err) };
-    }
-  });
+  ipcMain.handle('mana:import:analyze', plainIpc(async (_e, { importId, retry, forceDomains, reviewFeedback }) => {
+    const run = await saga().get(importId);
+    if (retry === true) return saga().analyzeImport(run.runId, { forceDomains, reviewFeedback });
+    const snapshot = await saga().resume(run.runId);
+    return { ...(snapshot.analysis || {}), importRun: snapshot };
+  }, '[import analyze]'));
 
   // Wait for pending analyses and write results to staging project files.
-  ipcMain.handle('mana:import:finalizeAnalysis', async (_e, { importId }) => {
-    try {
-      const run = await saga().get(importId);
-      const snapshot = await saga().resume(run.runId);
-      if (snapshot.state !== 'review') throw Object.assign(new Error(snapshot.error?.message || 'analysis did not reach review'), { code: snapshot.error?.code });
-      return { ok: true, value: snapshot.analysisResult || snapshot.checkpoints?.at(-1)?.analysis || snapshot };
-    } catch (err) {
-      console.error('[import finalize]', err);
-      return { ok: false, error: err.message || String(err) };
-    }
-  });
+  ipcMain.handle('mana:import:finalizeAnalysis', plainIpc(async (_e, { importId }) => {
+    const run = await saga().get(importId);
+    const snapshot = await saga().resume(run.runId);
+    if (snapshot.state !== 'review') throw Object.assign(new Error(snapshot.error?.message || 'analysis did not reach review'), { code: snapshot.error?.code });
+    return snapshot.analysisResult || snapshot.checkpoints?.at(-1)?.analysis || snapshot;
+  }, '[import finalize]'));
 
   // Detect conflicts between staging project and an existing novel
   ipcMain.handle('mana:import:detectConflicts', safeIpc(async (_e, { importId, novelId }) => {

@@ -1,5 +1,6 @@
 'use strict';
 
+const { safeIpcWithCode: safeIpc } = require('./safeIpc');
 const { ipcMain } = require('electron');
 const path = require('node:path');
 const novelsStore = require('../store/novels');
@@ -61,13 +62,6 @@ function notifyActiveNovelChanged(entry, action) {
     // ignore renderer sync failures
   }
   clientEvents.emit('mana:novel:activeChanged', payload);
-}
-
-function safeIpc(handler) {
-  return async (event, ...args) => {
-    try { return { ok: true, value: await handler(event, ...args) }; }
-    catch (err) { return { ok: false, error: err.message || String(err), errorCode: err.code || null }; }
-  };
 }
 
 function publishAtCapturedRoot(id, root, operation, movedError) {
@@ -153,7 +147,7 @@ function registerNovelIpc() {
     try {
       return await novelsStore.importExistingNovel(dir);
     } catch (err) {
-      if (err.code !== 'novel_metadata_missing' || createIfMissing !== true) throw err;
+      if (err?.code !== 'novel_metadata_missing' || createIfMissing !== true) throw err;
       return novelsStore.createNovel({ title: path.basename(dir) || 'Untitled', dir });
     }
   }));
@@ -248,7 +242,7 @@ function registerNovelIpc() {
     let receipt;
     try { receipt = await novelsStore.withRegisteredNovel(id, (target) => novelData.deleteStructure(target.dir, request)); }
     catch (error) {
-      if (error.code === 'recovery_required') {
+      if (error?.code === 'recovery_required') {
         throw Object.assign(new Error(`删除未完成，自动恢复遇到外部修改，请保留现场并重新打开项目检查：${error.recoveryError || error.message}`), { code: error.code });
       }
       throw error;
@@ -448,7 +442,7 @@ function registerNovelIpc() {
       notify({ state: 'review', reviewId: result.reviewId });
       return result;
     } catch (error) {
-      if (error.code !== 'style_regeneration_busy') notify({ state: 'failed', error: error.message });
+      if (error?.code !== 'style_regeneration_busy') notify({ state: 'failed', error: error?.message ?? String(error) });
       throw error;
     }
   }));
