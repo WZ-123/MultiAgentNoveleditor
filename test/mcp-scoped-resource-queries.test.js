@@ -38,6 +38,23 @@ async function main(){
    const result=await call('list_novel_resources',{});assert.ok(result.data.some(item=>item.resourceRef==='character:a'));
    const found=await call('search_novel_resources',{query:'甲'});assert.ok(found.data.some(item=>item.resourceRef==='character:a'));assert.ok(found.data.some(item=>item.resourceRef==='chapter:chapter-001.md'));
   });
+  await test('entity list stays metadata-only and scoped search returns only allowed normalized records', async () => {
+   await data.upsertAsset(novel.dir, { id: 'key', name: '钥匙', description: '谨慎保管' });
+   const kinds = ['character', 'asset'];
+   const listed = await call('list_novel_resources', { kinds });
+   assert.equal(listed.total, 2);
+   for (const item of listed.data) assert.deepEqual(Object.keys(item).sort(), ['kind', 'resourceRef', 'title', 'workspacePath']);
+   const { searchResources, readResource } = require('../src/main/mcp/novelResources');
+   const options = { kinds, query: '谨慎', allowedResourceRefs: ['asset:key'] };
+   const found = await searchResources(novel, options);
+   assert.deepEqual(found.data.map(item => item.resourceRef), ['asset:key']);
+   assert.equal(found.data[0].sourceHash, (await readResource(novel, 'asset:key')).sourceHash);
+   assert.equal(found.data[0].evidenceAuthority, false);
+   assert.equal(Object.hasOwn(found.data[0], 'content'), false);
+   await data.upsertAsset(novel.dir, { id: 'key', name: '钥匙', description: '已经归还' });
+   assert.equal((await searchResources(novel, options)).total, 0);
+   assert.equal((await call('search_novel_resources', { kinds, query: '谨慎' })).total, 1);
+  });
   await test('exact world lore reads do not depend on the places JSON, while affected and full reads still fail',async()=>{
    const places=path.join(novel.dir,'world','places.json'),before=await fs.readFile(places,'utf8');
    await fs.writeFile(places,'{broken places');

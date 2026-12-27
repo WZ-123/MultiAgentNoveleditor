@@ -3,7 +3,7 @@
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { listResourceDescriptors, parseResourceRef, readResource, assertTimelineRepresentation } = require('../mcp/novelResources');
+const { listResourceDescriptors, readWorkspaceResources, parseResourceRef, readResource, assertTimelineRepresentation } = require('../mcp/novelResources');
 
 function workspaceKey(novelId) {
   return crypto.createHash('sha256').update(String(novelId || '')).digest('hex').slice(0, 20);
@@ -66,14 +66,7 @@ async function syncNativeNovelWorkspace(entry, workspacesRoot) {
   await fsp.rm(root, { recursive: true, force: true });
   await fsp.mkdir(root, { recursive: true, mode: 0o700 });
   const snapshots = new Map();
-  const descriptors = await listResourceDescriptors(entry);
-  for (const descriptor of descriptors) {
-    let resource;
-    try { resource = await readResource(entry, descriptor.resourceRef); }
-    catch (error) {
-      if (error?.code === 'context_incomplete' || error?.code === 'ENOENT' || error?.code === 'timeline_corrupt') continue;
-      throw error;
-    }
+  for await (const resource of readWorkspaceResources(entry)) {
     const relativePath = resourceRelativePath(resource.resourceRef);
     const target = path.join(root, relativePath);
     await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
@@ -85,7 +78,8 @@ async function syncNativeNovelWorkspace(entry, workspacesRoot) {
 
 async function refreshTimelineMirrors(entry, workspace, changedRefs) {
   if(!changedRefs.some(ref=>ref==='timeline:all'||ref.startsWith('timeline:event:')))return;
-  const refs=new Set([...workspace.snapshots.keys(),...(await listResourceDescriptors(entry)).map(d=>d.resourceRef)]);
+  const timeline = await listResourceDescriptors(entry, { kinds: ['timeline'] });
+  const refs = new Set([...workspace.snapshots.keys(), ...timeline.map(d => d.resourceRef)]);
   for(const ref of refs){
     if((ref!=='timeline:all'&&!ref.startsWith('timeline:event:'))||changedRefs.includes(ref))continue;
     const relativePath=resourceRelativePath(ref),target=path.join(workspace.root,relativePath),prior=workspace.snapshots.get(ref);

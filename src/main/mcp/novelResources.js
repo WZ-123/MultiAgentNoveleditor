@@ -141,6 +141,12 @@ function page(items, cursor, requestedLimit) {
 }
 
 async function listResourceDescriptors(entry, options = {}) {
+  return buildDescriptors(entry, options);
+}
+
+// The normalized records belong to one enumeration only. Keep them separate
+// from descriptors so listing and search results cannot expose private fields.
+async function buildDescriptors(entry, options, entities) {
   // A scoped query must not load unrelated stores: a corrupt character cannot
   // prevent the model from listing or searching otherwise valid chapters.
   // Unfiltered calls still load every kind and report any canonical read error.
@@ -173,12 +179,16 @@ async function listResourceDescriptors(entry, options = {}) {
   }
   for (const item of characters) {
     const id = safeId(item.id || item.name, 'character id');
-    descriptors.push({ resourceRef: `character:${id}`, kind: 'character', title: item.name || id });
+    const descriptor = { resourceRef: `character:${id}`, kind: 'character', title: item.name || id };
+    descriptors.push(descriptor);
+    entities?.set(descriptor, item);
     descriptors.push({ resourceRef: `character-memory:${id}`, kind: 'character-memory', title: `${item.name || id} 记忆` });
   }
   for (const item of assets) {
     const id = safeId(item.id, 'asset id');
-    descriptors.push({ resourceRef: `asset:${id}`, kind: 'asset', title: item.name || id });
+    const descriptor = { resourceRef: `asset:${id}`, kind: 'asset', title: item.name || id };
+    descriptors.push(descriptor);
+    entities?.set(descriptor, item);
   }
   for (const item of timeline) {
     const key = novelData.timelineEventIdKey(item?.id);
@@ -257,6 +267,10 @@ async function readResource(entry, resourceRef) {
     const world = await novelData.readWorld(entry.dir, { fields: [parsed.key] });
     value = parsed.key === 'lore' ? world?.lore || '' : world?.places || [];
   }
+  return serializeResource(entry, resourceRef, parsed, value);
+}
+
+function serializeResource(entry, resourceRef, parsed, value) {
   if (value == null) throw contractError(`小说资源不存在：${resourceRef}`, 'context_incomplete', { reason: 'resource_not_found', resourceRef });
   const content = typeof value === 'string' ? value : stableJson(value);
   return {
@@ -267,6 +281,23 @@ async function readResource(entry, resourceRef) {
     bytes: Buffer.byteLength(content, 'utf8'),
     content,
   };
+}
+
+async function readListedResource(entry, descriptor, entities) {
+  const { resourceRef } = descriptor;
+  if (!entities.has(descriptor)) return readResource(entry, resourceRef);
+  return serializeResource(entry, resourceRef, parseResourceRef(resourceRef), entities.get(descriptor));
+}
+
+async function* readWorkspaceResources(entry) {
+  const entities = new Map();
+  const descriptors = await buildDescriptors(entry, {}, entities);
+  for (const descriptor of descriptors) {
+    try { yield await readListedResource(entry, descriptor, entities); }
+    catch (error) {
+      if (!['context_incomplete', 'ENOENT', 'timeline_corrupt'].includes(error?.code)) throw error;
+    }
+  }
 }
 
 async function listResources(entry, options = {}) {
@@ -283,7 +314,8 @@ async function searchResources(entry, options = {}) {
   if (!query) throw contractError('search query is required', 'tool_scope_denied');
   const kinds = new Set((options.kinds || []).map(String));
   const allowed = new Set((options.allowedResourceRefs || []).map(String));
-  const descriptors = (await listResourceDescriptors(entry, options)).filter((item) => (!allowed.size || allowed.has(item.resourceRef)) && (!kinds.size || kinds.has(item.kind)));
+  const entities = new Map();
+  const descriptors = (await buildDescriptors(entry, options, entities)).filter((item) => (!allowed.size || allowed.has(item.resourceRef)) && (!kinds.size || kinds.has(item.kind)));
   const indexedMatches = [];
   let skippedMissing = 0;
   let nextIndex = 0;
@@ -293,7 +325,7 @@ async function searchResources(entry, options = {}) {
       nextIndex += 1;
       const descriptor = descriptors[descriptorIndex];
       let resource;
-      try { resource = await readResource(entry, descriptor.resourceRef); }
+      try { resource = await readListedResource(entry, descriptor, entities); }
       catch (error) {
         if (error?.code === 'context_incomplete' || error?.code === 'ENOENT') {
           skippedMissing += 1;
@@ -335,6 +367,7 @@ module.exports = {
   parseResourceRef,
   proseRepetitionEvidence,
   readResource,
+  readWorkspaceResources,
   writeResource,
   deleteResource,
   safeId,
