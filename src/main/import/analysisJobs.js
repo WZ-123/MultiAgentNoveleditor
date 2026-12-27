@@ -8,7 +8,7 @@ const fs = require('node:fs').promises;
 const path = require('node:path');
 const { createNativeCodexProvider } = require('../codex-runtime/nativeProvider');
 const eventBus = require('../events/appEventBus');
-const { runLimited, assertNotAborted } = require('./asyncTasks');
+const { boundedProvider, runLimited, assertNotAborted } = require('./asyncTasks');
 const { readJson, writeJson } = require('../store/jsonStore');
 const { assignEntityIds, entityFileName } = require('../store/entityIdentity');
 const { normalizeWorld, worldLore } = require('./worldSchema');
@@ -70,7 +70,8 @@ async function startAnalyses(stagingDir, options = {}) {
   }
 
   const resolved = await createNativeCodexProvider();
-  const provider = require('./asyncTasks').boundedProvider(resolved.provider,options.concurrency||3),tier=resolved.tier;
+  const provider = boundedProvider(resolved.provider, options.concurrency);
+  const { tier } = resolved;
   const analysisSource = sourceHints ? `【用户设定与导入线索】\n${sourceHints}\n\n【小说正文】\n${fullText}` : fullText;
   const sourceFile = `.mana/analysis-sources/${contentHashExact(analysisSource)}.txt`;
   await storage.writeFile(path.join(stagingDir, sourceFile), analysisSource);
@@ -122,7 +123,7 @@ async function startAnalyses(stagingDir, options = {}) {
     options.onProgress?.({ taskId: task.id, status: parseTaskResult(result).status === 'complete' ? 'done' : 'error' });
     eventBus.emit({ runId: runIds[index], subagentId: 'sa-import-analyzer', kind: result.error ? 'error' : 'done', data: { label: task.label, message: result.error } });
     return result;
-  }), options.concurrency || 3, abortSignal);
+  }), options.concurrency, abortSignal);
   // Attach immediately: cancellation before finalize must not be an unhandled rejection.
   promise.catch(() => {});
   _pending.set(stagingDir, { promise, abortSignal, chunkMode: false, chunkCount: 1, sourceText: analysisSource, sourceFile, sourceBaselines });
