@@ -171,3 +171,57 @@ test('unsupported or fabricated corrections are never retained as an accepted dr
     assert.equal(final.evidenceReview.rounds.at(-1).profile.gender, base.gender);
   }
 });
+
+test('enrichment binds the actual card, never the file named after its ID', async t => {
+  const { dir } = await fixture();
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const left = path.join(dir, 'characters/left.json');
+  const right = path.join(dir, 'characters/a.json');
+  const a = { id: 'a', name: '小甲', bio: '甲的旧传', custom: { keep: 1 } };
+  const b = JSON.stringify({ id: 'b', name: '小乙', bio: '乙的旧传' });
+  await fs.writeFile(left, JSON.stringify(a));
+  await fs.writeFile(right, b);
+  const initial = await data.listCharacters(dir);
+  const candidate = { ...initial.find(card => card.id === 'a'), bio: '新甲的传', _enrichmentStatus: 'success' };
+  const prepared = await updates.saveEnrichment(dir, initial, [candidate], { runId: 'enrich-A' });
+  await approve(dir, prepared.reviewId);
+  assert.equal(await fs.readFile(right, 'utf8'), b);
+  const saved = JSON.parse(await fs.readFile(left));
+  assert.equal(saved.bio, candidate.bio);
+  assert.deepEqual(saved.custom, a.custom);
+
+  // Previously prepared reviews could delete A and apply its fields to B.
+  const plans = require('../src/main/import/resourcePlan');
+  const bad = await reviews.create(dir, { kind: 'enrichment', fields: [], plan: { changes: [
+    { ...await plans.snapshot(dir, 'characters/left.json'), group: 'a', after: null },
+    { ...await plans.snapshot(dir, 'characters/a.json'), group: 'a', after: JSON.stringify(candidate) },
+  ] } });
+  await assert.rejects(reviews.finish(dir, bad.id, true), { code: 'stale_import_review' });
+  assert.equal(await fs.readFile(right, 'utf8'), b);
+  assert.deepEqual(JSON.parse(await fs.readFile(left)), saved);
+});
+
+test('regeneration keeps a legacy card path and rejects an occupied new filename', async t => {
+  const { dir } = await fixture();
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'characters/old.json');
+  await fs.writeFile(file, JSON.stringify({ name: '旧名', extension: { keep: true } }));
+  const prepare = card => updates.prepareRegeneration(dir, async () => [card], '章节');
+  const plans = require('../src/main/import/resourcePlan');
+  const old = await plans.snapshot(dir, 'characters/old.json');
+  const duplicate = await plans.snapshot(dir, 'characters/旧名.json');
+  const legacy = await reviews.create(dir, { kind: 'regeneration', files: ['old.json', 'cat.json'], sourceBaselines: [old],
+    fields: [], plan: { changes: [{ ...duplicate, group: '旧名', after: JSON.stringify({ id: '旧名', name: '新名' }) }] } });
+  await assert.rejects(reviews.finish(dir, legacy.id, true), { code: 'stale_import_review' });
+  await assert.rejects(fs.access(path.join(dir, duplicate.relative)), { code: 'ENOENT' });
+  const review = await prepare({ id: '旧名', name: '新名' });
+  await approve(dir, review.reviewId);
+  const saved = JSON.parse(await fs.readFile(file));
+  assert.equal(saved.name, '新名');
+  assert.equal(saved.id, '旧名');
+  assert.deepEqual(saved.extension, { keep: true });
+  for (const id of ['old', 'OLD']) {
+    await assert.rejects(prepare({ id, name: '另一个角色' }), { code: 'resource_name_conflict' });
+  }
+  assert.deepEqual(JSON.parse(await fs.readFile(file)), saved);
+});

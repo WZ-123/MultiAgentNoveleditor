@@ -1,8 +1,8 @@
 'use strict';
 const path = require('node:path');
 const data = require('../store/novelData');
-const { assignEntityIds, characterFileName, listCharacterFiles } = require('../store/entityIdentity');
-const { readJson } = require('../store/jsonStore');
+const { assignEntityIds, characterFileName } = require('../store/entityIdentity');
+const { chapterIdentityKey: fileKey, identityError } = require('../store/resourceIdentity');
 const { snapshot } = require('./resourcePlan');
 const { assertNotAborted } = require('./asyncTasks');
 function equal(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
@@ -18,26 +18,29 @@ function mergeEdited(base, candidate, current, location = '', conflicts = []) {
   conflicts.push({ field: location, base, candidate, current });
   return current;
 }
+async function newCharacterTarget(root, occupied, id) {
+  const relative = 'characters/' + characterFileName(id);
+  const key = fileKey(relative);
+  const baseline = occupied.has(key) ? null : await snapshot(root, relative);
+  if (!baseline || baseline.before !== null) throw identityError('角色文件名已被占用：' + relative, 'resource_name_conflict');
+  occupied.add(key);
+  return baseline;
+}
+
 async function prepareRegeneration(root, extract, fullText, publishReview) {
-  const captured = await require('../store/projectTransactions').transaction(root, async () => {
-  const initial = await data.listCharacters(root);
-  const files = (await listCharacterFiles(root)).sort();
-  const baselines = [];
-  for (const file of files) baselines.push(await snapshot(root, `characters/${file}`));
-  return { initial, files, baselines };
-  });
-  const { initial, files, baselines } = captured;
-  const originals = new Map(baselines.map(item => [JSON.parse(item.before).id, item.relative]));
+  const sources = await data.listCharacterSources(root);
+  const initial = Array.from(sources.values(), source => source.character);
+  const baselines = Array.from(sources.values(), source => source.baseline);
+  const files = baselines.map(item => path.basename(item.relative)).sort();
+  const occupied = new Set(baselines.map(item => fileKey(item.relative)));
   // No card, index or memory has been touched before a valid candidate exists.
-  const candidates = assignEntityIds(await extract(fullText, { existingCharacters: initial }), 'character');
+  const candidates = assignEntityIds(await extract(fullText, { existingCharacters: structuredClone(initial) }), 'character');
   if (!candidates.length) throw new Error('未提取到有效角色，保留现有角色卡');
-  const used = new Set();
   const changes = [];
   for (let index = 0; index < candidates.length; index++) {
     let card = candidates[index];
-    const matches = initial.filter((old) => old.id === card.id);
-    if (matches.length > 1) throw new Error(`ambiguous regenerated character: ${card.name}`);
-    const old = matches[0];
+    const source = sources.get(card.id);
+    const old = source?.character;
     if (old) {
       const proposed = { ...old, ...card, id: old.id, evidence: { ...old.evidence, ...card.evidence }, _analysisCandidates: card._analysisCandidates || {} };
       // Missing or empty extraction is not an approved deletion of saved facts.
@@ -50,12 +53,7 @@ async function prepareRegeneration(root, extract, fullText, publishReview) {
       card = candidates[index] = proposed;
     }
     // Regeneration updates the reviewed card in place, including legacy names.
-    const relative = originals.get(card.id) || `characters/${characterFileName(card.id)}`;
-    if (used.has(relative)) throw new Error('regenerated characters map to duplicate identities');
-    used.add(relative);
-    const prior = baselines.find((item) => item.relative === relative);
-    const baseline = prior || await snapshot(root, relative);
-    if (!prior && baseline.before !== null) throw new Error('提取期间目标角色已新增，请重新准备候选');
+    const baseline = source?.baseline || await newCharacterTarget(root, occupied, card.id);
     changes.push({ ...baseline, group: card.id, logicalBefore: old ? JSON.stringify(old) : null, after: JSON.stringify({ schemaVersion: 1, ...card }, null, 2) });
   }
   // An omitted or same-named extraction is not authorization to delete a card.
@@ -77,25 +75,29 @@ async function commitRegeneration(root, id, approved) {
 async function buildEnrichment(root, initial, candidates, { runId, abortSignal } = {}) {
   assertNotAborted(abortSignal);
   const changes = [], fields = [], conflicts = [], failures = [];
+  const originals = new Map(initial.map(card => [card.id, card]));
+  let sources, occupied;
   for (const candidate of candidates) {
-    const base = initial.find((c) => c.id === candidate.id);
+    const base = originals.get(candidate.id);
     if (!base) continue;
     if (!['success', 'partial'].includes(candidate._enrichmentStatus)) { failures.push({ characterId: base.id, status: candidate._enrichmentStatus || 'no_candidate', error: candidate._enrichmentError || '未形成可审阅的补全候选' }); continue; }
-    const current = await data.readCharacter(root, base.id, { exact: true });
+    sources ??= await data.listCharacterSources(root);
+    const source = sources.get(base.id);
+    const current = source?.character;
     if (!current) { failures.push({ characterId: base.id, error: '角色已删除' }); continue; }
     const fieldConflicts = [];
     const merged = mergeEdited(base, candidate, current, '', fieldConflicts);
     merged._enrichmentRunId = runId;
     if (fieldConflicts.length) merged._enrichmentConflicts = fieldConflicts;
     conflicts.push(...fieldConflicts.map((c) => ({ characterId: base.id, ...c })));
-    const relative = `characters/${characterFileName(base.id)}`;
-    const before = await snapshot(root, relative);
-    // Legacy filename migration is prepared with both paths in the same plan.
-    const identityFiles = await listCharacterFiles(root);
-    for (const name of identityFiles) {
-      const old = await readJson(path.join(root, 'characters', name), null);
-      if (old?.id === base.id && `characters/${name}` !== relative) changes.push({ ...await snapshot(root, `characters/${name}`), group: base.id, after: null });
+    let before = source.baseline;
+    // Only migrate an old literal ID filename. A hand-renamed file stays put.
+    if (before.relative === 'characters/' + base.id + '.json' && characterFileName(base.id) !== base.id + '.json') {
+      occupied ??= new Set(Array.from(sources.values(), row => fileKey(row.baseline.relative)));
+      changes.push({ ...before, group: base.id, after: null });
+      before = { ...await newCharacterTarget(root, occupied, base.id), logicalBefore: source.baseline.before };
     }
+    const { relative } = before;
     changes.push({ ...before, group: base.id, after: JSON.stringify({ schemaVersion: 1, ...merged }, null, 2) });
     fields.push({ id: `${base.id}:identity`, relative, group: base.id, keys: ['_enrichmentIdentityReviewed'], identity: true, label: `${base.name}：确认网页主体及所属作品`, candidates: [{ value: true, sources: [candidate._enrichmentEvidence || {}] }] });
     for (const [key, value] of Object.entries(merged)) {

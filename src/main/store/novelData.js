@@ -190,12 +190,14 @@ function ambiguousCharacter(id) {
   return identityError(`角色身份对应多个文件，需先审阅：${id}`, 'ambiguous_entity_identity');
 }
 
-async function loadCharacterCards(np, sources) {
+async function loadCharacterCards(np, sources, { capture = false } = {}) {
   const cards = new Map();
   for (const source of sources) {
-    const character = normalizeCharacter(JSON.parse(await readProjectText(np.root, source.file)), { stored: true });
+    const before = await readProjectText(np.root, source.file);
+    const character = normalizeCharacter(JSON.parse(before), { stored: true });
     if (!character) throw identityError(`角色卡必须是对象：${path.basename(source.file)}`);
     if (cards.has(character.id)) throw ambiguousCharacter(character.id);
+    if (capture) source.baseline = { relative: 'characters/' + path.basename(source.file), before, beforeHash: contentHashExact(before) };
     source.character = character;
     cards.set(character.id, source);
   }
@@ -258,6 +260,12 @@ async function readCharacterIndex(novelDir, options = {}) {
 
 async function listCharacterIndex(novelDir, options = {}) {
   return (await readCharacterIndex(novelDir, options)).characters;
+}
+
+// Review targets and their byte baselines must describe the same read.
+async function listCharacterSources(novelDir) {
+  const np = novelPaths(novelDir);
+  return loadCharacterCards(np, await characterSources(np), { capture: true });
 }
 
 async function listCharacters(novelDir) {
@@ -2750,7 +2758,7 @@ async function listChaptersWithDisplay(novelDir) {
 module.exports = {
   // characters
   normalizeCharacter,
-  listCharacters, readCharacter, writeCharacter, patchCharacter, deleteCharacter,
+  listCharacters, listCharacterSources, readCharacter, writeCharacter, patchCharacter, deleteCharacter,
   rebuildCharacterIndex, readCharacterIndex, listCharacterIndex,
   readStoredCharacterMemory, readCharacterMemory, writeCharacterMemory, patchCharacterMemory, normalizeCharacterMemory,
   characterMemoryExists, deleteCharacterMemory,

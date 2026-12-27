@@ -5,8 +5,7 @@ const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 const { readJson, writeJson } = require('../store/jsonStore');
 const storage = require('../store/projectTransactions');
-const { listCharacterFiles } = require('../store/entityIdentity');
-const { commitPlan } = require('./resourcePlan');
+const { commitPlan, conflict } = require('./resourcePlan');
 function file(root, id) {
   if (!/^review-[a-f0-9-]+$/u.test(id)) throw new Error('invalid review id');
   return path.join(root, '.mana', 'reviews', `${id}.json`);
@@ -90,19 +89,35 @@ async function finish(root, id, approved) {
         if (JSON.stringify(current) !== JSON.stringify(review.sourceFiles)) throw Object.assign(new Error('审阅后章节列表已变化，请重新总结'), { code: 'stale_import_review' });
       }
     }
-    if (review.kind === 'regeneration') {
-      for (const source of review.sourceBaselines || []) {
-        if ((await require('./resourcePlan').snapshot(root, source.relative)).beforeHash !== source.beforeHash) throw Object.assign(new Error(`审阅后资源已变化：${source.relative}`), { code: 'stale_import_review' });
-      }
-      const allowed = new Set([...review.files, ...review.plan.changes.map((c) => path.basename(c.relative))]);
-      const current = await listCharacterFiles(root);
-      if (current.some((n) => !allowed.has(n))) throw Object.assign(new Error('审阅期间新增了角色，请重新准备候选'), { code: 'stale_import_review' });
-    }
     if (review.fields.some((f) => !(f.id in review.decisions))) throw Object.assign(new Error('请逐项确认或拒绝所有候选事实'), { code: 'unresolved_facts' });
     const plan = structuredClone(review.plan);
     const rejectedIdentities = new Set(review.fields.filter((f) => f.identity && review.decisions[f.id] === 'reject').map((f) => f.group || f.relative));
     for (const change of plan.changes) if (rejectedIdentities.has(change.group || change.relative)) change.after = change.before;
     require('./reviewOperations').apply(plan, review.fields, review.decisions, rejectedIdentities);
+    // Pending older reviews may bind an ID to another author's file by basename.
+    if (review.kind === 'regeneration' || review.kind === 'enrichment') {
+      const { listCharacterSources, normalizeCharacter } = require('../store/novelData');
+      const current = await listCharacterSources(root);
+      if (review.kind === 'regeneration') {
+        const allowed = new Set([...review.files, ...plan.changes.map(c => path.basename(c.relative))]);
+        const hashes = new Map(Array.from(current.values(), ({ baseline }) => [baseline.relative, baseline.beforeHash]));
+        for (const source of review.sourceBaselines || []) {
+          if (hashes.get(source.relative) !== source.beforeHash) throw conflict(source.relative);
+        }
+        for (const relative of hashes.keys()) if (!allowed.has(path.basename(relative))) throw conflict(relative);
+      }
+      const removals = new Set(plan.changes.filter(c => c.after === null).map(c => c.relative));
+      for (const change of plan.changes) {
+        if (rejectedIdentities.has(change.group)) continue;
+        const owner = current.get(change.group)?.baseline.relative;
+        if (change.after !== null && owner && owner !== change.relative && !removals.has(owner)) throw conflict(change.relative);
+        for (const text of [change.before, change.after]) {
+          if (text !== null && (!change.group || normalizeCharacter(JSON.parse(text), { stored: true })?.id !== change.group)) {
+            throw conflict(change.relative);
+          }
+        }
+      }
+    }
     if (review.kind === 'analysis') {
       const meta = plan.changes.find((c) => c.relative === 'world/meta.json');
       if (meta) {
