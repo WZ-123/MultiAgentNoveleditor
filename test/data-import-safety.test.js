@@ -9,6 +9,7 @@ const root = require('node:fs').mkdtempSync(path.join(os.tmpdir(), 'mana-data-im
 process.env.MANA_USER_DATA_ROOT = path.join(root, 'user-data');
 const handlers = new Map();
 let capturedRequests = [], capturedSources = [];
+const analysisDocuments = [];
 let mode = 'complete', active = 0, peak = 0, contextObserved = false, searchCalls = 0, modelGate = null;
 function holdModel(task) {
   const gate = { task, entered: Promise.withResolvers(), release: Promise.withResolvers() };
@@ -59,7 +60,10 @@ const provider = { sendMessage: async ({ messages, abortSignal, inspectResult, m
     if (mode === 'partial' && task === 'world') throw new Error('world task failed');
     if (mode === 'markdown-only' && !['outline', 'style'].includes(task)) throw new Error('fixture structured domain unavailable');
     if (inspectResult) {
-      const source = sourceDocuments[0].text; capturedSources.push(source); contextObserved=true;
+      const source = sourceDocuments[0].text;
+      capturedSources.push(source);
+      if (task !== 'style') analysisDocuments.push({ task, source, verification: sourceDocuments.some(doc => doc.name === 'candidate.txt') });
+      contextObserved = true;
       if(styleObservation||styleVerification){const lines=source.split('\n'),line=lines.findIndex(l=>l.trim()&&!l.startsWith('【'))+1;const body=styleObservation?{observations:[{text:'第三人称观察',evidence:{ranges:[[line,line]]}}],authorConstraints:[]}:{data:outputs.style,claims:require('./fixtures/style-profile.cjs').claims(source),authorConstraints:[],evidence:{ranges:[[line,line]]},verification:{status:'supported',sourceChecked:true}};const repair=await inspectResult({text:JSON.stringify(body),threadId:'fixture-style',turnId:'1',items:[{type:'commandExecution',status:'completed'}]});assert.equal(repair,null);return {content:[{type:'text',text:JSON.stringify(body)}]};}
 
       const quote = source.slice(0,8);
@@ -129,7 +133,6 @@ async function approveFacts(root, reviewId) {
 const identity = require('../src/main/store/entityIdentity');
 const plans = require('../src/main/import/resourcePlan');
 const offline = require('../src/main/store/offlineLog');
-const merger = require('../src/main/import/resultMerger');
 const enricher = require('../src/main/import/characterEnricher');
 const { ImportSagaService } = require('../src/main/import/importSaga');
 require('../src/main/ipc/novel').registerNovelIpc();
@@ -153,12 +156,23 @@ async function write(file, content) { await fs.mkdir(path.dirname(file), { recur
 async function stage(text = '甲推开门。'.repeat(30)) { const result = await staging.createStagingProject({ chapters: [{ title: '起点', content: text }], metadata: { title: '安全测试' } }); return { ...result, dir: path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging', result.importId) }; }
 (async () => {
   const novel = await novels.createNovel({ title: '隔离项目', dir: path.join(root, 'novel') });
-  await test('bounded chunks preserve all bytes, including oversized paragraphs and emoji', async () => {
+  await test('full analysis snapshots preserve oversized paragraphs and emoji for extraction and verification', async () => {
     const source = '文'.repeat(100000) + '😀'.repeat(20) + '\n\n尾';
-    const chunks = merger.splitIntoChunks(source, 40000);
-    assert.equal(chunks.map((chunk) => chunk.text).join(''), source);
-    assert.ok(chunks.every((chunk) => chunk.text.length <= 40000));
-    assert.throws(() => merger.splitIntoChunks('x', 0));
+    const staged = await stage(source);
+    analysisDocuments.length = 0;
+    const started = await analyzer.startAnalyses(staged.dir);
+    const result = await analyzer.finalizeAnalyses(staged.dir);
+    assert.equal(result.reviewState, 'review');
+    assert.equal(started.chunkMode, false);
+    const snapshot = await fs.readFile(path.join(staged.dir, '.mana/analysis-source.txt'), 'utf8');
+    assert.ok(snapshot.endsWith(source));
+    // Style uses distributed samples. Each other domain extracts and independently verifies the full source.
+    for (const task of started.taskIds.filter(id => id !== 'style')) {
+      const documents = analysisDocuments.filter(doc => doc.task === task);
+      assert.ok(documents.some(doc => !doc.verification), task + ' extraction');
+      assert.ok(documents.some(doc => doc.verification), task + ' verification');
+      assert.ok(documents.every(doc => doc.source === snapshot), task + ' source mismatch');
+    }
   });
   await test('identity rejects traversal/symlinks/collisions and preserves special identities', async () => {
     assert.throws(() => data.normalizeCharacter({ id: '../../probe-target', name: '危险' }));
@@ -761,7 +775,7 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     await write(hints, '原始设定。'.repeat(9000) + '新线索末尾');
     await analyzer.startAnalyses(staged.dir);
     const result = await analyzer.finalizeAnalyses(staged.dir);
-    assert.ok(capturedSources.some((text) => text.includes('新线索末尾')), 'changed hints must invalidate complete old chunk results');
+    assert.ok(capturedSources.some((text) => text.includes('新线索末尾')), 'changed hints must invalidate completed domain results');
     assert.ok(capturedRequests.every((text) => text.length <= 60000));
     assert.ok((await fs.readFile(path.join(staged.dir, '.mana/analysis-source.txt'), 'utf8')).includes('新线索末尾'));
     await write(hints, '审阅期间再次编辑');

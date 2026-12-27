@@ -113,11 +113,11 @@ async function main() {
       assert.equal(await fs.readFile(path.join(dir, 'chapters/chapter-001.md'), 'utf8'), source);
       assert.equal((await data.readChapterMeta(dir, 'chapter-001.md')).title, '第1章 档案');
     });
-    await test('all early and final user decisions reach persistent source with lossless budgeted chunks', async () => {
+    await test('all early and final user decisions survive full-length staging in source order', async () => {
       const {buildAnalysisHints}=require('../src/main/import/chatboxParser');
       const transcript={messages:[{role:'user',content:'早期有效约束：不得删除甲。\n'+'早期设定。'.repeat(17000)},{role:'user',content:'最终修改：保留所有旧角色，不要换名字。'}]};
       const hints=buildAnalysisHints(transcript,30000);assert.ok(hints.includes(transcript.messages[0].content));assert.ok(hints.includes(transcript.messages[1].content));assert.ok(hints.includes('用户消息 2'));
-      const chunks=require('../src/main/import/resultMerger').splitIntoChunks(hints,40000);assert.equal(chunks.map(c=>c.text).join(''),hints);assert.ok(chunks.every(c=>c.text.length<=40000));
+      assert.ok(hints.indexOf(transcript.messages[0].content) < hints.indexOf(transcript.messages[1].content));
       const staged=await require('../src/main/import/stagingProject').createStagingProject({chapters:[{title:'片段',content:'正文'}],metadata:{analysisHints:hints}});
       const dir=path.join(process.env.MANA_USER_DATA_ROOT,'import-staging',staged.importId);assert.equal(await fs.readFile(path.join(dir,'sources','analysis-hints.md'),'utf8'),hints);
       const extractor=require('../src/main/import/chatboxDraftExtractor'),originalExtract=extractor.extractFinalDraftFromChatbox;

@@ -1,13 +1,12 @@
 'use strict';
 const assert = require('node:assert/strict');
-const merger = require('../src/main/import/resultMerger');
 const detector = require('../src/main/import/conflictDetector');
 const enricher = require('../src/main/import/characterEnricher');
 const sphere = require('../src/main/import/culturalSphere');
 async function run() {
   const people = [{ id: 'doctor', name: '王明', role: '医生' }, { id: 'fisher', name: '王明', role: '渔夫' }];
-  assert.equal(require('../src/main/store/entityIdentity').assignEntityIds(people).length, 2);
-  assert.equal(merger.mergeCharacters, undefined, 'host no longer decides semantic identity');
+  assert.deepEqual(require('../src/main/store/entityIdentity').assignEntityIds(people), people,
+    'same-name characters retain both identities and roles');
   assert.equal(detector.gradeWorldConflict('同一个世界', '同一个世界'), null);
   assert.deepEqual(detector.gradeStyleConflict('同一文风', '同一文风'), []);
   assert.equal(detector.gradeCharacterConflict({ id: 'a', gender: '女' }, { id: 'a', gender: '女性' }).semanticStatus, 'unverified');

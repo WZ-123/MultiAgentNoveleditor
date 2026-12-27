@@ -10,7 +10,6 @@ const repo = path.resolve(__dirname, '..');
 const load = (file) => require(path.join(repo, file));
 const reviews = load('src/main/import/reviewStore');
 const plans = load('src/main/import/resourcePlan');
-const merger = load('src/main/import/resultMerger');
 const staging = load('src/main/import/stagingProject');
 const stagingStorage = load('src/main/import/stagingStorage');
 const novels = load('src/main/store/novels');
@@ -69,7 +68,6 @@ function rebindBeforeNextMergeChange(service, run, target, session) {
       await fs.writeFile(path.join(root, 'world/places.json'), JSON.stringify({ places: old.places }));
       // The user can review alternative spellings for an already bound entity.
       // Explicit alternative assertions exercise the ID-less review binding.
-      // The chunk merger no longer invents a shared identity from similar names.
       const world = { lore: old.lore, places: [{ name: '古城', description: null,
         _analysisCandidates: { name: [{ value: '古城' }, { value: '古 城' }],
           description: [{ value: '候选说明甲' }, { value: '候选说明乙' }] } }] };
