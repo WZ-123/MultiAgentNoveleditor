@@ -85,6 +85,19 @@ try {
     'src/main/policy.json': '{}',
     'src/domain/schema.json': '[]',
     'src/assets.jsx': "import './choice.js?raw'; import '@/domain/schema.json?url'; import '/src/main/host.js?raw'; import './absent.txt?url'; import './choice.mjs?v=2'; import '/preload.js#entry'",
+    'src/main/store/records.js': [
+      "require('../../domain/core.mjs'); require('../events/clientEvents'); require('../jsonDigest');",
+      "require('../ipc/entry'); require('../lan/entry'); require('../mcp/entry');",
+      "require('../codex-runtime/entry'); require('../sync/entry'); import('../import/entry.js');",
+    ].join('\n'),
+    'src/main/events/clientEvents.js': '',
+    'src/main/jsonDigest.js': '',
+    'src/main/ipc/entry.js': '',
+    'src/main/lan/entry.js': '',
+    'src/main/mcp/entry.js': '',
+    'src/main/codex-runtime/entry.js': '',
+    'src/main/sync/entry.js': '',
+    'src/main/import/entry.js': '',
     'src/main/load.js': "module.require('./host'); module['require']('undeclared'); module.require('./host.js?raw')",
     'src/choice.mjs': '',
     'src/choice.js': '',
@@ -111,6 +124,10 @@ try {
   assert.ok(graph.get('src/main/host.js').has('src/domain/core.mjs'));
   assert.deepEqual(graph.get('src/assets.jsx'), new Set(['src/choice.mjs', 'preload.js']));
   assert.deepEqual(graph.get('src/main/load.js'), new Set(['src/main/host.js']));
+  const storeDeps = graph.get('src/main/store/records.js');
+  for (const dep of ['src/domain/core.mjs', 'src/main/events/clientEvents.js', 'src/main/jsonDigest.js']) {
+    assert.ok(storeDeps.has(dep), dep);
+  }
   assert.deepEqual(violations.sort(), [
     'relay-worker/src/index.js → src/domain/core.mjs',
     'src/app.jsx → @scope/renderer-only/subpath (renderer-only production dependency)',
@@ -128,6 +145,8 @@ try {
     'src/main/host.js → missing @/domain/core.mjs',
     'src/main/load.js → missing ./host.js?raw',
     'src/main/load.js → undeclared',
+    ...['codex-runtime', 'import', 'ipc', 'lan', 'mcp', 'sync'].map(service =>
+      'src/main/store/records.js → src/main/' + service + '/entry.js'),
   ]);
 } finally {
   fs.rmSync(root, { recursive: true, force: true });

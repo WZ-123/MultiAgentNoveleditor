@@ -174,7 +174,9 @@ function buildGraph(directory = projectRoot) {
       const query = name.slice(reference.length).split('#', 1)[0];
       const asset = vite && /[?&](?:raw|url)(?:&|$)/u.test(query);
       if (!asset) deps.add(dep);
-      if (owner !== layer(dep) && !(layer(dep) === 'domain' && ['renderer', 'host'].includes(owner))) {
+      const storeImportsService = file.startsWith('src/main/store/')
+        && /^src\/main\/(?:ipc|lan|mcp|codex-runtime|sync|import)\//u.test(dep);
+      if (storeImportsService || (owner !== layer(dep) && !(layer(dep) === 'domain' && ['renderer', 'host'].includes(owner)))) {
         violations.push(file + ' → ' + dep);
       }
     }
