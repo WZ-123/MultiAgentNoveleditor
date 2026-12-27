@@ -1,8 +1,7 @@
 'use strict';
-const fs = require('node:fs/promises');
 const path = require('node:path');
 const data = require('../store/novelData');
-const { assignEntityIds, entityFileName } = require('../store/entityIdentity');
+const { assignEntityIds, characterFileName, listCharacterFiles } = require('../store/entityIdentity');
 const { readJson } = require('../store/jsonStore');
 const { snapshot } = require('./resourcePlan');
 const { assertNotAborted } = require('./asyncTasks');
@@ -22,12 +21,13 @@ function mergeEdited(base, candidate, current, location = '', conflicts = []) {
 async function prepareRegeneration(root, extract, fullText, publishReview) {
   const captured = await require('../store/projectTransactions').transaction(root, async () => {
   const initial = await data.listCharacters(root);
-  const files = (await fs.readdir(path.join(root, 'characters'))).filter((file) => file.endsWith('.json') && !file.endsWith('.memory.json')).sort();
+  const files = (await listCharacterFiles(root)).sort();
   const baselines = [];
   for (const file of files) baselines.push(await snapshot(root, `characters/${file}`));
   return { initial, files, baselines };
   });
   const { initial, files, baselines } = captured;
+  const originals = new Map(baselines.map(item => [JSON.parse(item.before).id, item.relative]));
   // No card, index or memory has been touched before a valid candidate exists.
   const candidates = assignEntityIds(await extract(fullText, { existingCharacters: initial }), 'character');
   if (!candidates.length) throw new Error('未提取到有效角色，保留现有角色卡');
@@ -49,7 +49,8 @@ async function prepareRegeneration(root, extract, fullText, publishReview) {
       }
       card = candidates[index] = proposed;
     }
-    const relative = `characters/${entityFileName(card.id)}`;
+    // Regeneration updates the reviewed card in place, including legacy names.
+    const relative = originals.get(card.id) || `characters/${characterFileName(card.id)}`;
     if (used.has(relative)) throw new Error('regenerated characters map to duplicate identities');
     used.add(relative);
     const prior = baselines.find((item) => item.relative === relative);
@@ -80,17 +81,17 @@ async function buildEnrichment(root, initial, candidates, { runId, abortSignal }
     const base = initial.find((c) => c.id === candidate.id);
     if (!base) continue;
     if (!['success', 'partial'].includes(candidate._enrichmentStatus)) { failures.push({ characterId: base.id, status: candidate._enrichmentStatus || 'no_candidate', error: candidate._enrichmentError || '未形成可审阅的补全候选' }); continue; }
-    const current = await data.readCharacter(root, base.id);
+    const current = await data.readCharacter(root, base.id, { exact: true });
     if (!current) { failures.push({ characterId: base.id, error: '角色已删除' }); continue; }
     const fieldConflicts = [];
     const merged = mergeEdited(base, candidate, current, '', fieldConflicts);
     merged._enrichmentRunId = runId;
     if (fieldConflicts.length) merged._enrichmentConflicts = fieldConflicts;
     conflicts.push(...fieldConflicts.map((c) => ({ characterId: base.id, ...c })));
-    const relative = `characters/${entityFileName(base.id)}`;
+    const relative = `characters/${characterFileName(base.id)}`;
     const before = await snapshot(root, relative);
     // Legacy filename migration is prepared with both paths in the same plan.
-    const identityFiles = (await fs.readdir(path.join(root, 'characters'))).filter((n) => n.endsWith('.json') && !n.endsWith('.memory.json'));
+    const identityFiles = await listCharacterFiles(root);
     for (const name of identityFiles) {
       const old = await readJson(path.join(root, 'characters', name), null);
       if (old?.id === base.id && `characters/${name}` !== relative) changes.push({ ...await snapshot(root, `characters/${name}`), group: base.id, after: null });

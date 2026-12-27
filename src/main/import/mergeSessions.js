@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const fsp = fs.promises;
 const crypto = require('node:crypto');
 const { paths } = require('../store/paths');
-const { assertEntityId, assignEntityIds, entityFileName, assertContainedFile } = require('../store/entityIdentity');
+const { assertEntityId, assignEntityIds, characterFileName, listCharacterFiles, assertContainedFile } = require('../store/entityIdentity');
 const { snapshot, read, commitPlan } = require('./resourcePlan');
 const storage = require('../store/projectTransactions');
 
@@ -134,14 +134,12 @@ async function buildMergeSession(stagingDir, novelId, novelDir) {
   }
   // IDs bind resources. Labels only suggest targets for an explicit review decision.
   const oldCharacters = [];
-  for (const file of await list(path.join(novelDir, 'characters'), '.json')) {
-    if (file.endsWith('.memory.json')) continue;
+  for (const file of (await listCharacterFiles(novelDir)).sort()) {
     await assertContainedFile(novelDir, path.join(novelDir, 'characters', file));
     oldCharacters.push({ file, card: JSON.parse(await read(path.join(novelDir, 'characters', file))) });
   }
   const imported = [];
-  for (const file of await list(path.join(stagingDir, 'characters'), '.json')) {
-    if (file.endsWith('.memory.json')) continue;
+  for (const file of (await listCharacterFiles(stagingDir)).sort()) {
     await assertContainedFile(stagingDir, path.join(stagingDir, 'characters', file));
     imported.push(JSON.parse(await read(path.join(stagingDir, 'characters', file))));
   }
@@ -150,7 +148,7 @@ async function buildMergeSession(stagingDir, novelId, novelDir) {
     const matches = oldCharacters.filter(({ card: old }) => old.id === card.id);
     if (matches.length > 1) throw new Error(`ambiguous character identity: ${card.name}`);
     const old = matches[0];
-    const relative = `characters/${old?.file || entityFileName(card.id)}`;
+    const relative = `characters/${old?.file || characterFileName(card.id)}`;
     if (usedTargets.has(relative.normalize('NFKC').toLowerCase())) throw new Error('multiple imported characters map to one target');
     usedTargets.add(relative.normalize('NFKC').toLowerCase());
     const candidate = { schemaVersion: 1, ...(chapterScan ? preserveScanData(old?.card, card) : card), id: old?.card.id || card.id };
@@ -187,7 +185,7 @@ async function buildMergeSession(stagingDir, novelId, novelDir) {
   }
   for (const item of items.filter((entry) => entry.type === 'character')) {
     item.identityBaselines = { [item.relative]: { before: item.before, beforeHash: item.beforeHash } };
-    const independentRelative = `characters/${entityFileName(item.independentCharacterId)}`;
+    const independentRelative = `characters/${characterFileName(item.independentCharacterId)}`;
     item.identityBaselines[independentRelative] = await snapshot(novelDir, independentRelative);
     for (const candidate of item.identityCandidates) item.identityBaselines[candidate.relative] = await snapshot(novelDir, candidate.relative);
   }
@@ -204,7 +202,7 @@ async function resolveConflict(id, itemId, decision, { resolvedContent, userNote
   if (item.type === 'character' && matchCharacterId !== undefined) {
     const target = matchCharacterId === null ? null : item.identityCandidates?.find((c) => c.id === matchCharacterId);
     if (matchCharacterId !== null && !target) throw new Error('identity target was not offered for review');
-    const relative = target?.relative || `characters/${entityFileName(item.independentCharacterId)}`;
+    const relative = target?.relative || `characters/${characterFileName(item.independentCharacterId)}`;
     if (session.items.some((other) => other.id !== item.id && other.relative.normalize('NFKC').toLowerCase() === relative.normalize('NFKC').toLowerCase())) throw new Error('multiple imported characters map to one reviewed target');
     // The target keeps its original review baseline; never adopt edits made since preparation.
     item.identityBaselines ||= { [item.relative]: { before: item.before, beforeHash: item.beforeHash } };

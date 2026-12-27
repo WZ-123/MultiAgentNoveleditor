@@ -23,6 +23,8 @@ async function realMerge(received) {
     await fs.writeFile(file, JSON.stringify(object));
   };
   await write(target.dir, 'characters/old.json', { id: 'original', name: '旧名' });
+  await write(dir, 'characters/new.MEMORY.json', { id: 'new.MEMORY', name: '保留名角色' });
+  await write(dir, 'characters/private.MeMoRy.json', { characterId: 'private', factsKnown: [{ summary: '不要作为角色' }] });
   await write(dir, 'characters/a.json', { id: 'original', name: '新名' });
   await write(dir, 'characters/b.json', { id: 'book:person', name: '特殊角色' });
   await write(dir, 'assets/items/key_one.json', { id: 'key:one', name: '钥匙' });
@@ -35,13 +37,14 @@ async function realMerge(received) {
   const run = await service.get(stage.importId);
   const encoded = 'characters/' + entityFileName('book:person');
   const refs = received[0].payload.committedResources.map(item => item.resourceRef).sort();
-  assert.deepEqual(refs, ['asset:key:one', 'chapter:chapter-001.md', 'character:book:person', 'character:original']);
+  assert.deepEqual(refs, ['asset:key:one', 'chapter:chapter-001.md', 'character:book:person', 'character:new.MEMORY', 'character:original']);
   assert.ok(receipt.resources.some(item => item.path === encoded));
   assert.ok(receipt.resources.some(item => item.path === 'characters/old.json'));
   const messages = received.map(event => event.payload);
   assert.ok(!JSON.stringify(messages).includes(root));
   assert.doesNotMatch(JSON.stringify(messages), /正文不应出现在通知里|特殊角色|新名|钥匙/);
   const read = async relative => JSON.parse(await fs.readFile(path.join(target.dir, relative), 'utf8'));
+  assert.equal((await read('characters/' + require('../src/main/store/entityIdentity').characterFileName('new.MEMORY'))).id, 'new.MEMORY');
   assert.equal((await read(encoded)).id, 'book:person');
   assert.equal((await read('characters/old.json')).name, '新名');
   assert.equal((await read('assets/items/key_one.json')).id, 'key:one');
@@ -59,6 +62,8 @@ function checkpointCases(received) {
   const { digest } = require('../src/main/import/resourcePlan');
   const change = (relative, before, after) => ({ relative, before, beforeHash: digest(before), after });
   const changes = [
+    change('characters/hero.MeMoRy.json', '{"id":"hero.MeMoRy"}', null),
+    change('characters/foo.memory.json', null, '{"characterId":"foo"}'),
     change('characters/old.json', '{"id":"book:deleted"}', null),
     change('assets/assets.json', null, '{"assets":[{"id":"old"}]}'),
     change('assets/items/unknown.json', null, '{"id":"../private"}'),
@@ -74,11 +79,12 @@ function checkpointCases(received) {
     return received[0].payload.committedResources;
   };
   const result = replay(changes);
-  assert.deepEqual(result.map(item => item.resourceRef), ['character:book:deleted', 'asset:assets', 'character:plain']);
+  assert.deepEqual(result.map(item => item.resourceRef), ['character:hero.MeMoRy', 'character:book:deleted', 'asset:assets', 'character:plain']);
   assert.equal(result[0].mode, 'delete');
   const wrong = structuredClone(changes);
-  wrong[0].before = '{"id":"wrong"}';
-  wrong[3].after = '{"id":"wrong"}';
+  wrong[0].before = '{}';
+  wrong[2].before = '{"id":"wrong"}';
+  wrong[5].after = '{"id":"wrong"}';
   const fallback = ['character:old', 'asset:assets', 'character:plain'];
   assert.deepEqual(replay(wrong).map(item => item.resourceRef), fallback);
   assert.deepEqual(replay(changes, 'another').map(item => item.resourceRef), fallback);

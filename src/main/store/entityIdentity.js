@@ -23,10 +23,40 @@ function entityFileName(value) {
   return `${id}.json`;
 }
 
-async function safeEntityPath(directory, id) {
-  const file = path.join(directory, entityFileName(id));
-  await assertContainedFile(directory, file);
-  return file;
+function isLegacyMemoryName(name) {
+  return /\.memory\.json$/iu.test(name);
+}
+
+function characterFileName(value) {
+  const name = entityFileName(value);
+  return isLegacyMemoryName(name) ? 'entity-' + contentHashExact(value) + '.json' : name;
+}
+
+// Older writers could create a mixed-case *.MEMORY.json card. On a folding
+// volume a lowercase memory lookup can open that same file.
+function legacyFileIsCard(name, record) {
+  const card = typeof record?.id === 'string' && (record.id + '.json').toLowerCase() === name.toLowerCase();
+  const memory = typeof record?.characterId === 'string' && !!record.characterId;
+  if (card && !Object.hasOwn(record, 'characterId')) return true;
+  if (memory && !card) return false;
+  throw identityError('无法区分角色卡和旧角色记忆：' + name, 'ambiguous_entity_identity');
+}
+
+async function listCharacterFiles(root) {
+  const directory = path.join(root, 'characters');
+  if (!await assertContainedFile(root, directory)) return [];
+  const files = [];
+  for (const name of await fs.readdir(directory)) {
+    // The exact lowercase suffix was always reserved. Do not parse unrelated
+    // legacy memories when listing cards.
+    if (!name.endsWith('.json') || name.endsWith('.memory.json')) continue;
+    if (isLegacyMemoryName(name)) {
+      const record = JSON.parse(await readProjectText(root, path.join(directory, name)));
+      if (!legacyFileIsCard(name, record)) continue;
+    }
+    files.push(name);
+  }
+  return files;
 }
 
 async function assertContainedFile(root, file) {
@@ -71,16 +101,17 @@ async function readOptionalProjectText(root, file) {
 }
 
 function assignEntityIds(items, prefix = 'entity') {
+  const fileName = prefix === 'character' || prefix === 'characters' ? characterFileName : entityFileName;
   const used = new Set();
   return items.map((item, index) => {
     if (!item || typeof item !== 'object' || !String(item.name || '').trim()) throw identityError('entity name is required');
     const base = assertEntityId(item.id || `${prefix}-${contentHashExact(item.name).slice(0, 20)}`);
     let id = base;
     let suffix = 2;
-    while (used.has(entityFileName(id).normalize('NFKC').toLowerCase())) id = `${base}-${suffix++}`;
-    used.add(entityFileName(id).normalize('NFKC').toLowerCase());
+    while (used.has(fileName(id).normalize('NFKC').toLowerCase())) id = `${base}-${suffix++}`;
+    used.add(fileName(id).normalize('NFKC').toLowerCase());
     return { ...item, id };
   });
 }
 
-module.exports = { assertEntityId, entityFileName, safeEntityPath, assertContainedFile, assertProjectFile, readProjectText, readOptionalProjectText, assignEntityIds };
+module.exports = { assertEntityId, entityFileName, characterFileName, listCharacterFiles, isLegacyMemoryName, legacyFileIsCard, assertContainedFile, assertProjectFile, readProjectText, readOptionalProjectText, assignEntityIds };

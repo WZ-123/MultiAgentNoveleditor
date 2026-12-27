@@ -1,10 +1,11 @@
 'use strict';
 const clientEvents = require('./clientEvents');
-const { assertEntityId } = require('../store/entityIdentity');
+const { assertEntityId, isLegacyMemoryName, legacyFileIsCard } = require('../store/entityIdentity');
 const { contentHashExact } = require('../store/resourceIdentity');
 const { resourceRefFromRelativePath } = require('../codex-runtime/nativeNovelWorkspace');
 
 function resourceRef(relative) {
+  if (relative.startsWith('characters/') && isLegacyMemoryName(relative)) return null;
   // Import uses the same logical resources with a few legacy disk aliases.
   const aliases = { 'novel.json': 'novel:meta', 'world/meta.json': 'world:lore',
     'timeline/events.jsonl': 'timeline:all', 'outlines/outline.md': 'outline:master', 'outlines/main.md': 'outline:master' };
@@ -20,12 +21,13 @@ function matchesReceipt(content, hash) {
 // bytes covered by this receipt, never the current (possibly edited) project.
 function committedRef(item, change) {
   const relative = item.path;
-  const character = /^characters\/[^/]+\.json$/u.test(relative) && !relative.endsWith('.memory.json');
+  const character = /^characters\/[^/]+\.json$/u.test(relative);
   if (!change || !(character || /^assets\/items\/[^/]+\.json$/u.test(relative))) return resourceRef(relative);
   if (change.beforeHash !== item.beforeHash || !matchesReceipt(change.before, item.beforeHash)
       || !matchesReceipt(change.after, item.afterHash)) return resourceRef(relative);
   try {
     const record = JSON.parse(item.afterHash === 'missing' ? change.before : change.after);
+    if (character && isLegacyMemoryName(relative) && !legacyFileIsCard(relative.slice('characters/'.length), record)) return null;
     if (typeof record?.id !== 'string') return null;
     return (character ? 'character:' : 'asset:') + assertEntityId(record.id);
   } catch {

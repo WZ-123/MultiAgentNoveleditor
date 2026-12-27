@@ -10,7 +10,7 @@ const { createNativeCodexProvider } = require('../codex-runtime/nativeProvider')
 const eventBus = require('../events/appEventBus');
 const { boundedProvider, runLimited, assertNotAborted } = require('./asyncTasks');
 const { readJson, writeJson } = require('../store/jsonStore');
-const { assignEntityIds, entityFileName } = require('../store/entityIdentity');
+const { assignEntityIds, entityFileName, characterFileName } = require('../store/entityIdentity');
 const { normalizeWorld, worldLore } = require('./worldSchema');
 const { snapshot, commitPlan } = require('./resourcePlan');
 const storage = require('../store/projectTransactions');
@@ -198,7 +198,8 @@ async function finalizeAnalyses(stagingDir) {
       const id = domain.taskId;
       if (id === 'characters' || id === 'factions') {
         const cards = assignEntityIds(merged[id], id);
-        for (const card of cards) await add(`${id}/${entityFileName(card.id)}`, JSON.stringify({ schemaVersion: 1, ...card }, null, 2));
+        const fileName = id === 'characters' ? characterFileName : entityFileName;
+        for (const card of cards) await add(`${id}/${fileName(card.id)}`, JSON.stringify({ schemaVersion: 1, ...card }, null, 2));
         result[id] = cards.length;
       } else if (id === 'world') {
         const world = normalizeWorld(merged.world), lore = worldLore(world);

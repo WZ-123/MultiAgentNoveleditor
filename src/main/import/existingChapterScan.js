@@ -5,7 +5,7 @@ const crypto = require('node:crypto');
 const novels = require('../store/novels');
 const storage = require('../store/projectTransactions');
 const { assertChapterName } = require('../store/resourceIdentity');
-const { assertContainedFile } = require('../store/entityIdentity');
+const { assertContainedFile, listCharacterFiles } = require('../store/entityIdentity');
 
 // Capture once under the project boundary. Analysis reads this immutable source;
 // the ordinary import review and merge continue to own all formal writes.
@@ -32,16 +32,20 @@ async function scanExistingChapters(novelId, options = {}, service) {
       }
       if (!chapters.some(ch => ch.content.trim())) throw new Error('所选章节正文为空');
       const resources = {};
+      const cards = new Set(await listCharacterFiles(np.root));
       async function captureDirectory(domain) {
         let files;
         try { files = await fs.readdir(path.join(np.root, domain), { withFileTypes: true }); }
         catch (error) { if (error.code === 'ENOENT') return; throw error; }
         for (const entry of files.sort((a, b) => a.name.localeCompare(b.name))) {
+          // Legacy and hashed memories are private to the character, not scan hints.
+          if (domain === 'characters' && (entry.name.toLowerCase() === '.memories' || (entry.name.endsWith('.json') && !cards.has(entry.name)))) continue;
+          if (domain !== 'characters' && entry.name.endsWith('.memory.json')) continue;
           const relative = `${domain}/${entry.name}`;
           const file = path.join(np.root, relative);
           await assertContainedFile(np.root, file);
           if (entry.isDirectory()) await captureDirectory(relative);
-          else if (entry.isFile() && ['.md', '.json', '.jsonl'].includes(path.extname(entry.name)) && !entry.name.endsWith('.memory.json')) resources[relative] = await fs.readFile(file, 'utf8');
+          else if (entry.isFile() && ['.md', '.json', '.jsonl'].includes(path.extname(entry.name))) resources[relative] = await fs.readFile(file, 'utf8');
         }
       }
       for (const domain of ['characters', 'world', 'factions', 'timeline', 'outlines', 'style']) await captureDirectory(domain);

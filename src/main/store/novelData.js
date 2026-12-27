@@ -7,13 +7,13 @@
 
 const path = require('node:path');
 const fs = require('node:fs').promises;
-const { assertEntityId, entityFileName, safeEntityPath, assertContainedFile, assertProjectFile, readProjectText, readOptionalProjectText } = require('./entityIdentity');
+const { assertEntityId, entityFileName, characterFileName, listCharacterFiles, legacyFileIsCard, assertContainedFile, assertProjectFile, readProjectText, readOptionalProjectText } = require('./entityIdentity');
 const fastGlob = require('fast-glob');
 const { novelPaths, ensureNovelLayout, generateId, outlineVolumePath, outlineSectionPath, outlineChapterPath, outlineVolumeDir, outlineSectionDir } = require('./paths');
 const { computeChapterDisplayName, resolveDirectoryChapterNaming, toChineseNum } = require('../../domain/chapterNaming.mjs');
 const { CHARACTER_MEMORY_CATEGORIES, emptyCharacterMemory } = require('../../domain/characterMemory.mjs');
 const { parseFrontmatter, serializeFrontmatter, computeNextInsertName } = require('./frontmatter');
-const { readJson, writeJson, listJsonFiles, deleteFile, appendJsonl, readJsonl } = require('./jsonStore');
+const { readJson, writeJson, deleteFile, appendJsonl, readJsonl } = require('./jsonStore');
 const storage = require('./projectTransactions');
 const {
   chapterIdentityKey: fileIdentityKey,
@@ -147,10 +147,6 @@ function normalizeCharacter(character, options = {}) {
 
 // ---------------- Characters ----------------
 
-function _characterJsonFiles(files) {
-  return (Array.isArray(files) ? files : []).filter((file) => !/\.memory\.json$/i.test(file));
-}
-
 function _characterIndexSummary(character) {
   const parts = [
     character?.personality,
@@ -177,9 +173,9 @@ function _characterIndexEntry({ stat, character }) {
 }
 
 async function characterSources(np, withStats = false) {
-  await assertContainedFile(np.root, np.characters);
   const sources = [];
-  for (const file of _characterJsonFiles(await listJsonFiles(np.characters))) {
+  for (const name of await listCharacterFiles(np.root)) {
+    const file = path.join(np.characters, name);
     const source = { file };
     if (withStats) {
       source.stat = await assertProjectFile(np.root, file);
@@ -302,7 +298,7 @@ async function saveCharacterCard(np, cards, character, options = {}) {
   const normalized = normalizeCharacter(character);
   if (!normalized?.id) throw new Error('character.id required');
   const existing = cards.get(normalized.id);
-  const file = await safeEntityPath(np.characters, normalized.id);
+  const file = path.join(np.characters, characterFileName(normalized.id));
   const wanted = path.basename(file).normalize('NFKC').toLowerCase();
   for (const item of cards.values()) {
     if (item.file === file && item === existing) continue;
@@ -369,6 +365,7 @@ async function resolveCharacterMemory(novelDir, characterId, { deleting = false 
       if (target === legacy && error.code === 'ENAMETOOLONG') continue;
       throw error;
     }
+    if (target === legacy && legacyFileIsCard(path.basename(target), value)) continue;
     if (!_isPlainObject(value) || typeof value.characterId !== 'string' || !value.characterId) throw new Error('characterMemory.characterId required');
     // Multiple IDs can map to the same legacy filename. Only its exact owner may use it.
     if (target === legacy && value.characterId !== id) continue;

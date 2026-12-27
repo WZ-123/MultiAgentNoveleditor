@@ -10,6 +10,7 @@ async function runCharacterCanonicalIdRegressionTest() {
   const novelData = require(path.join(ROOT, 'src/main/store/novelData'));
   const { novelPaths } = require(path.join(ROOT, 'src/main/store/paths'));
   const results = { total: 0, passed: 0, failed: 0 };
+  const previousRoot = process.env.MANA_USER_DATA_ROOT;
   let novelDir = '';
 
   async function check(name, fn) {
@@ -26,6 +27,7 @@ async function runCharacterCanonicalIdRegressionTest() {
 
   try {
     novelDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mana-character-canonical-id-'));
+    process.env.MANA_USER_DATA_ROOT = path.join(novelDir, 'user-data');
     const np = novelPaths(novelDir);
     await novelData.writeCharacter(novelDir, {
       id: 'shiratsuyu-rion',
@@ -132,11 +134,74 @@ async function runCharacterCanonicalIdRegressionTest() {
       await novelData.writeCharacter(novelDir, { id: '💧', name: '💧' });
       assert.equal((await novelData.readCharacter(novelDir, '💧', { exact: true })).id, '💧');
     });
+
+    await check('CCID8_reserved_suffixes_round_trip_without_occupying_memory_or_asset_paths', async () => {
+      const memory = path.join(np.characters, 'hero.memory.json');
+      const original = JSON.stringify({ characterId: 'hero', factsKnown: [{ summary: '保留' }] });
+      await fs.writeFile(memory, original);
+      const ids = ['hero.MEMORY', 'hero.MeMoRy', 'hero.memory'];
+      for (const id of ids) {
+        await novelData.writeCharacter(novelDir, { id, name: id });
+        assert.equal((await novelData.readCharacter(novelDir, id, { exact: true })).id, id);
+      }
+      const index = await novelData.listCharacterIndex(novelDir);
+      for (const id of ids) assert(index.some(row => row.id === id));
+      assert.equal(await fs.readFile(memory, 'utf8'), original);
+      await novelData.upsertAsset(novelDir, { id: ids[0], name: '钥匙' });
+      await fs.access(path.join(np.assetItems, 'hero.MEMORY.json'));
+      await novelData.deleteCharacterMemory(novelDir, 'hero');
+      for (const id of ids) assert.equal((await novelData.deleteCharacter(novelDir, id)).id, id);
+    });
+
+    await check('CCID9_legacy_mixed_case_card_is_not_the_memory_for_its_prefix', async () => {
+      const id = 'older.MeMoRy';
+      const legacy = path.join(np.characters, id + '.json');
+      const raw = JSON.stringify({ id, name: '旧角色', extension: true });
+      await fs.writeFile(legacy, raw);
+      assert.equal((await novelData.readCharacter(novelDir, id, { exact: true })).extension, true);
+      assert.equal(await novelData.characterMemoryExists(novelDir, 'older'), false);
+      await novelData.writeCharacterMemory(novelDir, { characterId: 'older', factsKnown: [] });
+      await novelData.deleteCharacterMemory(novelDir, 'older');
+      assert.equal(await fs.readFile(legacy, 'utf8'), raw);
+      await novelData.patchCharacter(novelDir, '旧角色', { role: '同行' });
+      await assert.rejects(fs.stat(legacy), { code: 'ENOENT' });
+      assert.equal((await novelData.readCharacter(novelDir, id, { exact: true })).role, '同行');
+      await novelData.deleteCharacter(novelDir, id);
+
+      const ambiguous = JSON.stringify({ id, characterId: 'older', name: '归属不明' });
+      await fs.writeFile(legacy, ambiguous);
+      await assert.rejects(novelData.writeCharacter(novelDir, { id }), { code: 'ambiguous_entity_identity' });
+      if (await fs.stat(path.join(np.characters, 'older.memory.json')).catch(() => null)) {
+        await assert.rejects(novelData.deleteCharacterMemory(novelDir, 'older'), { code: 'ambiguous_entity_identity' });
+      }
+      assert.equal(await fs.readFile(legacy, 'utf8'), ambiguous);
+      await fs.unlink(legacy);
+    });
+
+    await check('CCID10_regeneration_reuses_reviewed_card_and_never_promotes_memories', async () => {
+      const updates = require('../src/main/import/characterUpdates');
+      const id = 'prior.MEMORY';
+      const old = path.join(np.characters, id + '.json');
+      const memory = path.join(np.characters, 'other.MEMORY.json');
+      const privateText = JSON.stringify({ characterId: 'other', factsKnown: [{ summary: '仅本人知情' }] });
+      await fs.writeFile(old, JSON.stringify({ id, name: '旧卡' }));
+      await fs.writeFile(memory, privateText);
+      const review = await updates.prepareRegeneration(novelDir, async () => [
+        { id, name: '原编号' }, { id: 'new.MeMoRy', name: '新编号' },
+      ], '章节');
+      assert(!review.files.includes(path.basename(memory)));
+      await updates.commitRegeneration(novelDir, review.reviewId, true);
+      assert.equal((await novelData.readCharacter(novelDir, id, { exact: true })).name, '原编号');
+      assert.equal((await novelData.readCharacter(novelDir, 'new.MeMoRy', { exact: true })).name, '新编号');
+      assert.equal(await fs.readFile(memory, 'utf8'), privateText);
+    });
   } catch (error) {
     results.total += 1;
     results.failed += 1;
     console.log(`TEST_FAIL CCID_harness: ${error?.stack || error}`);
   } finally {
+    if (previousRoot === undefined) delete process.env.MANA_USER_DATA_ROOT;
+    else process.env.MANA_USER_DATA_ROOT = previousRoot;
     if (novelDir) await fs.rm(novelDir, { recursive: true, force: true }).catch(() => {});
   }
 

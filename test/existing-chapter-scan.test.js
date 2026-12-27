@@ -32,11 +32,15 @@ const plans = require('../src/main/import/resourcePlan');
     const service = new ImportSagaService({ analyzer: { startAnalyses: async () => ({ runIds: [], taskIds: [] }), finalizeAnalyses: async () => ({ status: 'complete' }) } });
     let single;
     await check('selected chapter snapshot keeps full existing facts and original file provenance', async () => {
+      await data.writeCharacterMemory(target.dir, { characterId: 'alice', factsKnown: [{ summary: '新记忆私密内容' }] });
+      await fs.writeFile(path.join(target.dir, 'characters/old.memory.json'), JSON.stringify({ characterId: 'old', factsKnown: [{ summary: '旧记忆私密内容' }] }));
+      await fs.writeFile(path.join(target.dir, 'characters/other.MeMoRy.json'), JSON.stringify({ characterId: 'other', factsKnown: [{ summary: '混合记忆私密内容' }] }));
       single = await scanExistingChapters(target.id, { chapterNames: ['chapter-002.md'] }, service);
       assert.equal(single.state, 'staged'); assert.equal(single.targetNovelId, target.id);
       const staged = path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging', single.importId);
       assert.equal(await fs.readFile(path.join(staged, 'chapters/chapter-001.md'), 'utf8'), '# 第二章\n新章原文。');
       const hints = await fs.readFile(path.join(staged, 'sources/analysis-hints.md'), 'utf8');
+      assert.doesNotMatch(hints, /记忆私密内容|characters\/\.memories\//);
       for (const text of ['已有网页事实', '作者限制原句', 'https://example.test/old', 'chapter-002.md', '分层大纲原始资料', '旧模型曾漏掉的作者线索']) assert.ok(hints.includes(text));
       assert.equal(await fs.readFile(path.join(target.dir, 'characters/alice.json'), 'utf8'), oldCard);
     });
