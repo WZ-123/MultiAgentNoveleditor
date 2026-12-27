@@ -416,6 +416,116 @@ async function resolveAll(root, reviewId, overrides = {}) {
       return { directory, document, options, journalFile };
     };
 
+    await test('recovery rejects damaged intents and linked files without touching any bytes', async () => {
+      const storage = require('../src/main/store/projectTransactions');
+      const { directory, document, journalFile } = await makeInvalidJournalSource(storage, 'invalid-intents');
+      const original = JSON.parse(await fs.readFile(journalFile));
+      original.state = 'writing';
+      const mutations = [
+        tx => { tx.state = 'commited'; },
+        tx => { tx.entries[0].state = 'unknown'; },
+        tx => { tx.entries[0].state = 'restored'; },
+        tx => { tx.entries[0].encoding = 'hex'; },
+        tx => { tx.entries[0].before = '@' + tx.entries[0].before.slice(1); },
+        tx => { tx.entries[0].after += ' '; },
+        tx => { tx.entries[0].before = {}; },
+        tx => { delete tx.entries[0].after; },
+        tx => { tx.entries[0].relative = path.resolve(tx.root, 'document.txt'); },
+        tx => { tx.entries[0].relative = 'C:\\foreign\\document.txt'; },
+        tx => { tx.entries[0].relative = './document.txt'; },
+        tx => { tx.entries[0].relative = '../outside.txt'; },
+        tx => { tx.entries[0].relative = path.relative(directory, journalFile); },
+      ];
+      async function blocked() {
+        const bytes = await fs.readFile(journalFile);
+        await assert.rejects(storage.exclusive(directory, () => assert.fail('must not enter')), { code: 'recovery_required' });
+        assert.deepEqual(await fs.readFile(journalFile), bytes);
+        assert.equal(await storage.read(document), 'after');
+      }
+      for (const mutate of mutations) {
+        const tx = structuredClone(original);
+        mutate(tx);
+        await fs.writeFile(journalFile, JSON.stringify(tx));
+        await blocked();
+      }
+      await fs.writeFile(journalFile, JSON.stringify(original));
+      for (const file of [journalFile, document]) {
+        const other = path.join(root, 'linked-' + path.basename(file));
+        await fs.link(file, other);
+        await blocked();
+        assert.equal((await fs.stat(file)).nlink, 2);
+        await fs.unlink(other);
+      }
+    });
+    await test('a conflict in the earliest entry or a later journal stops the whole recovery before writes', async () => {
+      const storage = require('../src/main/store/projectTransactions');
+      const dir = path.join(root, 'preflight'); ensureNovelLayout(dir);
+      const a = path.join(dir, 'a'), b = path.join(dir, 'b');
+      await storage.transaction(dir, async () => {
+        await storage.writeFile(a, 'first');
+        await storage.writeFile(b, 'second');
+      }, { id: 'preflight' });
+      const journal = path.join(dir, '.mana', 'transactions', storage.hash('preflight') + '.json');
+      const tx = JSON.parse(await fs.readFile(journal)); tx.state = 'writing';
+      const raw = JSON.stringify(tx);
+      await fs.writeFile(journal, raw);
+      await fs.writeFile(a, 'author edit');
+      await assert.rejects(storage.recover(tx.root), { code: 'recovery_required' });
+      assert.equal(await storage.read(a), 'author edit');
+      assert.equal(await storage.read(b), 'second');
+      assert.equal(await storage.read(journal), raw);
+      await fs.writeFile(a, 'first');
+      const later = path.join(path.dirname(journal), 'z.json');
+      await fs.writeFile(later, Buffer.from([0xff]));
+      await assert.rejects(storage.recover(tx.root), { code: 'recovery_required' });
+      assert.equal(await storage.read(journal), raw);
+      assert.equal(await storage.read(b), 'second');
+    });
+    await test('legacy text, repeated writes, binary deletion and interrupted undo recover idempotently', async () => {
+      const storage = require('../src/main/store/projectTransactions');
+      const parent = path.join(root, 'undo-alias');
+      await fs.symlink(await fs.realpath(root), parent, 'dir');
+      const dir = path.join(parent, 'repeat-recovery'); ensureNovelLayout(dir);
+      const a = path.join(dir, 'a'), b = path.join(dir, 'b');
+      const binary = Buffer.from([0, 255, 128]);
+      await fs.writeFile(a, '原稿'); await fs.writeFile(b, binary);
+      await storage.transaction(dir, async () => {
+        await storage.writeFile(a, '中稿');
+        await storage.writeFile(a, '新稿');
+        await storage.writeFile(b, null);
+      }, { id: 'repeat' });
+      const journal = path.join(dir, '.mana', 'transactions', storage.hash('repeat') + '.json');
+      const tx = JSON.parse(await fs.readFile(journal)); tx.state = 'writing';
+      tx.entries[0] = { relative: 'a', before: '原稿', after: '中稿', state: 'applied' };
+      tx.entries[2].state = 'intent';
+      const broken = structuredClone(tx);
+      broken.entries[0].after = '别的版本';
+      await fs.writeFile(journal, JSON.stringify(broken));
+      await assert.rejects(storage.recover(dir), { code: 'recovery_required' });
+      assert.equal(await storage.read(a), '新稿');
+      assert.equal(await storage.read(b), null);
+      const canonicalA = await fs.realpath(a);
+      for (const deleted of [false, true]) {
+        if (!deleted) await fs.writeFile(b, binary);
+        else await fs.unlink(b);
+        await fs.writeFile(a, '新稿'); await fs.writeFile(journal, JSON.stringify(tx));
+        const rename = fs.rename;
+        fs.rename = async (from, to) => {
+          await rename(from, to);
+          if (to === canonicalA) throw new Error('undo interrupted after rename');
+        };
+        try { await assert.rejects(storage.recover(dir), /undo interrupted/); }
+        finally { fs.rename = rename; }
+        assert.equal(await storage.read(a), '中稿');
+        assert.deepEqual(await fs.readFile(b), binary);
+        await storage.recover(dir);
+        assert.equal(await storage.read(a), '原稿');
+        const closed = await storage.read(journal);
+        assert.equal(JSON.parse(closed).state, 'rolled_back');
+        await storage.recover(dir);
+        assert.equal(await storage.read(journal), closed);
+      }
+    });
     await test('prepared and writing journals reject a fresh identity without recovering either root', async () => {
       const transactions = require('../src/main/store/projectTransactions');
       const source = await makeInvalidJournalSource(transactions, 'invalid-state-source');

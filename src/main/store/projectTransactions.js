@@ -8,7 +8,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const lockfile = require('proper-lockfile');
-const { assertContainedFile, assertProjectFile } = require('./entityIdentity');
+const { assertContainedFile, assertProjectFile, readProjectText, readOptionalProjectText } = require('./entityIdentity');
 const { chapterIdentityKey: fileKey } = require('./resourceIdentity');
 const { rawAtomicWriteFile } = require('./atomicFile');
 const context = new AsyncLocalStorage();
@@ -54,46 +54,99 @@ async function put(file, value, options) {
   try { await fs.unlink(file); } catch (e) { if (e.code === 'ENOENT') return; throw e; }
   try { const directory = await fs.open(path.dirname(file), 'r'); try { await directory.sync(); } finally { await directory.close(); } } catch (e) { if (!['EINVAL', 'ENOTSUP', 'EPERM', 'EISDIR'].includes(e.code)) throw e; }
 }
-async function rollback(tx) {
-  tx.state = 'rolling_back'; await persist(tx);
-  for (const entry of [...tx.entries].reverse()) {
-    if (entry.state === 'restored') continue;
+function targetKey(file, stat) {
+  return stat?.ino ? `file:${stat.dev}:${stat.ino}` : `name:${fileKey(file)}`;
+}
+
+function journalBytes(value, encoding) {
+  if (value === null) return null;
+  if (typeof value !== 'string' || !value.isWellFormed()) throw new Error('invalid journal bytes');
+  if (encoding === undefined) return Buffer.from(value, 'utf8'); // Legacy text.
+  const bytes = Buffer.from(value, 'base64');
+  if (bytes.toString('base64') !== value) throw new Error('invalid journal base64');
+  return bytes;
+}
+
+async function needsRestore(root, step) {
+  const { file, entry, beforeHash, afterHash } = step;
+  await assertProjectFile(root, file);
+  const current = hash(await read(file, null));
+  if (current === beforeHash) return false;
+  if (current === afterHash && entry.state !== 'restored') return true;
+  throw new Error(`恢复遇到外部修改：${entry.relative}`);
+}
+
+// Repeated writes form a chain. Only the last outstanding write for each
+// target is visible on disk; an interrupted undo can already show its before.
+async function prepareRollback(tx, claimed = new Set()) {
+  const targets = new Map(), steps = [];
+  let restored = false;
+  for (const entry of tx.entries) {
+    if (!['intent', 'applied', 'restored'].includes(entry?.state)
+      || (entry.encoding !== undefined && entry.encoding !== 'base64')
+      || typeof entry.relative !== 'string' || !entry.relative) throw new Error('invalid journal entry');
+    if (entry.state === 'restored') {
+      if (tx.state !== 'rolling_back') throw new Error('invalid journal state');
+      restored = true;
+    } else if (restored) throw new Error('invalid undo order');
     const file = path.resolve(tx.root, entry.relative);
-    await assertContainedFile(tx.root, file);
-    const decode = (v) => v === null ? null : entry.encoding === 'base64' ? Buffer.from(v, 'base64') : v;
-    const before = decode(entry.before), after = decode(entry.after);
-    const current = await fs.readFile(file).then(hash, (e) => { if (e.code === 'ENOENT') return hash(null); throw e; });
-    if (current !== hash(before)) {
-      if (current !== hash(after)) throw Object.assign(new Error(`恢复遇到外部修改：${entry.relative}`), { code: 'recovery_required' });
-      await put(file, before);
+    if (path.win32.isAbsolute(entry.relative) || path.relative(tx.root, file) !== entry.relative
+      || /^\.mana[\\/]transactions(?:[\\/]|$)/i.test(entry.relative)) {
+      throw new Error('invalid journal target');
     }
-    if (await fs.readFile(file).then(hash, (e) => { if (e.code === 'ENOENT') return hash(null); throw e; }) !== hash(before)) throw new Error('rollback readback mismatch');
-    entry.state = 'restored'; await persist(tx);
+    const key = targetKey(file, await assertProjectFile(tx.root, file));
+    const before = journalBytes(entry.before, entry.encoding);
+    const beforeHash = hash(before), afterHash = hash(journalBytes(entry.after, entry.encoding));
+    const prior = targets.get(key);
+    if (beforeHash === afterHash || (prior ? prior.afterHash !== beforeHash : claimed.has(key))) {
+      throw new Error('inconsistent journal history');
+    }
+    claimed.add(key);
+    const step = { entry, file, before, beforeHash, afterHash };
+    targets.set(key, { afterHash, visible: restored && prior ? prior.visible : step });
+    if (!restored) steps.push(step);
+  }
+  for (const { visible } of targets.values()) await needsRestore(tx.root, visible);
+  return steps.reverse();
+}
+
+async function rollback(tx, steps) {
+  steps ??= await prepareRollback(tx);
+  tx.state = 'rolling_back'; await persist(tx);
+  for (const step of steps) {
+    if (await needsRestore(tx.root, step)) {
+      await put(step.file, step.before);
+      if (hash(await read(step.file, null)) !== step.beforeHash) throw new Error('rollback readback mismatch');
+    }
+    step.entry.state = 'restored'; await persist(tx);
   }
   tx.state = 'rolled_back'; await persist(tx);
 }
-async function recover(root) {
-  let names; try { names = await fs.readdir(path.join(root, '.mana', 'transactions')); } catch (e) { if (e.code === 'ENOENT') return; throw e; }
-  for (const name of names.filter((n) => n.endsWith('.json')).sort()) {
-    const journal = path.join(root, '.mana', 'transactions', name);
-    await assertContainedFile(root, journal);
-    const tx = JSON.parse(await fs.readFile(journal, 'utf8'));
-    if (
-      !Array.isArray(tx.entries) ||
-      typeof tx.root !== 'string' ||
-      !(path.posix.isAbsolute(tx.root) || path.win32.isAbsolute(tx.root)) ||
-      typeof tx.id !== 'string' ||
-      !tx.id ||
-      name !== `${hash(tx.id)}.json`
-    ) {
-      throw new Error('transaction identity mismatch');
+async function recoverCanonical(root) {
+  try {
+    const directory = path.join(root, '.mana', 'transactions');
+    if (!await assertContainedFile(root, directory)) return;
+    const pending = [], claimed = new Set();
+    for (const name of (await fs.readdir(directory)).filter(n => n.endsWith('.json')).sort()) {
+      const tx = JSON.parse(await readProjectText(root, path.join(directory, name)));
+      if (!Array.isArray(tx?.entries) || typeof tx.root !== 'string'
+        || !(path.posix.isAbsolute(tx.root) || path.win32.isAbsolute(tx.root))
+        || typeof tx.id !== 'string' || !tx.id || name !== `${hash(tx.id)}.json`) {
+        throw new Error('transaction identity mismatch');
+      }
+      if (['committed', 'rolled_back'].includes(tx.state)) continue;
+      if (tx.root !== root) throw new Error('transaction identity mismatch');
+      if (tx.schemaVersion !== 1 || !['prepared', 'writing', 'rolling_back'].includes(tx.state)) {
+        throw new Error('invalid journal state');
+      }
+      pending.push({ tx, steps: await prepareRollback(tx, claimed) });
     }
-    const closed = ['committed', 'rolled_back'].includes(tx.state);
-    if (closed) continue;
-    if (tx.root !== root) throw new Error('transaction identity mismatch');
-    await rollback(tx);
+    for (const { tx, steps } of pending) await rollback(tx, steps);
+  } catch (error) {
+    throw Object.assign(error, { code: 'recovery_required' });
   }
 }
+async function recover(root) { return recoverCanonical(canonicalRoot(root)); }
 async function locked(root, fn) {
   // Keep the caller's alias as well as the canonical identity. Otherwise a
   // registered parent alias can capture a child scope's first managed write.
@@ -111,7 +164,7 @@ async function locked(root, fn) {
     await assertContainedFile(root, path.join(root, '.mana', 'storage'));
     await fs.mkdir(path.join(root, '.mana'), { recursive: true });
     releaseDisk = await lockfile.lock(path.join(root, '.mana', 'storage'), { realpath: false, retries: { retries: 100, minTimeout: 20, maxTimeout: 200 }, stale: 10000 });
-    await recover(root);
+    await recoverCanonical(root);
     return await leases.run(new Map([...(leases.getStore() || []), [root, token]]), () => fn(null));
   } finally {
     token.active = false;
@@ -123,7 +176,7 @@ async function transaction(root, fn, options = {}) {
   return locked(root, async (active) => {
     if (active) return fn(active);
     const tx = { schemaVersion: 1, id: options.id || crypto.randomUUID(), root: canonicalRoot(root), state: 'prepared', fingerprint: options.fingerprint || null, entries: [] };
-    const previous = options.id ? await read(journalFile(tx.root, tx.id)) : null;
+    const previous = options.id ? await readOptionalProjectText(tx.root, journalFile(tx.root, tx.id)) : null;
     if (previous) {
       const old = JSON.parse(previous);
       if (old.fingerprint !== tx.fingerprint) throw new Error('transaction id reused with different content');
@@ -196,7 +249,7 @@ async function commitPlan(root, plan) {
       const { stat } = await reviewedBaseline(root, file, change);
       // Existing files have a physical identity even under a different spelling.
       // For new files use the same portable name comparison as project creation.
-      const key = stat?.ino ? `file:${stat.dev}:${stat.ino}` : `name:${fileKey(file)}`;
+      const key = targetKey(file, stat);
       if (targets.has(key)) throw new Error('duplicate plan resource');
       targets.add(key);
     }
@@ -230,11 +283,12 @@ async function finishReads(reads) {
 async function exclusive(root, fn) { return locked(root, () => fn()); }
 async function committedReceipt(root, plan) {
   return exclusive(root, async () => {
-    const text = await read(journalFile(canonicalRoot(root), plan.id));
+    root = canonicalRoot(root);
+    const text = await readOptionalProjectText(root, journalFile(root, plan.id));
     if (!text) return null;
     const tx = JSON.parse(text);
     const fingerprint = planFingerprint(plan);
-    if (tx.root !== canonicalRoot(root) || tx.id !== plan.id || tx.fingerprint !== fingerprint) throw Object.assign(new Error('已提交计划的身份不匹配'), { code: 'recovery_required', retryable: true });
+    if (tx.root !== root || tx.id !== plan.id || tx.fingerprint !== fingerprint) throw Object.assign(new Error('已提交计划的身份不匹配'), { code: 'recovery_required', retryable: true });
     return tx.state === 'committed' ? tx.result : null;
   });
 }
