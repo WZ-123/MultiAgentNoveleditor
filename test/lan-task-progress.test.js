@@ -2,44 +2,71 @@
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const Module = require('node:module');
-const { test } = require('node:test');
+const { EventEmitter } = require('node:events');
 const remote = require('../src/main/lan/remoteServer');
 const ipc = require('../src/main/lan/ipcBridge');
 const clientEvents = require('../src/main/events/clientEvents');
 const fs = require('node:fs');
 
-test('desktop and browser bridges share their public surface and import wire semantics', async () => {
+function createBridges() {
+  const transport = { status: 200, reply: { ok: true, value: null } };
   let desktop;
   const desktopCalls = [];
-  vm.runInNewContext(fs.readFileSync(require.resolve('../preload.js'), 'utf8'), {
-    require: id => {
-      assert.equal(id, 'electron');
-      return {
-        contextBridge: { exposeInMainWorld: (name, api) => { desktop = api; } },
-        ipcRenderer: { invoke: async (channel, payload) => {
-          desktopCalls.push(JSON.parse(JSON.stringify({ channel, payload })));
-          return { ok: true, value: null };
-        } },
-      };
-    },
+  const ipcRenderer = new EventEmitter();
+  ipcRenderer.invoke = async (channel, payload) => {
+    desktopCalls.push(JSON.parse(JSON.stringify({ channel, payload })));
+    return transport.reply;
+  };
+  const preload = vm.compileFunction(fs.readFileSync(require.resolve('../preload.js'), 'utf8'),
+    ['module', 'process', 'require'], { parsingContext: vm.createContext({}) });
+  preload({ exports: {} }, { type: 'renderer' }, id => {
+    assert.equal(id, 'electron');
+    return {
+      contextBridge: { exposeInMainWorld: (name, api) => { desktop = api; } },
+      ipcRenderer,
+    };
   });
   const browserCalls = [];
   const browserWindow = {};
-  let status = 200;
-  let reply = { ok: true, value: null };
-  vm.runInNewContext(remote._debug.bridgeScript(), {
+  const script = remote._debug.bridgeScript();
+  assert.doesNotMatch(script, /\b(?:require|eval|ipcRenderer|contextBridge|module|process)\b/);
+  vm.runInNewContext(script, {
     window: browserWindow,
+    EventSource: class {
+      constructor() { transport.source = this; }
+      close() { this.closed = true; }
+    },
     fetch: async (url, init) => {
       browserCalls.push(JSON.parse(init.body));
       return {
-        ok: status === 200,
-        status,
+        ok: transport.status === 200,
+        status: transport.status,
         headers: { get: () => null },
-        json: async () => reply,
+        json: async () => transport.reply,
       };
     },
   });
-  const browser = browserWindow.mana;
+  return { desktop, browser: browserWindow.mana, desktopCalls, browserCalls, browserWindow, ipcRenderer, transport };
+}
+
+async function assertStartTurnBridges() {
+  const { desktop, browser, desktopCalls, browserCalls, transport } = createBridges();
+  const payload = Object.freeze({
+    runId: 'run-1', conversationId: 'chat-2', novelId: 'novel-3', userMessageId: 'msg-4',
+    persistence: 'chat', text: '检查当前项目。', skillName: 'mana-fiction-writing',
+  });
+  const channel = 'mana:codex:startTurn';
+  await remote._debug.assertRpcAllowed(channel, payload);
+  const receipt = { runId: payload.runId, conversationId: payload.conversationId, threadId: 'thread-5', turnId: 'turn-6' };
+  transport.reply = { ok: true, value: receipt };
+  for (const [name, api, calls] of [['desktop', desktop, desktopCalls], ['LAN', browser, browserCalls]]) {
+    assert.deepEqual(await api.codex.startTurn(payload), receipt, name);
+    assert.deepEqual(calls, [{ channel, payload }], name);
+  }
+}
+
+async function assertPublicSurface() {
+  const { desktop, browser, desktopCalls, browserCalls, browserWindow, ipcRenderer, transport } = createBridges();
   const desktopNamespaces = Object.keys(desktop).sort();
   const browserNamespaces = Object.keys(browser).sort();
   assert.deepEqual(desktopNamespaces.filter(name => !Object.hasOwn(browser, name)), []);
@@ -72,6 +99,11 @@ test('desktop and browser bridges share their public surface and import wire sem
   for (const api of [desktop, browser]) {
     await api.import.scanExisting('novel-1');
     await api.import.scanExisting('novel-1', { chapterNames: ['chapter-002.md'] });
+    await api.import.createMerge('import-a', 'novel-1');
+    await api.import.getMerge('session-a');
+    await api.import.createMerge('import-a', 'novel-1', { sharedCharacters: true });
+    await api.import.getMerge('session-a', { sharedCharacters: true });
+    await api.import.resolveConflict('session-a', 'item-1', 'left', { ...options, sharedCharacters: true });
     await api.import.resolveConflict('session-a', 'item-1', 'left', options);
     await api.import.resolveRunConflict('run-b', 'item-1', 'right', options);
     await api.import.resetMerge('session-a', 'item-1');
@@ -80,6 +112,11 @@ test('desktop and browser bridges share their public surface and import wire sem
   const expected = [
     { channel: 'mana:import:scanExisting', payload: { novelId: 'novel-1', options: {} } },
     { channel: 'mana:import:scanExisting', payload: { novelId: 'novel-1', options: { chapterNames: ['chapter-002.md'] } } },
+    { channel: 'mana:import:createMerge', payload: { importId: 'import-a', novelId: 'novel-1' } },
+    { channel: 'mana:import:getMerge', payload: { sessionId: 'session-a' } },
+    { channel: 'mana:import:createMerge', payload: { importId: 'import-a', novelId: 'novel-1', sharedCharacters: true } },
+    { channel: 'mana:import:getMerge', payload: { sessionId: 'session-a', sharedCharacters: true } },
+    { channel: 'mana:import:resolveConflict', payload: { sessionId: 'session-a', itemId: 'item-1', decision: 'left', ...options, sharedCharacters: true } },
     { channel: 'mana:import:resolveConflict', payload: { sessionId: 'session-a', itemId: 'item-1', decision: 'left', ...options } },
     { channel: 'mana:import:resolveConflict', payload: { runId: 'run-b', itemId: 'item-1', decision: 'right', ...options } },
     { channel: 'mana:import:resetMerge', payload: { sessionId: 'session-a', itemId: 'item-1' } },
@@ -87,26 +124,71 @@ test('desktop and browser bridges share their public surface and import wire sem
   ];
   assert.deepEqual(desktopCalls, expected);
   assert.deepEqual(browserCalls, expected);
-  reply = { ok: false, error: 'conflict', errorCode: 'primary', code: 'secondary' };
-  await assert.rejects(browser.import.scanExisting('novel-1'), err => err.code === 'primary');
+  assert.equal(browser.ipcVersion(), desktop.ipcVersion());
+  assert.deepEqual(Object.keys(browserWindow), ['mana']);
+  assert.equal(browser.invoke, undefined);
+  browserWindow.prompt = (message, value) => [message, value];
+  assert.deepEqual(await browser.prompt.show('title'), ['title', '']);
+  const local = new Set([
+    'fs.pickDirectory', 'fs.pickFile', 'novel.create', 'novel.importExisting',
+    'import.pickFiles', 'import.parseFiles', 'import.checkDuplicate', 'import.promoteToNovel',
+  ]);
+  transport.reply = { ok: true, value: 'reply' };
+  for (const [group, methods] of Object.entries(browser)) {
+    if (typeof methods !== 'object' || group === 'prompt') continue;
+    for (const [method, call] of Object.entries(methods)) {
+      const name = group + '.' + method;
+      const desktopCall = desktop[group][method];
+      if (method.startsWith('on')) {
+        const seen = [];
+        const off = desktopCall(value => seen.push(value));
+        const stop = call(value => seen.push(value));
+        const [channel] = ipcRenderer.eventNames();
+        if (name === 'novel.onDataChanged') assert.equal(channel, 'mana:novel:dataChanged');
+        ipcRenderer.emit(channel, {}, 'desktop');
+        transport.source.onmessage({ data: JSON.stringify({ channel, payload: 'browser' }) });
+        off();
+        stop();
+        assert.deepEqual(seen, ['desktop', 'browser'], name);
+        assert.equal(ipcRenderer.listenerCount(channel), 0);
+        assert.equal(transport.source.closed, true);
+        continue;
+      }
+      for (const args of [[], ['id', { retry: true, forceDomains: ['world'] }, 'choice', options, false]]) {
+        desktopCalls.length = browserCalls.length = 0;
+        assert.equal(await desktopCall(...args), 'reply', name);
+        assert.equal(desktopCalls.length, 1, name);
+        if (local.has(name)) {
+          await assert.rejects(call(...args), /此操作需要在 Mac 本机窗口完成/);
+          assert.equal(browserCalls.length, 0, name);
+          await assert.rejects(remote._debug.assertRpcAllowed(desktopCalls[0].channel), /Mac desktop window/);
+        } else {
+          assert.equal(await call(...args), 'reply', name);
+          assert.deepEqual(browserCalls, desktopCalls, name);
+        }
+      }
+    }
+  }
+  transport.reply = { ok: false, error: 'conflict', errorCode: 'primary', code: 'secondary' };
+  for (const api of [browser, desktop]) await assert.rejects(api.import.scanExisting('novel-1'), err => err.code === 'primary');
   const details = { selected: 'already-selected' };
-  reply = { ok: false, error: 'busy', code: 'codex_turn_active', details };
+  transport.reply = { ok: false, error: 'busy', code: 'codex_turn_active', details };
   await assert.rejects(browser.import.scanExisting('novel-1'), err => {
     assert.equal(err.code, 'codex_turn_active');
     assert.equal(err.details, details);
     return true;
   });
-  status = 503;
-  reply = { error: 'unavailable', errorCode: 'hidden', details: { hidden: true } };
+  transport.status = 503;
+  transport.reply = { error: 'unavailable', errorCode: 'hidden', details: { hidden: true } };
   await assert.rejects(browser.import.scanExisting('novel-1'), err => {
     assert.equal(err.message, 'unavailable');
     assert.equal(err.code, undefined);
     assert.equal(err.details, undefined);
     return true;
   });
-});
+}
 
-test('paired clients receive only progress from their own RPC and can recover its formal result', { timeout: 10000 }, async t => {
+async function assertPairedProgress(t) {
   const { promise: hold, resolve: release } = Promise.withResolvers();
   t.after(release);
   const originalLoad = Module._load;
@@ -169,6 +251,7 @@ test('paired clients receive only progress from their own RPC and can recover it
     assert.deepEqual(observed, [[{ taskId: 'analysis', status: 'running' }], [{ characterId: '本地人物', status: 'searching' }], [{ taskId: 'reconnect', status: 'running' }]]);
     // A marker sent after all progress frames gives the observer a finite SSE
     // boundary, so this assertion does not depend on a sleep or an empty poll.
+    clientEvents.emitDataChanged('book', ['outline'], 'draft-1');
     clientEvents.emit('test:finished', {});
     const decoder = new TextDecoder();
     let packets = '';
@@ -177,8 +260,9 @@ test('paired clients receive only progress from their own RPC and can recover it
       assert.equal(done, false);
       packets += decoder.decode(value, { stream: true });
     }
-    const channels = packets.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)).channel);
-    assert.deepEqual(channels, ['test:finished']);
+    const events = packets.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    assert.deepEqual(events.map(event => event.channel), ['mana:novel:dataChanged', 'test:finished']);
+    assert.deepEqual(events[0].payload, { novelId: 'book', sections: ['outline'], draftId: 'draft-1' });
     assert.equal(await (await client()).mana.import.get('reconnect'), 'completed');
     await assert.rejects(a.mana.import.resume('broken', () => {}), /operation failed/);
     assert.equal((await b.mana.import.resume('legacy')).status, 'completed');
@@ -189,4 +273,42 @@ test('paired clients receive only progress from their own RPC and can recover it
     release();
     await broadcast.cancel();
   }
-});
+}
+
+function assertReplacedSource() {
+  const sources = [];
+  const window = {};
+  const timers = [];
+  class EventSource {
+    constructor() { sources.push(this); }
+    close() { this.closed = true; }
+  }
+  vm.runInNewContext(remote._debug.bridgeScript(), { window, EventSource, setTimeout: fn => timers.push(fn) });
+  const received = [];
+  const subscribe = () => window.mana.novel.onActiveChanged(value => received.push(value));
+  subscribe()();
+  const detach = subscribe();
+  const emit = (source, payload) => source.onmessage({ data: JSON.stringify({ channel: 'mana:novel:activeChanged', payload }) });
+  emit(sources[0], 'late');
+  sources[0].onerror();
+  assert.equal(sources[1].closed, undefined);
+  assert.equal(timers.length, 0);
+  emit(sources[1], 'current');
+  sources[1].onerror();
+  assert.equal(sources[1].closed, true);
+  timers.shift()();
+  emit(sources[2], 'reconnected');
+  detach();
+  assert.equal(sources[2].closed, true);
+  assert.deepEqual(received, ['current', 'reconnected']);
+}
+
+module.exports = { assertStartTurnBridges };
+
+if (require.main === module) {
+  const { test } = require('node:test');
+  test('desktop and browser bridges forward Codex startTurn and return its receipt', assertStartTurnBridges);
+  test('desktop and browser bridges share their public surface and import wire semantics', assertPublicSurface);
+  test('paired clients receive only progress from their own RPC and can recover its formal result', { timeout: 10000 }, assertPairedProgress);
+  test('callbacks from a replaced event source cannot deliver events or close its successor', assertReplacedSource);
+}

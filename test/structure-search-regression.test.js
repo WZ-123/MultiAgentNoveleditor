@@ -6,6 +6,7 @@ const path = require('node:path');
 const novels = require('../src/main/store/novels');
 const data = require('../src/main/store/novelData');
 const search = require('../src/main/search/searchEngine');
+const resources = require('../src/main/mcp/novelResources');
 const tx = require('../src/main/store/projectTransactions');
 const { writeJson } = require('../src/main/store/jsonStore');
 const structure = { version: 2, volumes: [
@@ -27,6 +28,122 @@ async function check(name, fn) { try { await fn(); passed++; console.log('PASS',
   }
   const request = (extra = {}) => ({ volumeId: 'v1', baseStructure: structure, chapterFiles: ['chapter-001.md'], confirmed: true, commandId: 'delete-test', ...extra });
   try {
+    const one = 'chapter-001.md', two = 'chapter-002.md';
+    const chapterLog = dir => path.join(dir, '.mana', 'chapter-delete-receipts.json');
+    const structureLog = dir => path.join(dir, '.mana', 'structure-delete-receipts.json');
+    const remove = (dir, name, commandId) => data.deleteChapter(dir, name, { confirmed: true, commandId });
+    await check('a delete command belongs to one file even after a same-byte recreation', async () => {
+      const dir = await fixture('command-target');
+      const receipt = await remove(dir, one, 'original');
+      await assert.rejects(remove(dir, two, 'original'), /命令|command/);
+      await data.writeChapterWithMeta(dir, one, '原正文', { volume: 1, section: 1 });
+      assert.deepEqual(await remove(dir, one, 'original'), receipt);
+      assert.equal(await data.readChapter(dir, one), '原正文');
+      assert.equal(await data.readChapter(dir, two), '其他卷正文');
+      await remove(dir, 'chapter-999.md', 'missing');
+      await assert.rejects(remove(dir, two, 'missing'), /命令|command/);
+    });
+    await check('parallel deletes in one project transaction keep both generations', async () => {
+      const dir = await fixture('nested-deletes');
+      await tx.transaction(dir, () => Promise.all([remove(dir, one, 'first'), remove(dir, two, 'second')]));
+      assert.equal((await data.readChapterWithMeta(dir, one)).generation, 'deleted:first');
+      assert.equal((await data.readChapterWithMeta(dir, two)).generation, 'deleted:second');
+    });
+    await check('a stale generation cannot legitimize an old draft or be silently repaired', async () => {
+      const dir = await fixture('ledger-conflict');
+      const before = await data.readChapterWithMeta(dir, one);
+      const raw = await fs.readFile(path.join(dir, 'chapters', one));
+      const receipt = await remove(dir, one, 'original');
+      await fs.writeFile(path.join(dir, 'chapters', one), raw);
+      const ledger = JSON.parse(await fs.readFile(chapterLog(dir)));
+      for (const invalid of [
+        { ...ledger, generations: { [one]: 'initial' } },
+        { ...ledger, generations: { [one]: 'deleted:other' } },
+        { ...ledger, generations: { [two]: 'deleted:original' } },
+        { ...ledger, generations: [] }, { ...ledger, schemaVersion: 2 },
+        { receipts: [receipt, receipt] }, { receipts: [{ ...receipt, deleted: 'false' }] },
+        { receipts: [{ ...receipt, name: '../chapter-001.md' }] }, { receipts: [null] }, {}, null, [],
+      ]) {
+        const bytes = JSON.stringify(invalid);
+        await fs.writeFile(chapterLog(dir), bytes);
+        await assert.rejects(data.writeChapterWithMeta(dir, one, '旧草稿', before.metadata, { expectedGeneration: before.generation, baseContent: before.content }));
+        await assert.rejects(data.readChapterWithMeta(dir, one));
+        await assert.rejects(data.listChapterMetas(dir));
+        await assert.rejects(remove(dir, one, 'original'));
+        await assert.rejects(remove(dir, two, 'later'));
+        assert.equal(await fs.readFile(chapterLog(dir), 'utf8'), bytes);
+        assert.deepEqual(await fs.readFile(path.join(dir, 'chapters', one)), raw);
+        assert.equal(await data.readChapter(dir, two), '其他卷正文');
+      }
+    });
+    await check('neither deletion ledger accepts external links, including for replay', async () => {
+      const dir = await fixture('foreign-ledger');
+      await data.deleteStructure(dir, request());
+      for (const file of [chapterLog(dir), structureLog(dir)]) {
+        const foreign = file + '.external';
+        await fs.rename(file, foreign);
+        const bytes = await fs.readFile(foreign);
+        for (const link of [fs.link, fs.symlink]) {
+          await link(foreign, file);
+          if (file === chapterLog(dir)) {
+            await assert.rejects(data.readChapterWithMeta(dir, one));
+            await assert.rejects(remove(dir, two, 'later'));
+          }
+          await assert.rejects(data.deleteStructure(dir, request()));
+          assert.deepEqual(await fs.readFile(foreign), bytes);
+          await fs.unlink(file);
+        }
+        await fs.rename(foreign, file);
+      }
+    });
+    await check('a fresh volume delete cannot reuse a single-chapter receipt', async () => {
+      for (const deleted of [true, false]) {
+        const dir = await fixture('child-command-' + deleted);
+        const file = path.join(dir, 'chapters', one);
+        const bytes = await fs.readFile(file);
+        if (!deleted) await fs.unlink(file);
+        assert.equal((await remove(dir, one, 'delete-test:' + one)).deleted, deleted);
+        await fs.writeFile(file, bytes);
+        await assert.rejects(data.deleteStructure(dir, request()), /命令|command/);
+        assert.deepEqual(await fs.readFile(file), bytes);
+        assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, 'novel.json'))).structure, structure);
+        await assert.rejects(fs.stat(structureLog(dir)), { code: 'ENOENT' });
+      }
+    });
+    await check('legacy deletes, latest successful generation, pruned commands and extensions survive', async () => {
+      const dir = await fixture('ledger-history');
+      const old = { name: one, commandId: 'old', deleted: true };
+      const latest = { ...old, commandId: 'latest' };
+      const legacy = { extension: { v: true }, receipts: [old, latest, { name: one, commandId: 'missing', deleted: false }] };
+      await fs.writeFile(chapterLog(dir), JSON.stringify(legacy));
+      assert.equal((await data.readChapterWithMeta(dir, one)).generation, 'deleted:latest');
+      assert.deepEqual(await remove(dir, one, 'old'), old);
+      assert.deepEqual(JSON.parse(await fs.readFile(chapterLog(dir))), legacy);
+      await remove(dir, 'chapter-999.md', 'later');
+      const ledger = JSON.parse(await fs.readFile(chapterLog(dir)));
+      assert.deepEqual(ledger.extension, legacy.extension);
+      assert.equal(ledger.generations[one], 'deleted:latest');
+      await fs.writeFile(chapterLog(dir), JSON.stringify({ ...ledger, receipts: [] }));
+      await assert.rejects(remove(dir, one, 'latest'), /命令|command/);
+      await assert.rejects(remove(dir, two, 'latest'), /命令|command/);
+      assert.equal((await data.listChapterMetas(dir))[0].generation, 'deleted:latest');
+    });
+    await check('structure replay checks the recorded target and preserves ledger extensions', async () => {
+      const dir = await fixture('structure-log');
+      await fs.writeFile(structureLog(dir), JSON.stringify({ receipts: [], extension: 7 }));
+      const receipt = await data.deleteStructure(dir, request());
+      const ledger = JSON.parse(await fs.readFile(structureLog(dir)));
+      assert.equal(ledger.extension, 7);
+      for (const invalid of [
+        { ...ledger, schemaVersion: 2 }, { receipts: [receipt, receipt] },
+        { receipts: [{ ...receipt, volumeId: 'v2' }] }, { receipts: [{ ...receipt, removedFiles: [two] }] },
+        { receipts: [{ ...receipt, deletedFiles: [] }] }, { receipts: [{ ...receipt, structure }] },
+      ]) {
+        await fs.writeFile(structureLog(dir), JSON.stringify(invalid));
+        await assert.rejects(data.deleteStructure(dir, request()));
+        assert.deepEqual(JSON.parse(await fs.readFile(structureLog(dir))), invalid);
+      }
+    });
     await check('confirmed volume delete commits files, tree, snapshots and idempotent receipt', async () => {
       const dir = await fixture('normal'); const r = await data.deleteStructure(dir, request());
       assert.deepEqual(r.deletedFiles, ['chapter-001.md']);
@@ -258,6 +375,151 @@ async function check(name, fn) { try { await fn(); passed++; console.log('PASS',
       assert.equal(malformed.results[0].snippet, '旧正文中的钟楼暗号');
       assert.equal(malformed.failures.length, 1); assert.match(JSON.stringify(malformed.failures[0]), /\b5\b/);
     });
+    await check('chapter searches recover once, read naming once and retain recovery failures', async () => {
+      const dir = await fixture('chapter-search-reads');
+      const meta = path.join(dir, 'novel.json');
+      const cfg = { id: 'chapter-search-reads', chapterNaming: { rule: '序{n}', separator: '—' } };
+      await writeJson(meta, cfg);
+      const count = 3;
+      for (let j = 0; j < count; j++) {
+        await tx.transaction(dir, async () => ({ j }), { id: 'manual-draft:fixture-' + j, fingerprint: 'test-' + j });
+      }
+      // The OS temp directory can be an alias (e.g. /var → /private/var).
+      // Count every read through either spelling, including duplicate reads.
+      const canonicalDir = tx.canonicalRoot(dir);
+      const pathsFor = (...parts) => [dir, canonicalDir].map(root => path.join(root, ...parts));
+      const metaFiles = new Set(pathsFor('novel.json'));
+      const ledgerFiles = new Set(pathsFor('.mana', 'chapter-delete-receipts.json'));
+      const journalDir = path.join(canonicalDir, '.mana', 'transactions');
+      // First access to assets may create an index with its own write receipts.
+      const existing = new Set((await fs.readdir(journalDir)).flatMap(name => pathsFor('.mana', 'transactions', name)));
+      const read = fs.readFile;
+      let receipts = 0, configs = 0, ledgers = 0;
+      fs.readFile = async (file, ...args) => {
+        if (existing.has(file)) receipts++;
+        if (metaFiles.has(file)) configs++;
+        if (ledgerFiles.has(file)) ledgers++;
+        return read(file, ...args);
+      };
+      try {
+        assert.equal((await search.searchChapterContent(dir, '正文', 10)).length, 2);
+        assert.deepEqual([receipts, configs], [count, 0]);
+        const resource = await resources.readResource({ id: cfg.id, dir }, 'chapter:chapter-001.md');
+        assert.equal(resource.content, '原正文');
+        assert.equal(ledgers, 0);
+        receipts = 0;
+        assert.equal((await search.searchChapterNames(dir, '序', 10)).length, 2);
+        assert.deepEqual([receipts, configs], [count, 1]);
+        receipts = configs = 0;
+        const result = await search.searchNovel(dir, '正文', { categories: ['chapters'] });
+        assert.equal(result.status, 'complete');
+        assert.deepEqual([receipts, configs], [count, 1]);
+        receipts = configs = 0;
+        const empty = await tx.transaction(dir, () => search.searchNovel(dir, '无匹配'));
+        assert.deepEqual(empty, { status: 'complete', results: [], failures: [] });
+        assert.deepEqual([receipts, configs], [count, 1]);
+      } finally { fs.readFile = read; }
+      await fs.writeFile(meta, '{bad naming');
+      const fallback = await search.searchChapterNames(dir, 'chapter-001', 10);
+      assert.equal(fallback[0].title, 'chapter-001.md');
+      await fs.writeFile(meta, JSON.stringify({ ...cfg, chapterNaming: { rule: '新名{cn}' } }));
+      assert.equal((await search.searchChapterNames(dir, '新名', 10)).length, 2);
+      await fs.writeFile(path.join(journalDir, (await fs.readdir(journalDir))[0]), '{bad receipt');
+      const failure = await search.searchNovel(dir, '无匹配', { categories: ['chapters', 'world'] });
+      assert.equal(failure.status, 'failed');
+      assert.deepEqual(failure.failures.map(item => item.scope), ['chapterContent', 'chapterNames', 'world']);
+      assert.deepEqual(await search.searchNovel(dir, '无匹配', { categories: [] }), { status: 'complete', results: [], failures: [] });
+      assert.equal((await search.searchNovel(dir, '   ')).status, 'complete');
+    });
+
+    await check('chapter absence stays distinct from empty editor drafts and existing empty resources', async () => {
+      const dir = await fixture('chapter-empty');
+      const entry = { id: 'chapter-empty', dir };
+      const name = 'chapter-旧章.md';
+      assert.equal(await data.readChapter(dir, name), '');
+      assert.equal(await data.readChapterRaw(dir, name), '');
+      assert.equal((await data.readChapterWithMeta(dir, name)).exists, false);
+      assert.equal(await data.readChapterMeta(dir, name), null);
+      await assert.rejects(resources.readResource(entry, 'chapter:' + name), { code: 'ENOENT' });
+      await data.writeChapterWithMeta(dir, name, '', { title: '无正文' });
+      assert.equal((await resources.readResource(entry, 'chapter:' + name)).content, '');
+      assert.equal((await data.readChapterWithMeta(dir, name)).exists, true);
+      assert.match(await data.readChapterRaw(dir, name), /无正文/);
+    });
+    await check('chapter headings respect the 4096 byte limit and reject incomplete UTF-8 only at EOF', async () => {
+      const dir = await fixture('chapter-boundary');
+      const name = 'chapter-001.md';
+      const file = path.join(dir, 'chapters', name);
+      const head = Buffer.concat([Buffer.from('# OK\n'.padEnd(4095)), Buffer.from('界')]);
+      await fs.writeFile(file, Buffer.concat([head, Buffer.from([255])]));
+      assert.equal((await data.listChapterMetas(dir))[0].title, 'OK');
+      await assert.rejects(data.readChapter(dir, name), { code: 'invalid_utf8' });
+      await fs.writeFile(file, head.subarray(0, 4096));
+      await assert.rejects(data.readChapterMeta(dir, name), { code: 'invalid_utf8' });
+    });
+    await check('a linked chapter directory is rejected before enumeration or creation', async () => {
+      const dir = await fixture('linked-folder');
+      const other = await fixture('other-folder');
+      const chapters = path.join(dir, 'chapters');
+      await fs.rename(chapters, chapters + '-original');
+      await fs.symlink(path.join(other, 'chapters'), chapters, 'dir');
+      await assert.rejects(data.listChapters(dir), { code: 'invalid_resource_name' });
+      await assert.rejects(data.writeChapter(dir, 'chapter-new.md', '新章'), { code: 'invalid_resource_name' });
+      await assert.rejects(fs.access(path.join(other, 'chapters', 'chapter-new.md')), { code: 'ENOENT' });
+    });
+    for (const kind of ['symlink', 'link', 'invalid']) {
+      await check('chapter reads and mutations reject ' + kind + ' before exposing or replacing the file', async () => {
+        const dir = await fixture('chapter-' + kind);
+        const other = await fixture('other-' + kind);
+        const name = 'chapter-001.md';
+        const file = path.join(dir, 'chapters', name);
+        const foreign = path.join(other, 'chapters', name);
+        const revision = await data.createChapterRevision(dir, name, '历史稿');
+        await fs.unlink(file);
+        if (kind === 'invalid') await fs.writeFile(file, Buffer.from([255]));
+        else await fs[kind](foreign, file);
+        const code = kind === 'invalid' ? 'invalid_utf8' : 'invalid_resource_name';
+        for (const read of [data.readChapter, data.readChapterRaw, data.readChapterWithMeta, data.readChapterMeta]) {
+          await assert.rejects(read(dir, name), { code });
+        }
+        await assert.rejects(data.listChapterMetas(dir), { code });
+        await assert.rejects(data.listChaptersWithDisplay(dir), { code });
+        const failures = [];
+        assert.equal((await search.searchChapterContent(dir, '正文', 10, failures)).length, 1);
+        assert.deepEqual(failures.map(f => [f.resource, f.code]), [[name, code]]);
+        await assert.rejects(resources.readResource({ id: 'chapter-' + kind, dir }, 'chapter:' + name), { code });
+        await assert.rejects(data.readChapterRevision(dir, name, revision.id), { code });
+        await assert.rejects(data.deleteChapter(dir, name, { confirmed: true }), { code });
+        await assert.rejects(data.writeChapterWithMeta(dir, name, '重建', {}, { expectedExists: false }), { code });
+        await assert.rejects(data.writeChapter(dir, name, '覆盖'), { code });
+        assert.equal((await data.listChapterRevisions(dir, name)).length, 1);
+        assert.deepEqual(await fs.readFile(file), kind === 'invalid' ? Buffer.from([255]) : await fs.readFile(foreign));
+      });
+    }
+    await check('chapter title failure waits for every started file read', async () => {
+      const dir = await fixture('header-failure');
+      const open = fs.open;
+      let finished = false;
+      const denied = Object.assign(new Error('拒绝读取标题'), { code: 'EACCES' });
+      fs.open = async (file, ...args) => {
+        if (file === path.join(dir, 'chapters/chapter-001.md')) throw denied;
+        if (file !== path.join(dir, 'chapters/chapter-002.md')) return open(file, ...args);
+        const fd = await open(file, ...args);
+        const close = fd.close.bind(fd);
+        fd.close = async () => { await close(); finished = true; };
+        return fd;
+      };
+      try {
+        await tx.exclusive(dir, async () => {
+          await assert.rejects(search.searchChapterNames(dir, '无匹配', 10), error => error === denied);
+          assert.equal(finished, true);
+        });
+        const result = await search.searchNovel(dir, '正文', { categories: ['chapters'] });
+        assert.equal(result.status, 'partial');
+        assert.equal(result.results.length, 2);
+        assert.deepEqual(result.failures.map(item => item.scope), ['chapterNames']);
+      } finally { fs.open = open; }
+    });
     await check('search distinguishes complete empty, partial unreadable resources and total failure', async () => {
       const originals = { listChapters: data.listChapters, readChapter: data.readChapter, listChapterMetas: data.listChapterMetas, listCharacters: data.listCharacters };
       try {
@@ -270,6 +532,8 @@ async function check(name, fn) { try { await fn(); passed++; console.log('PASS',
         const bad = await search.searchNovel(root, '命中', { categories: ['characters'] });
         assert.equal(bad.status, 'failed'); assert.equal(bad.results.length, 0);
         data.readChapter = async () => { throw new Error('全部正文不可读'); };
+        data.listChapters = async () => { throw new Error('目录不可读'); };
+        assert.equal((await search.searchNovel(root, '命中', { categories: ['chapters'] })).status, 'partial');
         data.listChapterMetas = async () => { throw new Error('标题不可读'); };
         assert.equal((await search.searchNovel(root, '命中', { categories: ['chapters'] })).status, 'failed');
         data.listCharacters = async () => [];

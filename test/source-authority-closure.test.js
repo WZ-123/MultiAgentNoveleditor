@@ -10,7 +10,7 @@ async function main() {
   const novels = require('../src/main/store/novels');
   const { parseFrontmatter, serializeFrontmatter } = require('../src/main/store/frontmatter');
   const { canonicalCandidate, prepareChanges } = require('../src/main/mcp/mutationService');
-  const { readResource } = require('../src/main/mcp/novelResources');
+  const { readResource, writeResource, deleteResource } = require('../src/main/mcp/novelResources');
   const legacy = require('../src/main/store/legacyMigration');
   let count = 0;
   async function test(name, fn) { await fn(); count++; console.log('PASS source-authority ' + name); }
@@ -45,6 +45,98 @@ async function main() {
       assert.deepEqual((await data.readCharacterMemory(a.dir,'absent')).factsKnown,[]);
       const badFile=path.join(a.dir,'characters','.memories',require('node:crypto').createHash('sha256').update('bad').digest('hex')+'.json'); await fs.mkdir(path.dirname(badFile),{recursive:true});
       for(const malformed of [null,false,{characterId:'bad',factsKnown:'旧事实'}]) { await fs.writeFile(badFile,JSON.stringify(malformed));await assert.rejects(data.readCharacterMemory(a.dir,'bad')); }
+    });
+    const memoryFile = id => path.join(a.dir, 'characters', '.memories', require('../src/main/store/resourceIdentity').contentHashExact(id) + '.json');
+    await test('memory read, replacement, patch and deletion agree on the stored identity and shape', async () => {
+      const id = 'owner', ref = 'character-memory:' + id;
+      const file = memoryFile(id);
+      const own = { characterId: id, factsKnown: [{ id: 'owned' }] };
+      const other = { characterId: 'other', factsKnown: [{ id: 'unrelated' }] };
+      await data.writeCharacterMemory(a.dir, own);
+      await data.writeCharacterMemory(a.dir, other);
+      const original = await fs.readFile(file);
+      const unrelated = await fs.readFile(memoryFile('other'));
+      const invalidUtf8 = Buffer.concat([Buffer.from('{"characterId":"owner","note":"'), Buffer.of(255), Buffer.from('"}')]);
+      for (const value of [JSON.stringify(other), '{}', 'null', '{', invalidUtf8, JSON.stringify({ characterId: id, factsKnown: 1 })]) {
+        await fs.writeFile(file, value);
+        for (const operation of [
+          () => readResource(a, ref), () => data.characterMemoryExists(a.dir, id),
+          () => data.writeCharacterMemory(a.dir, own), () => data.patchCharacterMemory(a.dir, id, {}),
+          () => deleteResource(a, ref),
+        ]) {
+          await assert.rejects(operation);
+          assert.deepEqual(await fs.readFile(file), Buffer.from(value));
+        }
+      }
+      await fs.writeFile(file, original);
+      for (const body of [{}, { ...other, factsKnown: [] }]) {
+        await assert.rejects(writeResource(a, ref, body));
+        assert.deepEqual(await fs.readFile(file), original);
+        assert.deepEqual(await fs.readFile(memoryFile('other')), unrelated);
+      }
+    });
+    await test('MCP memory reads use one snapshot when the file disappears', async () => {
+      const id = 'single', ref = 'character-memory:' + id;
+      const file = memoryFile(id);
+      await data.writeCharacterMemory(a.dir, { characterId: id, factsKnown: [{ id: 'seen' }] });
+      const read = fs.readFile;
+      let reads = 0;
+      fs.readFile = async (target, ...args) => {
+        if (target !== file) return read(target, ...args);
+        reads++;
+        const value = await read(target, ...args);
+        await fs.unlink(file);
+        return value;
+      };
+      try {
+        assert.deepEqual(JSON.parse((await readResource(a, ref)).content).factsKnown, [{ id: 'seen' }]);
+        assert.equal(reads, 1);
+      } finally { fs.readFile = read; }
+      await assert.rejects(readResource(a, ref), error => error.details?.reason === 'resource_not_found');
+      assert.deepEqual((await data.readCharacterMemory(a.dir, id)).factsKnown, []);
+    });
+    await test('legacy memory deletion checks both copies first and project rollback restores both', async () => {
+      const id = 'prior+id', ref = 'character-memory:' + id;
+      const file = memoryFile(id);
+      const legacy = path.join(a.dir, 'characters', 'prior_id.memory.json');
+      const old = JSON.stringify({ characterId: id, factsKnown: [{ id: 'first' }], extended: 7 });
+      await fs.writeFile(legacy, old);
+      const updated = await data.patchCharacterMemory(a.dir, id, { factsKnown: [{ id: 'second' }] });
+      assert.deepEqual(updated.factsKnown.map(item => item.id), ['first', 'second']);
+      assert.equal(updated.extended, 7);
+      assert.equal(await fs.readFile(legacy, 'utf8'), old);
+      const current = await fs.readFile(file);
+      await fs.writeFile(legacy, JSON.stringify({ characterId: id, factsKnown: false }));
+      await assert.rejects(deleteResource(a, ref));
+      assert.deepEqual(await fs.readFile(file), current);
+      await fs.writeFile(legacy, old);
+      await assert.rejects(require('../src/main/store/projectTransactions').transaction(a.dir, async () => {
+        await deleteResource(a, ref);
+        for (const target of [file, legacy]) await assert.rejects(fs.stat(target), { code: 'ENOENT' });
+        throw new Error('fixture abort');
+      }), /fixture abort/);
+      assert.deepEqual(await fs.readFile(file), current);
+      assert.equal(await fs.readFile(legacy, 'utf8'), old);
+      await deleteResource(a, ref);
+      for (const target of [file, legacy]) await assert.rejects(fs.stat(target), { code: 'ENOENT' });
+    });
+    await test('canonical and old memory links cannot supply or redirect a record', async () => {
+      const id = 'linked';
+      const outside = path.join(root, 'outside.json');
+      const value = JSON.stringify({ characterId: id, factsKnown: [{ id: 'external' }] });
+      await fs.writeFile(outside, value);
+      for (const link of [memoryFile(id), path.join(a.dir, 'characters', id + '.memory.json')]) {
+        for (const makeLink of [fs.symlink, fs.link]) {
+          await makeLink(outside, link);
+          try {
+            await assert.rejects(data.readCharacterMemory(a.dir, id), /link/);
+            await assert.rejects(data.writeCharacterMemory(a.dir, { characterId: id }), /link/);
+            await assert.rejects(data.deleteCharacterMemory(a.dir, id), /link/);
+            assert.equal((await fs.stat(link)).ino, (await fs.stat(outside)).ino);
+            assert.equal(await fs.readFile(outside, 'utf8'), value);
+          } finally { await fs.unlink(link); }
+        }
+      }
     });
     await test('ordinary Markdown and unsupported YAML preserve all bytes; recognized metadata roundtrips scalar types', async () => {
       for(const text of ['---\n这是一封必须保留的信。\n---\n后续正文。','---\nnote: 信件内容\n---\n后续正文。','引文\n---\ntitle: 内嵌\n---\n正文','---\ntitle: 有标题\n嵌入文档\n---\n正文','---\ntitle: X\nlist: [a,b]\n---\n正文']) {
@@ -113,11 +205,11 @@ async function main() {
       assert.equal(await fs.readFile(path.join(dir, 'chapters/chapter-001.md'), 'utf8'), source);
       assert.equal((await data.readChapterMeta(dir, 'chapter-001.md')).title, '第1章 档案');
     });
-    await test('all early and final user decisions reach persistent source with lossless budgeted chunks', async () => {
+    await test('all early and final user decisions survive full-length staging in source order', async () => {
       const {buildAnalysisHints}=require('../src/main/import/chatboxParser');
       const transcript={messages:[{role:'user',content:'早期有效约束：不得删除甲。\n'+'早期设定。'.repeat(17000)},{role:'user',content:'最终修改：保留所有旧角色，不要换名字。'}]};
       const hints=buildAnalysisHints(transcript,30000);assert.ok(hints.includes(transcript.messages[0].content));assert.ok(hints.includes(transcript.messages[1].content));assert.ok(hints.includes('用户消息 2'));
-      const chunks=require('../src/main/import/resultMerger').splitIntoChunks(hints,40000);assert.equal(chunks.map(c=>c.text).join(''),hints);assert.ok(chunks.every(c=>c.text.length<=40000));
+      assert.ok(hints.indexOf(transcript.messages[0].content) < hints.indexOf(transcript.messages[1].content));
       const staged=await require('../src/main/import/stagingProject').createStagingProject({chapters:[{title:'片段',content:'正文'}],metadata:{analysisHints:hints}});
       const dir=path.join(process.env.MANA_USER_DATA_ROOT,'import-staging',staged.importId);assert.equal(await fs.readFile(path.join(dir,'sources','analysis-hints.md'),'utf8'),hints);
       const extractor=require('../src/main/import/chatboxDraftExtractor'),originalExtract=extractor.extractFinalDraftFromChatbox;
@@ -172,6 +264,50 @@ async function main() {
       const changed=await evaluateTaskResult(run,true);assert.equal(changed.goalVerified,false);assert.equal(changed.contentReview.ending.status,'stale');
       const unattested=await assessReview(a,{...run,text:'```json\n'+JSON.stringify(report)+'\n```'});assert.equal(unattested.ending.status,'required_not_evaluated');
     });
+    await test('metadata rejects linked files and invalid UTF-8 before reading, saving or deleting', async () => {
+      const entry = await novels.createNovel({ title: '登记原书', dir: path.join(root, 'guarded-meta') });
+      const file = path.join(entry.dir, 'novel.json');
+      const name = 'chapter-001.md';
+      await data.writeChapterWithMeta(entry.dir, name, '原稿', { volume: 1, section: 1 });
+      const structure = { version: 2, volumes: [
+        { id: 'v1', name: '卷一', sections: [{ id: 's1', name: '节一', chapterFiles: [name] }] },
+      ] };
+      const request = { commandId: 'guarded-delete', confirmed: true, volumeId: 'v1', chapterFiles: [name], baseStructure: structure };
+      const foreign = path.join(root, 'foreign.json');
+      const bytes = Buffer.from(JSON.stringify({
+        id: entry.id, title: '同编号外书', annotation: '!', chapterNaming: { rule: '外部{n}' }, structure,
+      }));
+      await fs.writeFile(foreign, bytes);
+      const broken = Buffer.from(bytes);
+      broken[broken.indexOf('!')] = 0xff;
+      for (const makeLink of [fs.symlink, fs.link, null]) {
+        await fs.unlink(file);
+        if (makeLink) await makeLink(foreign, file);
+        else await fs.writeFile(file, broken);
+        const code = makeLink ? 'invalid_resource_name' : 'invalid_utf8';
+        for (const operation of [
+          () => novels.readNovelMetadata(entry.dir, { expectedId: entry.id }),
+          () => novels.openNovel(entry.id),
+          () => novels.importExistingNovel(entry.dir),
+          () => readResource(entry, 'novel:meta'),
+          () => data.readChapterNaming(entry.dir),
+          () => novels.saveNovelMeta(entry.id, { title: '禁止保存' }),
+          () => writeResource(entry, 'novel:meta', { id: entry.id, title: '禁止写入' }),
+          () => data.deleteStructure(entry.dir, request),
+        ]) await assert.rejects(operation(), { code });
+        assert.deepEqual(await fs.readFile(file), makeLink ? bytes : broken);
+        assert.deepEqual(await fs.readFile(foreign), bytes);
+        assert.equal(await data.readChapter(entry.dir, name), '原稿');
+        assert.equal((await novels.listNovels()).find(row => row.id === entry.id).title, entry.title);
+      }
+      // Directory-only callers historically read configuration without a registered ID.
+      const chapterNaming = { rule: '旧稿{n}', separator: '-' };
+      await fs.writeFile(file, JSON.stringify({ chapterNaming, structure, extra: '保留' }));
+      assert.deepEqual(await data.readChapterNaming(entry.dir), chapterNaming);
+      await assert.rejects(novels.openNovel(entry.id), { code: 'recovery_required' });
+      await data.deleteStructure(entry.dir, request);
+      assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).extra, '保留');
+    });
     await test('registered public entry points reject swapped identities without changing bytes and can recover', async () => {
       const first=await novels.createNovel({title:'身份甲',dir:path.join(root,'identity-a')});
       const second=await novels.createNovel({title:'身份乙',dir:path.join(root,'identity-b')});
@@ -202,6 +338,8 @@ async function main() {
       await assert.rejects(fs.stat(path.join(copiedDir,'.mana-project')),error=>error.code==='ENOENT');
       await assert.rejects(fs.stat(path.join(copiedDir,'chapters')),error=>error.code==='ENOENT');
       const alias=path.join(root,'move-source-alias');await fs.symlink(original.dir,alias,'dir');
+      assert.equal((await novels.readNovelMetadata(alias, { expectedId: original.id })).title, original.title);
+      assert.equal(JSON.parse((await readResource({ ...original, dir: alias }, 'novel:meta')).content).id, original.id);
       assert.deepEqual(await novels.createNovel({title:'重复创建',dir:alias}),{id:original.id,title:original.title,dir:alias});
       assert.deepEqual(await fs.readFile(originalFile),originalBytes);
       await assert.rejects(novels.importExistingNovel(copiedDir,{allowMove:false}),error=>error.code==='recovery_required');

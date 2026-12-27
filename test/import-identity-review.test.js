@@ -15,11 +15,13 @@ const analyzer = { startAnalyses: async () => ({ chunkCount: 1 }), finalizeAnaly
     const target = await novels.createNovel({ dir: path.join(temp, 'target') });
     await data.writeCharacter(target.dir, { id: 'doctor', name: '王明', role: '医生' });
     const service = new ImportSagaService({ analyzer });
-    async function prepare(id, name) {
+    async function prepare(id, name, extra) {
       const run = await service.start({ parsed: { chapters: [{ content: '正文' }], metadata: {} }, targetNovelId: target.id });
       await service.resume(run.runId); await service.resume(run.runId);
       const current = await service.get(run.runId);
-      await data.writeCharacter(path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging', current.importId), { id, name, role: '渔夫' });
+      const staging = path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging', current.importId);
+      await data.writeCharacter(staging, { id, name, role: '渔夫' });
+      if (extra) await data.writeCharacter(staging, extra);
       return { run, session: await service.createMerge(run.runId, target.id) };
     }
     const independent = await prepare('fisher', '王明');
@@ -31,9 +33,14 @@ const analyzer = { startAnalyses: async () => ({ chunkCount: 1 }), finalizeAnaly
     assert.equal((await data.readCharacter(target.dir, 'doctor')).role, '医生');
     assert.equal((await data.readCharacter(target.dir, 'fisher')).role, '渔夫');
     const alias = await prepare('alias', '王医生');
-    item = alias.session.items.find((entry) => entry.type === 'character');
+    const shared = await service.createMerge(alias.run.runId, target.id, { sharedCharacters: true });
+    assert.equal(shared.chapterScan, false);
+    item = shared.items.find((entry) => entry.type === 'character');
     await merge.resolveConflict(alias.session.sessionId, item.id, 'left', { matchCharacterId: 'doctor' });
     const restored = (await merge.getMergeSession(alias.session.sessionId)).items.find((entry) => entry.id === item.id);
+    const targetCard = shared.identityCandidates.find(c => c.id === 'doctor').card;
+    const preview = require('../src/domain/mergeCharacter.mjs').mergeCharacterContent(item.importedCard, 'doctor', targetCard, shared.chapterScan);
+    assert.equal(preview, restored.leftContent);
     assert.equal(restored.identityTarget, 'doctor'); assert.equal(JSON.parse(restored.leftContent).id, 'doctor');
     await data.writeCharacter(target.dir, { id: 'doctor', name: '王明', role: '用户新编辑' });
     for (const entry of alias.session.items.filter((entry) => entry.id !== item.id)) await merge.resolveConflict(alias.session.sessionId, entry.id, 'right');
@@ -42,6 +49,35 @@ const analyzer = { startAnalyses: async () => ({ chunkCount: 1 }), finalizeAnaly
     await service.cancel(alias.run.runId);
     assert.equal((await service.get(alias.run.runId)).state, 'cancelled');
     assert.equal(await data.readCharacter(target.dir, 'alias'), null);
+    // Legacy v2 items can offer different targets. Never union their choices,
+    // or use another item's snapshot to repair a missing or inconsistent one.
+    const legacy = await prepare('teacher', '老师', { id: 'other', name: '其他人' });
+    const materials = require('../src/main/import/mergeSessions');
+    const copy = structuredClone(await merge.getMergeSession(legacy.session.sessionId));
+    assert.equal(copy.schemaVersion, 2);
+    const first = copy.items.find(entry => entry.characterId === 'teacher');
+    const second = copy.items.find(entry => entry.characterId === 'other');
+    const doctor = first.identityCandidates.find(c => c.id === 'doctor');
+    first.identityCandidates = [doctor];
+    second.identityCandidates = second.identityCandidates.filter(c => c.id !== 'doctor');
+    await materials.saveMaterial(copy);
+    await assert.rejects(merge.resolveConflict(copy.id, second.id, 'left', { matchCharacterId: 'doctor' }), /not offered/);
+    await assert.rejects(merge.resolveConflict(copy.id, first.id, 'left', { matchCharacterId: 'fisher' }), /not offered/);
+    const before = first.identityBaselines[doctor.relative];
+    first.identityBaselines[doctor.relative] = first.identityBaselines['characters/fisher.json'];
+    await materials.saveMaterial(copy);
+    await assert.rejects(merge.resolveConflict(copy.id, first.id, 'left', { matchCharacterId: 'doctor' }), /baseline/);
+    first.identityBaselines[doctor.relative] = before;
+    await materials.saveMaterial(copy);
+    await merge.resolveConflict(copy.id, first.id, 'left', { matchCharacterId: 'doctor' });
+    const reopened = await merge.getMergeSession(copy.id, { sharedCharacters: true });
+    assert.equal(reopened.schemaVersion, 2);
+    assert.equal(reopened.identityCandidates, undefined);
+    assert.equal(reopened.items.find(i => i.id === first.id).identityTarget, 'doctor');
+    assert.deepEqual(reopened.items.find(i => i.id === second.id).identityCandidates.map(c => c.id), ['fisher']);
+    await merge.resetItem(copy.id, first.id);
+    assert.equal((await merge.getMergeSession(copy.id)).items.find(i => i.id === first.id).status, 'pending');
+    await service.cancel(legacy.run.runId);
     console.log('TEST_PASS independent same-name formal readback, explicit alias binding, persisted choice, concurrent edit guard and cancellation');
   } finally { await fs.rm(temp, { recursive: true, force: true }); }
 })().catch((error) => { console.error(error); process.exitCode = 1; });

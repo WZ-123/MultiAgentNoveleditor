@@ -21,13 +21,14 @@ const { strictCloneJson } = require('../../domain/json.mjs');
 
 const fs = require('node:fs').promises;
 const path = require('node:path');
+const { assertContainedFile } = require('./entityIdentity');
+const { identityError } = require('./resourceIdentity');
 const { paths, generateId } = require('./paths');
 const { readJson, writeJson } = require('./jsonStore');
-const quotaTarget = require('./storageQuota');
 const clientEvents = require('../events/clientEvents');
 const tree = require('./chatTree');
 const lockfile = require('proper-lockfile');
-const { getQuotaTarget } = require('./storageQuota');
+const { getQuotaTarget } = require('../../domain/storageQuota.mjs');
 
 const THREADS_DIR = 'chat-threads';
 const INDEX_FILE = 'index.json';
@@ -36,13 +37,22 @@ const threadMutationQueues = new Map();
 const branchMutationPendingCounts = new Map();
 let branchMutationGuard = null;
 
-function enqueueThreadMutation(threadId, mutation) {
-  if (!threadId) return Promise.resolve(null);
-  const previous = threadMutationQueues.get(threadId) || Promise.resolve();
+async function enqueueThreadMutation(threadId, mutation, kind) {
+  if (threadId == null || threadId === '') return null;
+  const file = threadPath(threadId);
+  return enqueueMutation(threadId, async () => {
+    // The guard may wait for work in another process. Do not hold its file lock.
+    if (kind && branchMutationGuard) await branchMutationGuard({ threadId, kind });
+    return withFileLock(file, mutation);
+  });
+}
+
+function enqueueMutation(key, mutation) {
+  const previous = threadMutationQueues.get(key) || Promise.resolve();
   const current = previous.catch(() => {}).then(mutation);
-  threadMutationQueues.set(threadId, current);
+  threadMutationQueues.set(key, current);
   current.finally(() => {
-    if (threadMutationQueues.get(threadId) === current) threadMutationQueues.delete(threadId);
+    if (threadMutationQueues.get(key) === current) threadMutationQueues.delete(key);
   }).catch(() => {});
   return current;
 }
@@ -56,12 +66,9 @@ function isBranchMutationPending(threadId) {
 }
 
 function enqueueBranchMutation(threadId, kind, mutation) {
-  if (!threadId) return Promise.resolve(null);
+  if (threadId == null || threadId === '') return Promise.resolve(null);
   branchMutationPendingCounts.set(threadId, (branchMutationPendingCounts.get(threadId) || 0) + 1);
-  const pending = enqueueThreadMutation(threadId, async () => {
-    if (branchMutationGuard) await branchMutationGuard({ threadId, kind });
-    return mutation();
-  });
+  const pending = enqueueThreadMutation(threadId, mutation, kind);
   return pending.finally(() => {
     const next = Math.max(0, (branchMutationPendingCounts.get(threadId) || 1) - 1);
     if (next) branchMutationPendingCounts.set(threadId, next);
@@ -73,7 +80,18 @@ function threadsDir() {
   return path.join(paths().root, THREADS_DIR);
 }
 
+function validThreadId(id) {
+  return typeof id === 'string' && id.trim() !== '' && id !== '.' && id !== '..'
+    && id.toLowerCase() !== 'index' && !/[\\/\u0000-\u001f\u007f]/u.test(id)
+    && (process.platform !== 'win32' || !/[<>:"|?*]|^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)/iu.test(id));
+}
+
+function assertThreadId(id) {
+  if (!validThreadId(id)) throw identityError('无效的对话编号');
+}
+
 function threadPath(threadId) {
+  assertThreadId(threadId);
   return path.join(threadsDir(), `${threadId}.json`);
 }
 
@@ -81,22 +99,34 @@ function indexPath() {
   return path.join(threadsDir(), INDEX_FILE);
 }
 
+async function checkedFile(file) {
+  await assertContainedFile(threadsDir(), file);
+  try {
+    const stat = await fs.lstat(file);
+    if (!stat.isFile() || stat.nlink !== 1) throw identityError('对话存储需要独立的普通文件');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  return file;
+}
+
 async function _ensureThreadsDir() {
+  await assertContainedFile(threadsDir(), indexPath());
   await fs.mkdir(threadsDir(), { recursive: true });
 }
 
 async function _readIndex() {
-  const index = await readJson(indexPath(), { threads: [] });
-  return { ...index, threads: index?.threads || [] };
+  const index = await readJson(await checkedFile(indexPath()), { threads: [] });
+  if (!Array.isArray(index?.threads)) throw identityError('对话索引格式无效');
+  return index;
 }
 
 async function _writeIndex(index) {
-  await _ensureThreadsDir();
-  await writeJson(indexPath(), index);
+  await writeJson(await checkedFile(indexPath()), index);
 }
 
 function withFileLock(file, action) {
-  return enqueueThreadMutation(file, async () => {
+  return enqueueMutation(file, async () => {
     await _ensureThreadsDir();
     const release = await lockfile.lock(file, {realpath:false, retries:{retries:80,minTimeout:20,maxTimeout:150}});
     try { return await action(); }
@@ -114,22 +144,21 @@ function indexEntry(thread) {
   return { id, title, novelId, createdAt, updatedAt };
 }
 
-function updateIndexEntry(thread) {
-  return withIndexLock(async index => {
-    const entry = index.threads.find(item => item.id === thread.id);
-    if (entry) Object.assign(entry,indexEntry(thread));
-    else index.threads.push(indexEntry(thread));
-    await _writeIndex(index);
-  });
-}
-
-async function touchThreadIndex(thread) {
+// The caller holds this conversation's lock from read through commit.
+// Only the metadata update needs to serialize with other conversations.
+async function writeThread(threadId, thread) {
+  await checkedFile(indexPath());
+  await writeJson(await checkedFile(threadPath(threadId)), thread);
   try {
-    await updateIndexEntry(thread);
+    await withIndexLock(async index => {
+      const entry = index.threads.find(item => item?.id === threadId);
+      if (entry) Object.assign(entry, indexEntry(thread));
+      else index.threads.push(indexEntry(thread));
+      await _writeIndex(index);
+    });
   } catch (error) {
-    // The per-thread file is authoritative and has already committed. An
-    // ancillary list timestamp must not turn that commit into a failed request.
-    console.warn('[chatHistory] 对话已保存，列表更新时间更新失败:', error.code || error.message);
+    // Retrying an already committed append or create could duplicate it.
+    console.warn('[chatHistory] 对话已保存，列表更新时间更新失败:', error?.code || error?.message);
   }
 }
 
@@ -142,19 +171,7 @@ function _emitChange(event) {
     title: event.thread?.title || event.title || null,
     updatedAt: event.thread?.updatedAt || event.updatedAt || new Date().toISOString(),
   };
-  try {
-    clientEvents.emit('chatHistory:changed', payload);
-  } catch {
-    // Non-critical: local store subscribers still run below.
-  }
-  try {
-    const { webContents } = require('electron');
-    for (const wc of webContents.getAllWebContents()) {
-      try { wc.send('chatHistory:changed', payload); } catch {}
-    }
-  } catch {
-    // Non-Electron tests can still use local subscribers.
-  }
+  clientEvents.emit('chatHistory:changed', payload);
   for (const listener of changeListeners) {
     try {
       listener(event);
@@ -172,23 +189,19 @@ function subscribe(listener) {
 
 // ---------- thread CRUD ----------
 
-async function listThreads(novelId) {
-  let threads = await withIndexLock(async index => {
-    const files = new Set((await fs.readdir(threadsDir())).filter(name => name.endsWith('.json') && name !== INDEX_FILE));
+function listIndexEntries() {
+  return withIndexLock(async index => {
+    const files = new Set((await fs.readdir(threadsDir(), { withFileTypes: true }))
+      .filter(file => file.isFile() && file.name.endsWith('.json'))
+      .map(file => file.name.slice(0, -5)).filter(validThreadId));
     const entries = [];
-    for (const entry of index.threads || []) {
-      if (files.delete(entry.id + '.json')) entries.push(entry);
+    for (const entry of index.threads) {
+      if (files.delete(entry?.id)) entries.push(entry);
     }
-    let changed = entries.length !== index.threads?.length;
-    for (const name of files) {
-      let thread;
-      try { thread = await readJson(path.join(threadsDir(), name), null); }
-      catch (error) {
-        if (!(error instanceof SyntaxError)) throw error;
-        console.warn('[chatHistory] 未收录的对话文件无法解析:', name);
-        continue;
-      }
-      if (thread && thread.id + '.json' === name) {
+    let changed = entries.length !== index.threads.length;
+    for (const id of files) {
+      const thread = await readCandidate(id);
+      if (thread) {
         entries.push(indexEntry(thread));
         changed = true;
       }
@@ -196,10 +209,18 @@ async function listThreads(novelId) {
     if (changed) await _writeIndex({ ...index, threads:entries });
     return entries;
   });
+}
+
+function newestFirst(a, b) {
+  return new Date(b.updatedAt) - new Date(a.updatedAt);
+}
+
+async function listThreads(novelId) {
+  let threads = await listIndexEntries();
   if (novelId !== undefined) {
     threads = threads.filter((t) => t.novelId === novelId || (!t.novelId && !novelId));
   }
-  return threads.sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+  return threads.sort(newestFirst);
 }
 
 async function createThread({ title, novelId, maxBytes } = {}) {
@@ -220,38 +241,55 @@ async function createThread({ title, novelId, maxBytes } = {}) {
     currentNodeId: null,
     codexBinding: null,
   };
-  await withIndexLock(async index => {
-    await writeJson(threadPath(threadId), thread);
-    index.threads.push(indexEntry(thread));
-    await _writeIndex(index);
-  });
+  await _readIndex(); // Refuse to create in an already malformed index.
+  await enqueueThreadMutation(threadId, () => writeThread(threadId, thread));
   _emitChange({ type: 'create', threadId, thread });
   return thread;
 }
 
 async function getThread(threadId) {
-  if (!threadId) return null;
-  return readJson(threadPath(threadId), null);
+  if (threadId == null || threadId === '') return null;
+  const missing = Symbol();
+  const thread = await readJson(await checkedFile(threadPath(threadId)), missing);
+  if (thread === missing) return null;
+  if (thread?.id !== threadId || !Array.isArray(thread.messages)) throw identityError('对话记录与文件不匹配');
+  return thread;
+}
+
+// Broken rows cannot be used as evidence for recovery or deletion.
+async function readCandidate(id) {
+  try { return await getThread(id); }
+  catch (error) {
+    if (!(error instanceof SyntaxError) && error.code !== 'invalid_resource_name') throw error;
+    return null;
+  }
 }
 
 async function deleteThread(threadId, beforeDelete) {
-  if (!threadId) return;
+  if (threadId == null || threadId === '') return;
   return enqueueBranchMutation(threadId, 'delete', async () => {
-    if (beforeDelete) await beforeDelete(await getThread(threadId));
+    if (beforeDelete) {
+      await _readIndex();
+      const thread = await getThread(threadId);
+      if (!thread) return;
+      await beforeDelete(thread);
+    }
     await deleteThreadFile(threadId);
   });
 }
 
 async function deleteThreadFile(threadId, chooseDelete) {
   const result = await withIndexLock(async index => {
-    const entry = index.threads.find(item => item.id === threadId);
-    const decision = chooseDelete ? await chooseDelete() : 'delete';
+    // Recheck after any asynchronous archive callback or quota guard.
+    const thread = await getThread(threadId);
+    if (!thread) return { decision: 'skip' };
+    const decision = chooseDelete ? await chooseDelete(thread) : 'delete';
     if (decision !== 'delete') return { decision };
     try { await fs.unlink(threadPath(threadId)); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
-    index.threads = index.threads.filter(item => item.id !== threadId);
+    index.threads = index.threads.filter(item => item?.id !== threadId);
     await _writeIndex(index);
-    return { decision, novelId: entry?.novelId };
+    return { decision, novelId: thread.novelId };
   });
   if (result.decision === 'delete') {
     _emitChange({ type: 'delete', threadId, novelId: result.novelId });
@@ -265,8 +303,7 @@ async function renameThread(threadId, title) {
     if (!thread) return null;
     thread.title = title || thread.title;
     thread.updatedAt = new Date().toISOString();
-    await writeJson(threadPath(threadId), thread);
-    await updateIndexEntry(thread);
+    await writeThread(threadId, thread);
     _emitChange({ type: 'rename', threadId, thread });
     return thread;
   });
@@ -276,40 +313,8 @@ async function setExecutionMode(threadId, novelId, executionMode) {
   if(!['ordinary','roleplay','auto_roleplay'].includes(executionMode))throw new Error('未知写作模式');
   return enqueueThreadMutation(threadId,async()=>{
     const thread=await getThread(threadId);tree.validate(thread,{novelId});
-    thread.executionMode=executionMode;await writeJson(threadPath(threadId),thread);
+    thread.executionMode=executionMode;await writeThread(threadId, thread);
     _emitChange({type:'mode',threadId,novelId,thread});return thread;
-  });
-}
-
-async function updateRoleplayWorkflow(threadId, workflow) {
-  const snapshot = workflow && typeof workflow === 'object'
-    ? strictCloneJson(workflow)
-    : null;
-  return enqueueThreadMutation(threadId, async () => {
-    const thread = await getThread(threadId);
-    if (!thread) return null;
-    thread.pendingRoleplayWorkflow = snapshot;
-    thread.updatedAt = new Date().toISOString();
-    await writeJson(threadPath(threadId), thread);
-    await updateIndexEntry(thread);
-    _emitChange({ type: 'workflow', threadId, thread });
-    return thread;
-  });
-}
-
-async function updateChapterTransaction(threadId, transaction) {
-  const snapshot = transaction && typeof transaction === 'object'
-    ? strictCloneJson(transaction)
-    : null;
-  return enqueueThreadMutation(threadId, async () => {
-    const thread = await getThread(threadId);
-    if (!thread) return null;
-    thread.pendingChapterTransaction = snapshot;
-    thread.updatedAt = new Date().toISOString();
-    await writeJson(threadPath(threadId), thread);
-    await updateIndexEntry(thread);
-    _emitChange({ type: 'chapter-transaction', threadId, thread });
-    return thread;
   });
 }
 
@@ -342,8 +347,7 @@ async function appendMessage(threadId, message) {
     thread.revision = Number(thread.revision || 0) + 1;
     tree.rememberPath(thread);
     thread.updatedAt = new Date().toISOString();
-    await writeJson(threadPath(threadId), thread);
-    await updateIndexEntry(thread);
+    await writeThread(threadId, thread);
     _emitChange({ type: 'append', threadId, message, thread });
     return thread;
   });
@@ -373,8 +377,7 @@ async function ensureRuntimeMessage(threadId, message, parentId) {
     thread.revision = Number(thread.revision || 0) + 1;
     tree.rememberPath(thread);
     thread.updatedAt = new Date().toISOString();
-    await writeJson(threadPath(threadId), thread);
-    await updateIndexEntry(thread);
+    await writeThread(threadId, thread);
     _emitChange({ type: 'append', threadId, message: stored, thread });
     return thread;
   });
@@ -412,7 +415,7 @@ async function ensureUserMessage(threadId, novelId, message, options = {}) {
       }
       tree.rememberPath(thread);
       thread.currentNodeId = existing.id;
-      await writeJson(threadPath(threadId), thread);
+      await writeThread(threadId, thread);
       return thread;
     }
     const stored = { ...message, ...(options.runId ? { requestRunId: options.runId } : {}), parentId: thread.currentNodeId || null, role: 'user', timestamp: Date.now() };
@@ -421,7 +424,7 @@ async function ensureUserMessage(threadId, novelId, message, options = {}) {
     thread.revision = Number(thread.revision || 0) + 1;
     tree.rememberPath(thread);
     thread.updatedAt = new Date().toISOString();
-    await writeJson(threadPath(threadId), thread);
+    await writeThread(threadId, thread);
     _emitChange({ type: 'append', threadId, message: stored, thread });
     return thread;
   });
@@ -449,9 +452,8 @@ async function saveRunMessage(threadId, message) {
       tree.rememberPath(thread);
     }
     thread.updatedAt = new Date().toISOString();
-    await writeJson(threadPath(threadId), thread);
+    await writeThread(threadId, thread);
     _emitChange({ type: 'runtime-checkpoint', threadId, message, thread });
-    await touchThreadIndex(thread);
     return thread;
   });
 }
@@ -473,8 +475,7 @@ async function editMessage(threadId, messageId, newText, options = {}) {
     // Native turns are immutable. Re-import the edited branch on the next send,
     // rather than resuming a native thread that still contains the old reply.
     tree.changed(thread);
-    await writeJson(threadPath(threadId), thread);
-    await touchThreadIndex(thread);
+    await writeThread(threadId, thread);
     _emitChange({ type: 'edit', threadId, messageId, thread });
     return thread;
   });
@@ -504,7 +505,7 @@ async function revertToNode(threadId, messageId) {
     thread.messages = messages.filter((m) => keepIds.has(m.id));
     thread.currentNodeId = target.parentId || null;
     tree.changed(thread);
-    await writeJson(threadPath(threadId), thread);
+    await writeThread(threadId, thread);
     _emitChange({ type: 'revert', threadId, messageId, thread });
     return thread;
   });
@@ -523,8 +524,7 @@ async function mutateTree(threadId, kind, options, mutation) {
     tree.validate(thread, options);
     mutation(thread);
     tree.changed(thread);
-    await writeJson(threadPath(threadId), thread);
-    await touchThreadIndex(thread);
+    await writeThread(threadId, thread);
     _emitChange({ type: kind, threadId, thread });
     return tree.view(thread);
   });
@@ -618,8 +618,7 @@ async function prepareGeneration(threadId, payload) {
     thread.selectedRunId = payload.runId;
     thread.generationRequests ||= {};
     thread.generationRequests[requestKey] = { signature, userMessageId: user.id, revision: thread.revision };
-    await writeJson(threadPath(threadId), thread);
-    await touchThreadIndex(thread);
+    await writeThread(threadId, thread);
     _emitChange({ type: 'prepare-generation', threadId, thread });
     return user;
   });
@@ -631,8 +630,7 @@ async function updateThreadNovelId(threadId, novelId) {
   if (!thread) return null;
   thread.novelId = novelId || null;
   thread.updatedAt = new Date().toISOString();
-  await writeJson(threadPath(threadId), thread);
-  await updateIndexEntry(thread);
+  await writeThread(threadId, thread);
   _emitChange({ type: 'move', threadId, novelId: thread.novelId, thread });
   return thread;
   });
@@ -644,7 +642,7 @@ async function updateCodexBinding(threadId, binding) {
     if (!thread) return null;
     thread.codexBinding = binding ? strictCloneJson(binding) : null;
     thread.updatedAt = new Date().toISOString();
-    await writeJson(threadPath(threadId), thread);
+    await writeThread(threadId, thread);
     _emitChange({ type: 'codex-binding', threadId, codexBinding: thread.codexBinding, thread });
     return thread;
   });
@@ -652,18 +650,24 @@ async function updateCodexBinding(threadId, binding) {
 
 // ---------- storage quota management ----------
 
-async function _getStorageTotalBytes() {
+async function _getStorageTotalBytes(verified) {
   const dir = threadsDir();
+  await assertContainedFile(dir, indexPath());
   let totalBytes = 0;
-  try {
-    const files = await fs.readdir(dir);
-    for (const f of files) {
-      if (!f.endsWith('.json')) continue;
-      const stat = await fs.stat(path.join(dir, f));
-      totalBytes += stat.size;
+  for (const name of await fs.readdir(dir)) {
+    if (!name.endsWith('.json')) continue;
+    const id = name.slice(0, -5);
+    if (name !== INDEX_FILE && !validThreadId(id)) continue;
+    let stat;
+    try { stat = await fs.lstat(path.join(dir, name)); }
+    catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+    if (!stat.isFile() || stat.nlink !== 1) continue;
+    if (verified && name !== INDEX_FILE && verified.get(id)?.ctimeMs !== stat.ctimeMs) {
+      const thread = await readCandidate(id);
+      if (!thread) { verified.delete(id); continue; }
+      verified.set(id, { id, updatedAt: thread.updatedAt, ctimeMs: stat.ctimeMs });
     }
-  } catch {
-    // dir may not exist yet
+    totalBytes += stat.size;
   }
   return totalBytes;
 }
@@ -677,29 +681,34 @@ async function enforceQuota(maxBytes) {
   if (!maxBytes || maxBytes <= 0) return { deleted: 0 };
   return withFileLock(path.join(threadsDir(), 'quota'), async () => {
     // Reconcile the index before measuring: reconstruction can change its size.
-    const threads = await listThreads();
-    const targetBytes = getQuotaTarget(maxBytes, await _getStorageTotalBytes());
+    const threads = await listIndexEntries();
+    // Keep normal list and under-limit checks cheap. Only a real overflow
+    // requires validating bodies, once per unchanged file in this cleanup.
+    if (getQuotaTarget(maxBytes, await _getStorageTotalBytes()) === null) return { deleted: 0 };
+    const verified = new Map();
+    const targetBytes = getQuotaTarget(maxBytes, await _getStorageTotalBytes(verified));
     if (targetBytes === null) return { deleted: 0 };
 
     let deleted = 0;
-    // Oldest first (listThreads returns newest first, so reverse)
-    for (const t of [...threads].reverse()) {
+    // Use body timestamps, retaining reverse index order for equal times.
+    const candidates = threads.map(t => verified.get(t.id)).filter(Boolean).sort(newestFirst).reverse();
+    for (const t of candidates) {
       let mutationStarted = false;
       const continueDeleting = await enqueueBranchMutation(t.id, 'quota', async () => {
         mutationStarted = true;
         const p = threadPath(t.id);
         let decision;
         try {
-          decision = await deleteThreadFile(t.id, async () => {
-            try { await fs.stat(p); }
-            catch { return 'skip'; }
-            // Measure while holding the index lock so completed creates, deletes,
-            // and other index-committed mutations are included in this decision.
-            return await _getStorageTotalBytes() > targetBytes ? 'delete' : 'stop';
+          decision = await deleteThreadFile(t.id, async thread => {
+            const total = await _getStorageTotalBytes(verified);
+            if (total <= targetBytes) return 'stop';
+            // A new commit while the guard was running is not this candidate.
+            if (verified.get(t.id) !== t || thread.updatedAt !== t.updatedAt) return 'skip';
+            return 'delete';
           });
         } catch (error) {
           try {
-            await fs.stat(p);
+            await fs.lstat(p);
           } catch (statError) {
             if (statError.code !== 'ENOENT') throw statError;
             // The unlink committed even though the index write failed. Count it
@@ -745,8 +754,6 @@ module.exports = {
   getBranch,
   updateThreadNovelId,
   updateCodexBinding,
-  updateRoleplayWorkflow,
-  updateChapterTransaction,
   createMessage,
   getStorageStats,
   enforceQuota,

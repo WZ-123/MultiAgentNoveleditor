@@ -1,10 +1,12 @@
 'use strict';
 
+const { safeIpcWithCode: safeIpc } = require('./safeIpc');
 const { ipcMain } = require('electron');
-const fs = require('node:fs').promises;
 const path = require('node:path');
 const novelsStore = require('../store/novels');
 const novelData = require('../store/novelData');
+const storage = require('../store/projectTransactions');
+const { resolveChapterNaming, computeChapterDisplayName } = require('../../domain/chapterNaming.mjs');
 const appConfig = require('../store/appConfig');
 const offlineLog = require('../store/offlineLog');
 const networkStatus = require('../store/networkStatus');
@@ -14,21 +16,30 @@ const { assertFanworkCharacters } = require('../import/characterEnrichmentEligib
 const { extractCharacters } = require('../import/analyzer');
 const eventBus = require('../events/appEventBus');
 const clientEvents = require('../events/clientEvents');
+const { resourceRef } = require('../events/importCompletion');
 
 const enrichmentRuns = new Map();
 
 function notifyChapterChanged(name, action, title, novelId) {
   if (!name && action !== 'structure-deleted') return;
   const payload = { name, action, title: title || null, ...(novelId ? { novelId } : {}) };
-  try {
-    const { webContents } = require('electron');
-    for (const wc of webContents.getAllWebContents()) {
-      try { wc.send('mana:chapter:changed', payload); } catch {}
-    }
-  } catch {
-    // ignore renderer sync failures
-  }
   clientEvents.emit('mana:chapter:changed', payload);
+}
+
+// Resolve the registry entry before taking the project lock. Membership and
+// naming must come from the same metadata revision as the sorted chapter list.
+function readChapterTree(id) {
+  return novelsStore.withRegisteredNovel(id, ({ dir }) => storage.exclusive(dir, async () => {
+    const meta = await novelsStore.readNovelMetadata(dir, { expectedId: id });
+    const { rule, separator } = resolveChapterNaming(meta.chapterNaming);
+    const entries = await novelData.listChapterMetas(dir);
+    const chapters = entries.map((chapter, index) => ({
+      ...chapter,
+      seq: index + 1,
+      displayName: computeChapterDisplayName(rule, index + 1, separator, chapter.title || ''),
+    }));
+    return { chapters, structure: Array.isArray(meta.structure?.volumes) ? meta.structure : null };
+  }));
 }
 
 async function buildChapterSaveSnapshot(id, novelRoot, fileName, metadata) {
@@ -42,7 +53,7 @@ async function buildChapterSaveSnapshot(id, novelRoot, fileName, metadata) {
     volume: metadata?.volume ?? null,
     section: metadata?.section ?? null,
     seq,
-    displayName: novelData.computeChapterDisplayName(rule.rule, seq, rule.separator, title),
+    displayName: computeChapterDisplayName(rule.rule, seq, rule.separator, title),
   };
 }
 
@@ -51,24 +62,7 @@ function notifyActiveNovelChanged(entry, action) {
     action: action || 'updated',
     entry: entry || null,
   };
-  try {
-    const { webContents } = require('electron');
-    for (const wc of webContents.getAllWebContents()) {
-      try {
-        wc.send('mana:novel:activeChanged', payload);
-      } catch {}
-    }
-  } catch {
-    // ignore renderer sync failures
-  }
   clientEvents.emit('mana:novel:activeChanged', payload);
-}
-
-function safeIpc(handler) {
-  return async (event, ...args) => {
-    try { return { ok: true, value: await handler(event, ...args) }; }
-    catch (err) { return { ok: false, error: err.message || String(err), errorCode: err.code || null }; }
-  };
 }
 
 function publishAtCapturedRoot(id, root, operation, movedError) {
@@ -96,6 +90,14 @@ async function maybeLogOffline({ type, action, targetId, targetName, payload, no
   }
 }
 
+function notifyReviewedData(id, receipt) {
+  if (!Array.isArray(receipt?.resources)) return;
+  const resources = receipt.resources
+    .filter(item => typeof item?.path === 'string' && item.changed !== false && item.beforeHash !== item.afterHash)
+    .map(item => ({ resourceRef: resourceRef(item.path), mode: item.afterHash === 'missing' ? 'delete' : 'update' }));
+  clientEvents.emitCommittedResources(id, resources);
+}
+
 function registerNovelIpc() {
   ipcMain.handle('mana:novel:listReview', safeIpc(async (_e, { id, reviewId, decisions, approved }) => {
     const root = (await novelsStore.pathsFor(id)).root;
@@ -111,9 +113,11 @@ function registerNovelIpc() {
     );
   }));
   ipcMain.handle('mana:novel:finishReview', safeIpc(async (_e, { id, reviewId, decisions, approved }) => {
-    return novelsStore.withRegisteredNovel(id, (target) =>
+    const review = await novelsStore.withRegisteredNovel(id, (target) =>
       require('../import/reviewStore').finish(target.dir, reviewId, approved)
     );
+    if (review.state === 'committed') notifyReviewedData(id, review.receipt);
+    return review;
   }));
   // ---- Network status reporting from renderer ----
   ipcMain.handle('mana:networkStatus:set', safeIpc(async (_e, { status }) => {
@@ -154,7 +158,7 @@ function registerNovelIpc() {
     try {
       return await novelsStore.importExistingNovel(dir);
     } catch (err) {
-      if (err.code !== 'novel_metadata_missing' || createIfMissing !== true) throw err;
+      if (err?.code !== 'novel_metadata_missing' || createIfMissing !== true) throw err;
       return novelsStore.createNovel({ title: path.basename(dir) || 'Untitled', dir });
     }
   }));
@@ -169,24 +173,12 @@ function registerNovelIpc() {
     return novelData.listChapters(np.root);
   }));
 
-  ipcMain.handle('mana:novel:listChapterMetas', safeIpc(async (_e, { id }) => {
-    const np = await novelsStore.pathsFor(id);
-    const chapters = await novelData.listChapterMetas(np.root);
-    const rule = await novelsStore.getChapterNamingRule(id);
-    return chapters.map((chapter, index) => ({
-      ...chapter,
-      seq: index + 1,
-      displayName: novelData.computeChapterDisplayName(
-        rule.rule,
-        index + 1,
-        rule.separator,
-        chapter.title || ''
-      ),
-    }));
-  }));
+  ipcMain.handle('mana:novel:readChapterTree', safeIpc((_e, { id }) => readChapterTree(id)));
+  ipcMain.handle('mana:novel:listChapterMetas', safeIpc(async (_e, { id }) => (await readChapterTree(id)).chapters));
 
   ipcMain.handle('mana:novel:importLegacy', safeIpc(async (_e, request) => {
     const receipt = await require('../store/legacyMigration').importLegacy(request);
+    if (receipt.migratedStyleMemoryChars > 0) clientEvents.emitDataChanged(receipt.novelId, ['style']);
     for (let i = 1; i <= receipt.migratedChapters; i++) notifyChapterChanged(`chapter-${String(i).padStart(3, '0')}.md`, 'updated', null, receipt.novelId);
     if ((await appConfig.load())?.lastNovelId === receipt.novelId) notifyActiveNovelChanged(await novelsStore.getNovelById(receipt.novelId), 'legacy-imported');
     return receipt;
@@ -249,7 +241,7 @@ function registerNovelIpc() {
     let receipt;
     try { receipt = await novelsStore.withRegisteredNovel(id, (target) => novelData.deleteStructure(target.dir, request)); }
     catch (error) {
-      if (error.code === 'recovery_required') {
+      if (error?.code === 'recovery_required') {
         throw Object.assign(new Error(`删除未完成，自动恢复遇到外部修改，请保留现场并重新打开项目检查：${error.recoveryError || error.message}`), { code: error.code });
       }
       throw error;
@@ -274,14 +266,14 @@ function registerNovelIpc() {
     const chapters = await novelData.listChapters(np.root);
     const seq = chapters.length + 1;
     const rule = await novelsStore.getChapterNamingRule(id);
-    const displayName = novelData.computeChapterDisplayName(rule.rule, seq, rule.separator);
+    const displayName = computeChapterDisplayName(rule.rule, seq, rule.separator);
     const fileName = `chapter-${String(seq).padStart(3, '0')}.md`;
     return { seq, fileName, displayName };
   }));
 
   ipcMain.handle('mana:novel:computeChapterDisplayName', safeIpc(async (_e, { id, seq, title }) => {
     const rule = await novelsStore.getChapterNamingRule(id);
-    return novelData.computeChapterDisplayName(rule.rule, seq, rule.separator, title || '');
+    return computeChapterDisplayName(rule.rule, seq, rule.separator, title || '');
   }));
 
   ipcMain.handle('mana:novel:readChapterMeta', safeIpc(async (_e, { id, name }) => {
@@ -299,6 +291,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       require('../store/manualDrafts').commitManualDraft(target.dir, draft)
     );
+    if (result.committed) clientEvents.emitDataChanged(id, [result.dataType], result.draftId);
     return { ...result, novelId: id };
   }));
 
@@ -316,6 +309,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       novelData.writeCharacter(target.dir, character, options || {})
     );
+    clientEvents.emitDataChanged(id, ['characters']);
     await maybeLogOffline({ type: 'character', action: 'update', targetId: character?.id, targetName: character?.name, payload: character, novelId: id });
     return result;
   }));
@@ -324,6 +318,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       novelData.deleteCharacter(target.dir, charId)
     );
+    if (result) clientEvents.emitDataChanged(id, ['characters']);
     await maybeLogOffline({ type: 'character', action: 'delete', targetId: charId, targetName: charId, payload: {}, novelId: id });
     return result;
   }));
@@ -342,6 +337,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       novelData.upsertAsset(target.dir, asset)
     );
+    clientEvents.emitDataChanged(id, ['assets']);
     await maybeLogOffline({ type: 'asset', action: 'update', targetId: asset?.id, targetName: asset?.name, payload: asset, novelId: id });
     return result;
   }));
@@ -350,6 +346,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       novelData.deleteAsset(target.dir, assetId)
     );
+    clientEvents.emitDataChanged(id, ['assets']);
     await maybeLogOffline({ type: 'asset', action: 'delete', targetId: assetId, targetName: assetId, payload: {}, novelId: id });
     return result;
   }));
@@ -358,6 +355,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       novelData.grantAsset(target.dir, payload || {})
     );
+    clientEvents.emitDataChanged(id, ['assets']);
     await maybeLogOffline({ type: 'asset', action: 'grant', targetId: payload?.assetId, targetName: payload?.assetId, payload, novelId: id });
     return result;
   }));
@@ -366,6 +364,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       novelData.revokeAsset(target.dir, payload || {})
     );
+    clientEvents.emitDataChanged(id, ['assets']);
     await maybeLogOffline({ type: 'asset', action: 'revoke', targetId: payload?.assetId, targetName: payload?.assetId, payload, novelId: id });
     return result;
   }));
@@ -374,6 +373,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       novelData.applyAssetPatch(target.dir, patch || {})
     );
+    clientEvents.emitDataChanged(id, ['assets']);
     await maybeLogOffline({ type: 'asset', action: 'patch', targetId: 'asset-patch', targetName: '资产批量变更', payload: patch || {}, novelId: id });
     return result;
   }));
@@ -392,6 +392,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       novelData.appendTimelineEvent(target.dir, event)
     );
+    clientEvents.emitDataChanged(id, ['timeline']);
     await maybeLogOffline({ type: 'timeline', action: 'create', targetId: event?.id, targetName: event?.title, payload: { event }, novelId: id });
     return result;
   }));
@@ -400,9 +401,14 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       novelData.replaceTimeline(target.dir, events)
     );
+    clientEvents.emitDataChanged(id, ['timeline']);
     await maybeLogOffline({ type: 'timeline', action: 'replace', targetId: 'timeline', targetName: '时间线', payload: { count: Array.isArray(events) ? events.length : 0 }, novelId: id });
     return result;
   }));
+
+  ipcMain.handle('mana:novel:readOutline', safeIpc((_e, { id, selection }) =>
+    novelsStore.withRegisteredNovel(id, target => novelData.readOutline(target.dir, selection))
+  ));
 
   ipcMain.handle('mana:novel:readWorld', safeIpc(async (_e, { id }) => {
     const np = await novelsStore.pathsFor(id);
@@ -413,6 +419,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       novelData.writeWorld(target.dir, world)
     );
+    clientEvents.emitDataChanged(id, ['world']);
     await maybeLogOffline({ type: 'world', action: 'update', targetId: 'world', targetName: '世界观', payload: world, novelId: id });
     return result;
   }));
@@ -429,9 +436,6 @@ function registerNovelIpc() {
     const np = await novelsStore.pathsFor(id);
     const notify = (state) => {
       const payload = { novelId: id, ...state };
-      for (const wc of require('electron').webContents.getAllWebContents()) {
-        try { wc.send('mana:novel:styleRegeneration', payload); } catch {}
-      }
       clientEvents.emit('mana:novel:styleRegeneration', payload);
     };
     notify({ state: 'running' });
@@ -449,7 +453,7 @@ function registerNovelIpc() {
       notify({ state: 'review', reviewId: result.reviewId });
       return result;
     } catch (error) {
-      if (error.code !== 'style_regeneration_busy') notify({ state: 'failed', error: error.message });
+      if (error?.code !== 'style_regeneration_busy') notify({ state: 'failed', error: error?.message ?? String(error) });
       throw error;
     }
   }));
@@ -463,6 +467,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       novelData.writeStyleMemory(target.dir, text)
     );
+    clientEvents.emitDataChanged(id, ['style']);
     await maybeLogOffline({ type: 'style', action: 'update', targetId: 'style', targetName: '文风记忆', payload: { text }, novelId: id });
     return result;
   }));
@@ -555,9 +560,11 @@ function registerNovelIpc() {
   // ---- Regenerate characters from novel text ----
   ipcMain.handle('mana:novel:regenerateCharacters', safeIpc(async (_e, { id, confirmed, reviewId, approved }) => {
     if (reviewId) {
-      return novelsStore.withRegisteredNovel(id, (target) =>
+      const result = await novelsStore.withRegisteredNovel(id, (target) =>
         characterUpdates.commitRegeneration(target.dir, reviewId, approved === true)
       );
+      if (!result.cancelled) notifyReviewedData(id, result.receipt);
+      return result;
     }
     const np = await novelsStore.pathsFor(id);
 

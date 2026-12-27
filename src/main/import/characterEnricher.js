@@ -18,7 +18,7 @@
 const { sourcePriority } = require('./searchEngine');
 const { detectSphere, searchLanguage } = require('./culturalSphere');
 const appConfig = require('../store/appConfig');
-const { runLimited: _runWithConcurrency, assertNotAborted } = require('./asyncTasks');
+const { normalizeConcurrency, runLimited, assertNotAborted } = require('./asyncTasks');
 
 function _getFanworkName(output) {
   const world = typeof output === 'string' ? _parseJson(output) : output;
@@ -72,18 +72,17 @@ async function enrichCharacters(characters, worldOutput, userLang = 'zh-CN', opt
   // 2. Get user search preferences. Model opinions select evidence candidates;
   // user review remains the authority for identity and formal facts.
   let preferredEngine = 'auto';
-  let concurrency = 3;
+  let concurrency;
   try {
     const cfg = await appConfig.load();
     preferredEngine = cfg?.searchEngine || 'auto';
-    concurrency = cfg?.enrichmentConcurrency ?? 3;
+    concurrency = cfg?.enrichmentConcurrency;
   } catch { /* use default */ }
 
   // 3. Determine search language for this sphere+user combination
   const srchLang = searchLanguage(userLang, sphere);
 
-  concurrency = Math.max(1, Math.min(6, Number(concurrency) || 3));
-  console.error(`[enricher] processing ${characters.length} characters with concurrency=${concurrency}`);
+  console.error(`[enricher] processing ${characters.length} characters with concurrency=${normalizeConcurrency(concurrency)}`);
 
   const route = await require('../modelConfig').activeRoute();
   const routing = { work: fanworkName, sphere, searchLanguage: srchLang, outputLanguage: userLang, preferredSources: sourcePriority(sphere, srchLang), preferredEngine };
@@ -98,7 +97,7 @@ async function enrichCharacters(characters, worldOutput, userLang = 'zh-CN', opt
     try { return await require('./nativeCharacterResearch').researchCharacter(ch, routing, { route, abortSignal, onProgress: report }); }
     catch (error) { assertNotAborted(abortSignal); report({ charName: ch.name, status: 'failed', message: error.message }); return { ch: { ...ch, _enrichmentError: error.message }, merged: null, status: 'failed' }; }
   });
-  const results = await _runWithConcurrency(tasks, concurrency, abortSignal);
+  const results = await runLimited(tasks, concurrency, abortSignal);
 
   // 5. Build enriched array preserving order
   const enriched = [];

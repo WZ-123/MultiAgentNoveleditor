@@ -152,23 +152,6 @@ function outlineChapterPath(novelDir, volIdx, secIdx, chIdx) {
   return path.join(novelDir, 'outlines', `volume-${_pad(volIdx)}`, `section-${_pad(secIdx)}`, `chapter-${_pad(chIdx)}.md`);
 }
 
-/**
- * @param {string} novelDir
- * @param {number} volIdx
- */
-function outlineVolumeDir(novelDir, volIdx) {
-  return path.join(novelDir, 'outlines', `volume-${_pad(volIdx)}`);
-}
-
-/**
- * @param {string} novelDir
- * @param {number} volIdx
- * @param {number} secIdx
- */
-function outlineSectionDir(novelDir, volIdx, secIdx) {
-  return path.join(novelDir, 'outlines', `volume-${_pad(volIdx)}`, `section-${_pad(secIdx)}`);
-}
-
 function skillContentPath(id) {
   const root = paths().skills;
   return path.join(root, `${id.replace(/[^\w.\-]/g, '_')}.md`);
@@ -190,8 +173,6 @@ module.exports = {
   outlineVolumePath,
   outlineSectionPath,
   outlineChapterPath,
-  outlineVolumeDir,
-  outlineSectionDir,
   skillContentPath,
   _pad,
   APP_NAME,

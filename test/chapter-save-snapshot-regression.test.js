@@ -162,6 +162,88 @@ async function runChapterSaveSnapshotRegressionTest() {
     assert.equal((await novelData.listChapterRevisions(novel.dir, name)).length, 2);
     pass('CSS1_ipc_save_is_atomic_with_revision', 'index failure preserves bytes/revisions/snapshots and the identical request retries successfully with canonical metadata');
 
+    const other = await novelData.createChapterRevision(novel.dir, 'chapter-002.md', '另一章正文');
+    const first = saved.revision;
+    const index = snapshotDir + '.jsonl';
+    const originalIndex = await fs.readFile(index, 'utf8');
+    const originalChapter = await fs.readFile(chapterFile);
+    const originalSnapshots = await listSnapshots();
+    const snapshot = path.join(snapshotDir, first.snapshotFile);
+    const otherFile = path.join(path.dirname(snapshotDir), other.chapterName, other.snapshotFile);
+    const preview = () => novelData.readChapterRevision(novel.dir, name, first.id);
+    const badRows = [
+      { ...first, chapterName: other.chapterName },
+      { ...first, snapshotFile: '../' + other.chapterName + '/' + other.snapshotFile },
+      { ...first, snapshotFile: enabled.value.revision.snapshotFile },
+    ];
+    const invalid = badRows.map(row => JSON.stringify(row));
+    invalid.push(originalIndex + JSON.stringify(first), originalIndex + '{broken', originalIndex + 'null');
+    for (const text of invalid) {
+      await fs.writeFile(index, text);
+      await assert.rejects(preview, { code: 'invalid_revision_index' });
+      await assert.rejects(novelData.listChapterRevisions(novel.dir, name), { code: 'invalid_revision_index' });
+      await assert.rejects(novelData.saveChapterWithRevision(novel.dir, name, '不应保存', {}, { createRevision: true }), { code: 'invalid_revision_index' });
+      await assert.rejects(novelData.deleteChapter(novel.dir, name, { confirmed: true }), { code: 'invalid_revision_index' });
+      assert.equal(await fs.readFile(index, 'utf8'), text);
+      assert.deepEqual(await fs.readFile(chapterFile), originalChapter);
+      assert.deepEqual(await listSnapshots(), originalSnapshots);
+    }
+    await fs.writeFile(index, originalIndex);
+    pass('CSS3_invalid_revision_index', 'foreign chapter, redirected filename, duplicate id and malformed rows block reads and roll back saves and deletes');
+
+    const bytes = await fs.readFile(snapshot);
+    await fs.unlink(snapshot);
+    await fs.symlink(otherFile, snapshot);
+    await assert.rejects(preview, { code: 'invalid_resource_name' });
+    await fs.unlink(snapshot);
+    await fs.link(otherFile, snapshot);
+    await assert.rejects(preview, { code: 'invalid_resource_name' });
+    await fs.unlink(snapshot);
+    await fs.writeFile(snapshot, bytes);
+    const baseline = await preview();
+    assert.equal(baseline.previewHash, first.snapshotHash);
+    await fs.writeFile(snapshot, '替换后的快照');
+    await assert.rejects(preview, { code: 'revision_snapshot_mismatch' });
+    await assert.rejects(novelData.restoreChapterRevision(novel.dir, name, first.id, {
+      previewHash: baseline.previewHash, targetHash: baseline.targetHash, baseContent: '启用快照保存',
+    }), { code: 'revision_snapshot_mismatch' });
+    assert.deepEqual(await fs.readFile(chapterFile), originalChapter);
+    await fs.writeFile(snapshot, bytes);
+    await fs.unlink(index);
+    await fs.symlink(path.join(path.dirname(snapshotDir), other.chapterName + '.jsonl'), index);
+    await assert.rejects(preview, { code: 'invalid_resource_name' });
+    await fs.unlink(index);
+    pass('CSS4_revision_files', 'linked files and modified snapshots cannot substitute revision bytes');
+
+    const legacy = JSON.stringify({ id: first.id, snapshotFile: first.snapshotFile, extension: '保留' });
+    await fs.writeFile(index, legacy);
+    assert.equal((await preview()).previewHash, baseline.previewHash);
+    const added = await novelData.createChapterRevision(novel.dir, name, '继续保存');
+    assert.ok((await fs.readFile(index, 'utf8')).startsWith(legacy + '\n'));
+    assert.deepEqual((await novelData.listChapterRevisions(novel.dir, name)).map(row => row.id), [added.id, first.id]);
+    assert.equal((await preview()).content, '用户新正文');
+    pass('CSS5_legacy_revision', 'a legacy index without chapterName, hash or trailing newline stays readable and appends without rewriting old fields');
+
+    const getTime = Date.prototype.getTime;
+    const random = Math.random;
+    const previousIndex = await fs.readFile(index);
+    await transaction.exclusive(novel.dir, async () => {
+      try {
+        Date.prototype.getTime = () => 1700000000000;
+        Math.random = () => 0.5;
+        const collision = await novelData.createChapterRevision(novel.dir, name, '固定编号的旧快照');
+        await assert.rejects(novelData.createChapterRevision(novel.dir, name, '不可覆盖'), { code: 'resource_name_conflict' });
+        assert.equal((await novelData.readChapterRevision(novel.dir, name, collision.id)).content, '固定编号的旧快照');
+        await fs.writeFile(index, previousIndex);
+        await assert.rejects(novelData.createChapterRevision(novel.dir, name, '不可覆盖孤立文件'), { code: 'resource_name_conflict' });
+        assert.deepEqual(await fs.readFile(index), previousIndex);
+      } finally {
+        Date.prototype.getTime = getTime;
+        Math.random = random;
+      }
+    });
+    pass('CSS6_revision_collision', 'an existing identifier or unindexed snapshot cannot be overwritten');
+
     const appCode = await fs.readFile(path.join(ROOT, 'src/App.jsx'), 'utf8');
     assert.ok(appCode.includes('const applySavedChapterSnapshot = useCallback('));
     assert.match(appCode, /const saved = await window\.mana\.novel\.saveChapter\(\s*novelId,\s*name,\s*content,\s*\{ title: chapTitle \}/u);

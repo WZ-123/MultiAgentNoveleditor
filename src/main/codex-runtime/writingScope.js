@@ -42,7 +42,8 @@ async function bindCandidateScope(entry,constraints,{participantCharacterRefs,re
   const next=normalizeTaskConstraints(constraints);
   if(participantCharacterRefs!=null) {
     if(!Array.isArray(participantCharacterRefs)||!participantCharacterRefs.length||new Set(participantCharacterRefs).size!==participantCharacterRefs.length)throw contractError('参与角色必须是非空、无重复的 character 资源ID数组','invalid_participant_scope');
-    const known=new Set((await listResourceDescriptors(entry)).filter(item=>item.kind==='character').map(item=>item.resourceRef));
+    const characters = await listResourceDescriptors(entry, { kinds: ['character'] });
+    const known = new Set(characters.map(item => item.resourceRef));
     for(const ref of participantCharacterRefs)if(parseResourceRef(ref).kind!=='character'||!known.has(ref))throw contractError(`当前小说不存在参与角色：${ref}`,'invalid_participant_scope');
     if((next.participantScopeFixed||next.memoryScopeBound&&next.participantCharacterRefs.length)&&!sameSet(next.participantCharacterRefs,participantCharacterRefs))throw contractError('本任务参与角色范围已经绑定，不能静默更换或缩小；请发起新任务变更范围。','task_scope_changed');
     const count=participantCountConstraint(next);

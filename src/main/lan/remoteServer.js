@@ -9,19 +9,24 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
 const appConfig = require('../store/appConfig');
+const { createSerialQueue } = require('../store/serialQueue');
 const { paths } = require('../store/paths');
 const novelsStore = require('../store/novels');
 const clientEvents = require('../events/clientEvents');
 const ipcBridge = require('./ipcBridge');
+const { createManaApi } = require('../../../preload');
 const { getRendererDevOrigin } = require('./rendererDevOrigin');
 
-const DEFAULT_PORT = 8788;
+const { DEFAULT_PORT } = require('../../domain/lanPort.mjs');
 const COOKIE_NAME = 'mana_lan_token';
 const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7;
 const PROGRESS_CONTENT_TYPE = 'application/x-ndjson';
 const PROGRESS_CHANNELS = new Set(['mana:import:resume', 'mana:novel:enrichCharacters']);
 
 let server = null;
+const lifecycle = createSerialQueue();
+let serverHost = null;
+const eventStreams = new Set();
 let serverPort = DEFAULT_PORT;
 let accessCode = generateAccessCode();
 let sessionToken = generateToken();
@@ -219,45 +224,7 @@ function isPathInside(childPath, parentPath) {
   return child === parent || child.startsWith(parent + path.sep);
 }
 
-// Files that hold credentials or license material. They stay readable by the
-// desktop main process but must never be reachable through the fs IPC bridge
-// (LAN or renderer), which only offers redacted APIs for them.
-function protectedFiles() {
-  return [
-    path.resolve(paths().secrets),
-    path.resolve(path.join(paths().root, 'providers.json')),
-  ];
-}
-
-async function protectedPathSet() {
-  const set = new Set(protectedFiles());
-  for (const candidate of [...set]) {
-    try { set.add(await fsp.realpath(candidate)); } catch { /* not present */ }
-  }
-  return set;
-}
-
-// Resolve symlinks along the existing prefix of target so a symlink inside an
-// allowed root cannot escape it (e.g. a synced folder or an imported project
-// directory pointing at arbitrary host paths).
-async function resolveRealPath(target) {
-  let current = target;
-  const tail = [];
-  for (;;) {
-    try {
-      const real = await fsp.realpath(current);
-      let result = real;
-      for (let i = tail.length - 1; i >= 0; i -= 1) result = path.join(result, tail[i]);
-      return result;
-    } catch (err) {
-      if (err?.code !== 'ENOENT') return target;
-      const parent = path.dirname(current);
-      if (parent === current) return target;
-      tail.push(path.basename(current));
-      current = parent;
-    }
-  }
-}
+const { isProtectedFile, resolveRealPath } = require('../ipc/fileAccess');
 
 async function realRoots(roots) {
   const resolved = [...roots];
@@ -276,13 +243,12 @@ async function assertAllowedPath(rawPath) {
   if (!roots.some((root) => isPathInside(target, root))) {
     throw new Error('LAN remote file access is limited to app data and registered novel folders');
   }
-  const realTarget = await resolveRealPath(target);
+  const realTarget = await resolveRealPath(target).catch(() => target);
   const candidates = await realRoots(roots);
   if (!candidates.some((root) => isPathInside(realTarget, root))) {
     throw new Error('LAN remote file access is limited to app data and registered novel folders');
   }
-  const protectedSet = await protectedPathSet();
-  if (protectedSet.has(target) || protectedSet.has(realTarget)) {
+  if (await isProtectedFile(target, realTarget)) {
     throw new Error('This file is managed by the desktop app and is not available to remote clients');
   }
 }
@@ -388,17 +354,8 @@ function bridgeScript() {
     if (!res.ok) {
       throw new Error(data?.error || ('LAN RPC failed: ' + res.status));
     }
-    if (data && typeof data === 'object' && 'ok' in data) {
-      if (data.ok) return data.value;
-      const err = new Error(data.error || 'IPC error');
-      if (data.errorCode || data.code) err.code = data.errorCode || data.code;
-      if (data.details) err.details = data.details;
-      throw err;
-    }
     return data;
   }
-
-  const invoke = rpc;
 
   function localOnly() {
     return Promise.reject(new Error('此操作需要在 Mac 本机窗口完成'));
@@ -409,8 +366,10 @@ function bridgeScript() {
 
   function ensureEvents() {
     if (eventSource) return;
-    eventSource = new EventSource('/api/events');
-    eventSource.onmessage = (event) => {
+    const source = new EventSource('/api/events');
+    eventSource = source;
+    source.onmessage = (event) => {
+      if (source !== eventSource) return;
       if (!event.data || event.data === ':heartbeat') return;
       let packet = null;
       try { packet = JSON.parse(event.data); } catch { return; }
@@ -420,11 +379,10 @@ function bridgeScript() {
         try { handler(packet.payload); } catch (err) { console.error('[lanRemote] event handler failed', err); }
       }
     };
-    eventSource.onerror = () => {
-      if (eventSource) {
-        eventSource.close();
-        eventSource = null;
-      }
+    source.onerror = () => {
+      if (source !== eventSource) return;
+      source.close();
+      eventSource = null;
       setTimeout(() => {
         if (eventListeners.size > 0) ensureEvents();
       }, 1500);
@@ -447,239 +405,14 @@ function bridgeScript() {
     };
   }
 
-  const fs = {
-    readFile: (filePath, encoding) => invoke('mana:fs:readFile', { filePath, encoding }),
-    writeFile: (filePath, content, encoding) => invoke('mana:fs:writeFile', { filePath, content, encoding }),
-    readJson: (filePath, fallback) => invoke('mana:fs:readJson', { filePath, fallback }),
-    writeJson: (filePath, data) => invoke('mana:fs:writeJson', { filePath, data }),
-    appendJsonl: (filePath, line) => invoke('mana:fs:appendJsonl', { filePath, line }),
-    listDir: (dir) => invoke('mana:fs:listDir', { dir }),
-    ensureDir: (dir) => invoke('mana:fs:ensureDir', { dir }),
-    pathExists: (p) => invoke('mana:fs:pathExists', { path: p }),
-    deleteFile: (filePath) => invoke('mana:fs:deleteFile', { filePath }),
-    pickDirectory: localOnly,
-    pickFile: localOnly,
-  };
-
-  const config = {
-    getApp: () => invoke('mana:config:getApp'),
-    setApp: (patch) => invoke('mana:config:setApp', { patch }),
-    setSecret: (id, value) => invoke('mana:config:setSecret', { id, value }),
-    deleteSecret: (id) => invoke('mana:config:deleteSecret', { id }),
-    listSecretIds: () => invoke('mana:config:listSecretIds'),
-    secretsAvailable: () => invoke('mana:config:secretsAvailable'),
-    listSkills: () => invoke('mana:config:listSkills'),
-    getSkill: (id) => invoke('mana:config:getSkill', { id }),
-    saveSkill: (skill) => invoke('mana:config:saveSkill', { skill }),
-    deleteSkill: (id) => invoke('mana:config:deleteSkill', { id }),
-    setSkillEnabled: (id, enabled) => invoke('mana:config:setSkillEnabled', { id, enabled }),
-    exportSkill: (id) => invoke('mana:config:exportSkill', { id }),
-    importSkill: (bundle) => invoke('mana:config:importSkill', { bundle }),
-  };
-
-  const codex = {
-    status: () => invoke('mana:codex:status'),
-    accountStatus: (payload) => invoke('mana:codex:accountStatus', payload || {}),
-    accountLogin: (mode) => invoke('mana:codex:accountLogin', { mode }),
-    accountCancel: (loginId) => invoke('mana:codex:accountCancel', { loginId }),
-    accountLogout: () => invoke('mana:codex:accountLogout'),
-    accountRateLimits: () => invoke('mana:codex:accountRateLimits'),
-    refreshSubscriptionModels: (expectedRevision) => invoke('mana:codex:refreshSubscriptionModels', { expectedRevision }),
-    startTurn: (payload) => invoke('mana:codex:startTurn', payload || {}),
-    getWritingAuthorization: (novelId) => invoke('mana:codex:getWritingAuthorization', { novelId }),
-    setWritingAuthorization: (novelId, mode) => invoke('mana:codex:setWritingAuthorization', { novelId, mode }),
-    revokeWritingAuthorization: (novelId) => invoke('mana:codex:revokeWritingAuthorization', { novelId }),
-    getWritingProgress: (novelId, conversationId) => invoke('mana:codex:getWritingProgress', { novelId, conversationId }),
-    getConversationState: (payload) => invoke('mana:codex:getConversationState', payload || {}),
-    getRunState: (payload) => invoke('mana:codex:getRunState', payload || {}),
-    getRoleplayRecord: payload => invoke('mana:codex:getRoleplayRecord', payload || {}),
-    setExecutionMode: payload => invoke('mana:codex:setExecutionMode', payload || {}),
-    resolveChatContext: payload => invoke('mana:codex:resolveChatContext', payload || {}),
-    getResourceContext: (payload) => invoke('mana:codex:getResourceContext', payload || {}),
-    interrupt: (payload) => invoke('mana:codex:interrupt', payload || {}),
-    resolveConfirmation: (payload) => invoke('mana:codex:resolveConfirmation', payload || {}),
-    onEvent: (handler) => onChannel('mana:codex:event', handler),
-  };
-
-  const novel = {
-    list: () => invoke('mana:novel:list'),
-    create: localOnly,
-    open: (id) => invoke('mana:novel:open', { id }),
-    close: () => invoke('mana:novel:close'),
-    active: () => invoke('mana:novel:active'),
-    saveMeta: (id, patch) => invoke('mana:novel:saveMeta', { id, patch }),
-    importExisting: localOnly,
-    remove: (id) => invoke('mana:novel:remove', { id }),
-    listChapters: (id) => invoke('mana:novel:listChapters', { id }),
-    listChapterMetas: (id) => invoke('mana:novel:listChapterMetas', { id }),
-    importLegacy: (request) => invoke('mana:novel:importLegacy', request),
-    readChapter: (id, name) => invoke('mana:novel:readChapter', { id, name }),
-    readChapterSnapshot: (id, name) => invoke('mana:novel:readChapterSnapshot', { id, name }),
-    saveChapter: (id, name, content, metadata, options) => invoke('mana:novel:saveChapter', { id, name, content, metadata, options }),
-    deleteChapter: (id, name, options) => invoke('mana:novel:deleteChapter', { id, name, options }),
-    deleteStructure: (id, request) => invoke('mana:novel:deleteStructure', { id, request }),
-    listChapterRevisions: (id, name) => invoke('mana:novel:listChapterRevisions', { id, name }),
-    readChapterRevision: (id, name, revisionId) => invoke('mana:novel:readChapterRevision', { id, name, revisionId }),
-    restoreChapterRevision: (id, name, revisionId, options) => invoke('mana:novel:restoreChapterRevision', { id, name, revisionId, options }),
-    readChapterMeta: (id, name) => invoke('mana:novel:readChapterMeta', { id, name }),
-    computeChapterDisplayName: (id, seq, title) => invoke('mana:novel:computeChapterDisplayName', { id, seq, title }),
-    computeNextInsertName: (id, afterFileName) => invoke('mana:novel:computeNextInsertName', { id, afterFileName }),
-    getChapterNaming: (id) => invoke('mana:novel:getChapterNaming', { id }),
-    setChapterNaming: (id, rule, separator) => invoke('mana:novel:setChapterNaming', { id, rule, separator }),
-    nextChapterName: (id) => invoke('mana:novel:nextChapterName', { id }),
-    onChapterChanged: (callback) => onChannel('mana:chapter:changed', callback),
-    onActiveChanged: (callback) => onChannel('mana:novel:activeChanged', callback),
-    listCharacters: (id) => invoke('mana:novel:listCharacters', { id }),
-    readCharacter: (id, charId) => invoke('mana:novel:readCharacter', { id, charId }),
-    writeCharacter: (id, character, options) => invoke('mana:novel:writeCharacter', { id, character, options }),
-    deleteCharacter: (id, charId) => invoke('mana:novel:deleteCharacter', { id, charId }),
-    listAssets: (id) => invoke('mana:novel:listAssets', { id }),
-    readAsset: (id, assetId) => invoke('mana:novel:readAsset', { id, assetId }),
-    upsertAsset: (id, asset) => invoke('mana:novel:upsertAsset', { id, asset }),
-    deleteAsset: (id, assetId) => invoke('mana:novel:deleteAsset', { id, assetId }),
-    grantAsset: (id, payload) => invoke('mana:novel:grantAsset', { id, payload }),
-    revokeAsset: (id, payload) => invoke('mana:novel:revokeAsset', { id, payload }),
-    applyAssetPatch: (id, patch) => invoke('mana:novel:applyAssetPatch', { id, patch }),
-    auditAssets: (id) => invoke('mana:novel:auditAssets', { id }),
-    listTimeline: (id) => invoke('mana:novel:listTimeline', { id }),
-    appendTimeline: (id, event) => invoke('mana:novel:appendTimeline', { id, event }),
-    commitManualDraft: (id, draft) => invoke('mana:novel:commitManualDraft', { id, draft }),
-    replaceTimeline: (id, events) => invoke('mana:novel:replaceTimeline', { id, events }),
-    readWorld: (id) => invoke('mana:novel:readWorld', { id }),
-    writeWorld: (id, world) => invoke('mana:novel:writeWorld', { id, world }),
-    readStyleMemory: (id) => invoke('mana:novel:readStyleMemory', { id }),
-    writeStyleMemory: (id, text) => invoke('mana:novel:writeStyleMemory', { id, text }),
-    enrichCharacters: (id, fanworkName, characterIds, runId, onProgress) => invoke('mana:novel:enrichCharacters', { id, fanworkName, characterIds, runId }, onProgress),
-    cancelEnrichment: (id, runId) => invoke('mana:novel:cancelEnrichment', { id, runId }),
-    listReview: (id) => invoke('mana:novel:listReview', { id }),
-    getReview: (id, reviewId) => invoke('mana:novel:getReview', { id, reviewId }),
-    decideReview: (id, reviewId, decisions) => invoke('mana:novel:decideReview', { id, reviewId, decisions }),
-    finishReview: (id, reviewId, approved) => invoke('mana:novel:finishReview', { id, reviewId, approved }),
-  styleRegenerationState: (id) => invoke('mana:novel:styleRegenerationState', { id }),
-  styleSamplePreview: (id, options = {}) => invoke('mana:novel:styleSamplePreview', { id, options }),
-  onStyleRegeneration: (callback) => onChannel('mana:novel:styleRegeneration', callback),
-  regenerateStyle: (id, options = {}) => invoke('mana:novel:regenerateStyle', { id, options }),
-  regenerateCharacters: (id, confirmed, review = {}) => invoke('mana:novel:regenerateCharacters', { id, confirmed, ...review }),
-    search: (id, query, options) => invoke('mana:novel:search', { id, query, options }),
-  };
-
-  const modelConfig = {
-    snapshot: () => invoke('mana:modelConfig:snapshot'),
-  startSetup: (payload) => invoke('mana:modelConfig:startSetup', payload),
-  querySetup: (id) => invoke('mana:modelConfig:querySetup', { id }),
-  retrySetup: (payload) => invoke('mana:modelConfig:retrySetup', payload),
-  cancelSetup: (id) => invoke('mana:modelConfig:cancelSetup', { id }),
-  discardSetup: (id) => invoke('mana:modelConfig:discardSetup', { id }),
-  onSetupProgress: (handler) => onChannel('mana:modelConfig:setupProgress', handler),
-  onChanged: (handler) => onChannel('mana:modelConfig:changed', handler),
-
-    saveCredential: (credential, expectedRevision) => invoke('mana:modelConfig:saveCredential', { credential, expectedRevision }),
-    deleteCredential: (id, expectedRevision) => invoke('mana:modelConfig:deleteCredential', { id, expectedRevision }),
-    previewConnection: (payload) => invoke('mana:modelConfig:previewConnection', payload),
-    discoverConnection: (payload) => invoke('mana:modelConfig:discoverConnection', payload),
-    saveConnection: (connection, expectedRevision) => invoke('mana:modelConfig:saveConnection', { connection, expectedRevision }),
-    saveRoleplaySettings: (payload) => invoke('mana:modelConfig:saveRoleplaySettings', payload),
-    deleteConnection: (id, expectedRevision) => invoke('mana:modelConfig:deleteConnection', { id, expectedRevision }),
-    verifyModel: (payload) => invoke('mana:modelConfig:verifyModel', payload),
-    setActive: (connectionId, modelId, reasoningEffort, expectedRevision, interruptActive = false) => invoke('mana:modelConfig:setActive', { connectionId, modelId, reasoningEffort, expectedRevision, interruptActive }),
-  };
-
-  const chatHistory = {
-    onChanged: (handler) => onChannel('chatHistory:changed', handler),
-    listThreads: (novelId) => invoke('mana:chatHistory:listThreads', { novelId }),
-    createThread: (payload) => invoke('mana:chatHistory:createThread', payload || {}),
-    getThread: (threadId) => invoke('mana:chatHistory:getThread', { threadId }),
-    deleteThread: (threadId) => invoke('mana:chatHistory:deleteThread', { threadId }),
-    renameThread: (threadId, title) => invoke('mana:chatHistory:renameThread', { threadId, title }),
-    appendMessage: (threadId, message) => invoke('mana:chatHistory:appendMessage', { threadId, message }),
-    editMessage: (threadId, messageId, text, options) => invoke('mana:chatHistory:editMessage', { threadId, messageId, text, options }),
-    selectBranch: (threadId, messageId, options) => invoke('mana:chatHistory:selectBranch', { threadId, messageId, options }),
-    deleteReply: (threadId, messageId, scope, options) => invoke('mana:chatHistory:deleteReply', { threadId, messageId, scope, options }),
-    undoDelete: (threadId, operationId, options) => invoke('mana:chatHistory:undoDelete', { threadId, operationId, options }),
-    revertToNode: (threadId, messageId) => invoke('mana:chatHistory:revertToNode', { threadId, messageId }),
-    getStorageStats: () => invoke('mana:chatHistory:getStorageStats'),
-    enforceQuota: (maxBytes) => invoke('mana:chatHistory:enforceQuota', { maxBytes }),
-  };
-
-  const offlineLog = {
-    appendEntry: (entry) => invoke('mana:offlineLog:appendEntry', entry || {}),
-    listUnsynced: (novelId) => invoke('mana:offlineLog:listUnsynced', { novelId }),
-    listUnsyncedByType: (novelId) => invoke('mana:offlineLog:listUnsyncedByType', { novelId }),
-    syncEntry: (novelId, entryId) => invoke('mana:offlineLog:syncEntry', { novelId, entryId }),
-    markSynced: (entryIds) => invoke('mana:offlineLog:markSynced', { entryIds }),
-    discardUnsynced: (novelId) => invoke('mana:offlineLog:discardUnsynced', { novelId }),
-    getStorageStats: () => invoke('mana:offlineLog:getStorageStats'),
-    enforceQuota: (maxBytes) => invoke('mana:offlineLog:enforceQuota', { maxBytes }),
-  };
-
-  const importBridge = {
-    scanExisting: (novelId, options = {}) => invoke('mana:import:scanExisting', { novelId, options }),
-    pickFiles: localOnly,
-    parseFiles: localOnly,
-    checkDuplicate: localOnly,
-    createStaging: (payload) => invoke('mana:import:createStaging', payload || {}),
-    start: (payload) => invoke('mana:import:start', payload || {}),
-    get: (runId) => invoke('mana:import:get', { runId }),
-    listRuns: () => invoke('mana:import:listRuns'),
-    cancel: (runId) => invoke('mana:import:cancel', { runId }),
-    resume: (runId, onProgress) => invoke('mana:import:resume', { runId }, onProgress),
-    finalize: (runId, target) => invoke('mana:import:finalize', { runId, target }),
-    getStaging: (importId) => invoke('mana:import:getStaging', { importId }),
-    listStaging: () => invoke('mana:import:listStaging'),
-    discardStaging: (importId) => invoke('mana:import:discardStaging', { importId }),
-    promoteToNovel: localOnly,
-    cleanup: () => invoke('mana:import:cleanup'),
-    analyze: (importId, options) => invoke('mana:import:analyze', { importId, retry: options?.retry === true, forceDomains:options?.forceDomains, reviewFeedback:options?.reviewFeedback }),
-    finalizeAnalysis: (importId) => invoke('mana:import:finalizeAnalysis', { importId }),
-    checkAnalysis: (importId) => invoke('mana:import:checkAnalysis', { importId }),
-    detectConflicts: (importId, novelId) => invoke('mana:import:detectConflicts', { importId, novelId }),
-    createMerge: (importId, novelId) => invoke('mana:import:createMerge', { importId, novelId }),
-    getMerge: (sessionId) => invoke('mana:import:getMerge', { sessionId }),
-    resolveConflict: (sessionId, itemId, decision, opts) => invoke('mana:import:resolveConflict', { sessionId, itemId, decision, ...opts }),
-    resolveRunConflict: (runId, itemId, decision, opts) => invoke('mana:import:resolveConflict', { runId, itemId, decision, ...(opts || {}) }),
-    resetMerge: (sessionId, itemId) => invoke('mana:import:resetMerge', { sessionId, ...(itemId !== undefined ? { itemId } : {}) }),
-    getMergeSummary: (sessionId) => invoke('mana:import:getMergeSummary', { sessionId }),
-    finalizeMerge: (sessionId) => invoke('mana:import:finalizeMerge', { sessionId }),
-    getStagingCharacters: (importId) => invoke('mana:import:getStagingCharacters', { importId }),
-    saveStagingCharacters: (importId, characters) => invoke('mana:import:saveStagingCharacters', { importId, characters }),
-    listReview: (id) => invoke('mana:import:listReview', { id }),
-    getReview: (id, reviewId) => invoke('mana:import:getReview', { id, reviewId }),
-    decideReview: (id, reviewId, decisions) => invoke('mana:import:decideReview', { id, reviewId, decisions }),
-    finishReview: (id, reviewId, approved) => invoke('mana:import:finishReview', { id, reviewId, approved }),
-    enrichStagingCharacters: (importId, workAssignments) => invoke('mana:import:enrichStagingCharacters', { importId, workAssignments }),
-    aiMerge: (leftContent, rightContent, conflictType, userNote) => invoke('mana:import:aiMerge', { leftContent, rightContent, conflictType, userNote }),
-  };
-
-  window.mana = {
-    ipcVersion: () => 1,
-    isLanRemote: true,
-    fs,
-    config,
-    codex,
-    novel,
-    modelConfig,
-    chatHistory,
-    offlineLog,
-    feedback: {
-      submit: (payload, options) => invoke('mana:feedback:submit', { payload: payload || {}, options: options || {} }),
-      getRecord: (feedbackId) => invoke('mana:feedback:getRecord', { feedbackId }),
-      listOutbox: () => invoke('mana:feedback:listOutbox'),
-      retrySync: (feedbackId) => invoke('mana:feedback:retrySync', { feedbackId }),
-    },
-    networkStatus: {
-      set: (status) => invoke('mana:networkStatus:set', { status }),
-    },
+  window.mana = (${createManaApi.toString()})({
+    request: rpc,
+    onChannel,
+    localOnly,
     prompt: {
       show: (message, defaultValue) => Promise.resolve(window.prompt(message, defaultValue ?? '')),
     },
-    import: importBridge,
-    updater: {
-      checkNow: () => invoke('mana:updater:checkNow'),
-    },
-    lanRemote: {
-      getStatus: () => invoke('mana:lan:getStatus'),
-    },
-  };
+  });
 })();
 `;
 }
@@ -893,7 +626,7 @@ async function handleRpc(req, res) {
   sendJson(res, 200, sanitizeRpcResultForLan(channel, result));
 }
 
-function handleEvents(req, res) {
+function handleEvents(res) {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-store',
@@ -907,10 +640,19 @@ function handleEvents(req, res) {
   const heartbeat = setInterval(() => {
     res.write(':heartbeat\n\n');
   }, 25000);
-  req.on('close', () => {
+  function close() {
+    if (!eventStreams.delete(close)) return;
     clearInterval(heartbeat);
     unsubscribe();
-  });
+    if (res.writableNeedDrain) res.destroy();
+    else if (!res.destroyed) res.end();
+  }
+  eventStreams.add(close);
+  res.once('close', close);
+}
+
+function closeEventStreams() {
+  for (const close of eventStreams) close();
 }
 
 async function handleRequest(req, res) {
@@ -957,7 +699,7 @@ async function handleRequest(req, res) {
         sendJson(res, 401, { ok: false, error: 'Unauthorized' });
         return;
       }
-      handleEvents(req, res);
+      handleEvents(res);
       return;
     }
 
@@ -983,44 +725,54 @@ async function handleRequest(req, res) {
   }
 }
 
-async function start(options = {}) {
+function start(options = {}) {
   const port = Number(options.port ?? DEFAULT_PORT);
-  if (server && serverPort === port) return getStatus();
-  if (server) await stop();
-  serverPort = port;
-  sessionToken = generateToken();
-  accessCode = generateAccessCode();
-  server = http.createServer((req, res) => {
-    handleRequest(req, res).catch((err) => {
-      sendJson(res, 500, { ok: false, error: err?.message || String(err) });
+  const host = options.host || '0.0.0.0';
+  return lifecycle.run(async () => {
+    if (server && serverPort === port && serverHost === host) return getStatus();
+    if (server) await closeServer();
+    const next = http.createServer((req, res) => {
+      if (server !== next) {
+        send(res, 503, 'Service unavailable', { Connection: 'close' });
+        return;
+      }
+      // A request accepted before shutdown may still need to commit its result.
+      res.once('finish', () => {
+        if (server !== next) next.closeIdleConnections();
+      });
+      handleRequest(req, res).catch((err) => {
+        sendJson(res, 500, { ok: false, error: err?.message || String(err) });
+      });
     });
-  });
-  try {
     await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(serverPort, options.host || '0.0.0.0', () => {
-        server.off('error', reject);
-        const address = server.address();
-        if (address && typeof address === 'object' && address.port) {
-          serverPort = address.port;
-        }
+      next.once('error', reject);
+      next.listen(port, host, () => {
+        next.off('error', reject);
         resolve();
       });
     });
-  } catch (err) {
-    server = null;
-    throw err;
-  }
-  console.log(`[lanRemote] listening on http://${options.host || '0.0.0.0'}:${serverPort}`);
-  return getStatus();
+    server = next;
+    serverHost = host;
+    serverPort = next.address().port;
+    console.log(`[lanRemote] listening on http://${host}:${serverPort}`);
+    return rotateCode();
+  });
 }
 
-async function stop() {
-  if (!server) return getStatus();
+async function closeServer() {
+  if (!server) return;
   const closing = server;
   server = null;
-  await new Promise((resolve) => closing.close(() => resolve()));
-  return getStatus();
+  serverHost = null;
+  closeEventStreams();
+  await new Promise(resolve => closing.close(resolve));
+}
+
+function stop() {
+  return lifecycle.run(async () => {
+    await closeServer();
+    return getStatus();
+  });
 }
 
 async function applyConfig(config = {}) {
@@ -1040,6 +792,7 @@ async function syncFromAppConfig() {
 function rotateCode() {
   accessCode = generateAccessCode();
   sessionToken = generateToken();
+  closeEventStreams();
   return getStatus();
 }
 

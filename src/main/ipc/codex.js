@@ -1,17 +1,10 @@
 'use strict';
 
-const { ipcMain, shell, webContents } = require('electron');
+const { ipcMain, shell } = require('electron');
 const { getCodexSessionService } = require('../codex-runtime');
 const clientEvents = require('../events/clientEvents');
 
 let registered = false;
-
-function broadcast(channel, payload) {
-  clientEvents.emit(channel, payload);
-  for (const contents of webContents.getAllWebContents()) {
-    if (!contents.isDestroyed()) contents.send(channel, payload);
-  }
-}
 
 function safe(handler) {
   return async (_event, payload) => {
@@ -34,17 +27,7 @@ function registerCodexIpc() {
   if (registered) return;
   registered = true;
   const service = getCodexSessionService();
-  service.on('event', (payload) => {
-    broadcast('mana:codex:event', payload);
-    for (const resource of payload.committedResources || []) {
-      if (!resource.resourceRef.startsWith('chapter:')) continue;
-      broadcast('mana:chapter:changed', {
-        novelId: payload.novelId,
-        name: resource.resourceRef.slice('chapter:'.length),
-        action: resource.mode === 'delete' ? 'delete' : 'update',
-      });
-    }
-  });
+  service.on('event', clientEvents.emitCodexEvent);
   ipcMain.handle('mana:codex:status', safe(() => service.status()));
   ipcMain.handle('mana:codex:accountStatus', safe((payload) => service.accountStatus(payload)));
   ipcMain.handle('mana:codex:accountLogin', safe(async (payload) => {
@@ -66,7 +49,7 @@ function registerCodexIpc() {
   ipcMain.handle('mana:codex:accountRateLimits', safe(() => service.accountRateLimits()));
   ipcMain.handle('mana:codex:refreshSubscriptionModels', safe(async (payload) => {
     const result = await service.refreshSubscriptionModels(payload);
-    broadcast('mana:modelConfig:changed', { action: 'codex-subscription-models', changedAt: Date.now() });
+    clientEvents.emitModelConfigChanged('codex-subscription-models');
     return result;
   }));
   ipcMain.handle('mana:codex:resolveChatContext', safe(require('../codex-runtime/chatTaskContext').resolveChatContext));

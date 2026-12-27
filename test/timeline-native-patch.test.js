@@ -36,5 +36,48 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),os=req
  assert(reviewed.structuredContent.candidateReview,'non-chapter native candidates receive independent review before an applicable patch');
  assert(reviewed.structuredContent.candidateReview.dependencies.some(d=>d.resourceRef==='timeline:all'&&d.hash===collection.sourceHash),'omitted projection remains a checked version dependency');
  assert.equal((await readResource(entry,current.resourceRef)).sourceHash,current.sourceHash,'review never approves or saves the candidate');
+ await checkRefresh(entry, workspace);
  console.log('timeline-native-patch: approved event/whole changes, sibling preservation, alias add/remove, readback and overlap guards passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+async function checkRefresh(entry, workspace) {
+  const { refreshTimelineMirrors, collectNativeNovelChanges } = require('../src/main/codex-runtime/nativeNovelWorkspace');
+  const { readResource } = require('../src/main/mcp/novelResources');
+  const formal = require('../src/main/store/paths').novelPaths(entry.dir).timelineEvents;
+  const mirror = name => path.join(workspace.root, 'timeline', name + '.json');
+  const rows = Array.from({length: 32}, (_, id) => ({ id, title: '事件' + id }));
+  rows.push({ id: '0', title: '同编号第二项' }, { summary: '旧记录' });
+  await fs.writeFile(formal, rows.map(row => JSON.stringify(row)).join('\n'));
+  const read = fs.readFile;
+  let reads = 0;
+  fs.readFile = async (file, ...args) => {
+    if (file === formal) reads++;
+    return read(file, ...args);
+  };
+  try {
+    await refreshTimelineMirrors(entry, workspace, ['timeline:all']);
+  } finally {
+    fs.readFile = read;
+  }
+  assert.equal(reads, 1, 'refresh projects all event mirrors from one strict read');
+  const first = await readResource(entry, 'timeline:event:0');
+  assert.equal(await read(mirror('event-0'), 'utf8'), first.content);
+  assert.equal(workspace.snapshots.get(first.resourceRef).sourceHash, first.sourceHash);
+
+  const before = new Map(workspace.snapshots);
+  await fs.writeFile(formal, JSON.stringify(rows[0]) + '\n{');
+  await assert.rejects(refreshTimelineMirrors(entry, workspace, ['timeline:event:0']), {
+    code: 'timeline_corrupt', line: 2, details: { stage: 'workspace_refresh' }, message: /已保存/,
+  });
+  assert.deepEqual(workspace.snapshots, before);
+  assert.deepEqual(await collectNativeNovelChanges(workspace), []);
+
+  await fs.writeFile(mirror('event-1'), '未批准');
+  await fs.writeFile(formal, JSON.stringify(rows[0]));
+  await refreshTimelineMirrors(entry, workspace, ['timeline:event:0']);
+  assert.equal(await read(mirror('events'), 'utf8'), (await readResource(entry, 'timeline:all')).content);
+  assert.equal(await read(mirror('event-1'), 'utf8'), '未批准');
+  assert.deepEqual(workspace.snapshots.get('timeline:event:1'), before.get('timeline:event:1'));
+  assert.deepEqual((await collectNativeNovelChanges(workspace)).map(change => change.resourceRef), ['timeline:event:1']);
+  await assert.rejects(fs.stat(mirror('event-2')), { code: 'ENOENT' });
+}

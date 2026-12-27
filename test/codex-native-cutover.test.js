@@ -83,7 +83,7 @@ async function run() {
   }
   assert.equal((source.match(/request\('turn\/start'/gu) || []).length, 1, 'turn/start must have one application call entrance');
   assert.match(source, /model_reasoning_effort:\s*route\.reasoningEffort/u, 'verified reasoning effort must persist at thread config level for every provider sub-request');
-  assert.equal((source.match(/mana:codex:startTurn/gu) || []).length >= 2, true, 'desktop and LAN must expose the same Codex startTurn IPC');
+  await require('./lan-task-progress.test').assertStartTurnBridges();
 
   const { utf8Page, TOOLS } = require('../src/main/mcp/tools');
   const chinese = Buffer.from('甲乙丙。', 'utf8');

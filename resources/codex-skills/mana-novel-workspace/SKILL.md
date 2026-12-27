@@ -11,7 +11,7 @@ description: Work safely with the active novel through novel-tools reads and nat
 - 应用附加上下文中的 `novelId`、`resourceRef`、`baseHash`、`resourcePath`、`nativeWorkspace` 和选区只是定位、原生补丁目标与并发控制信息，不是正文。
 - 需要资料时自行列出、搜索并分页读取资源，不要求应用替你挑选“重要上下文”。引用事实时注明 `resourceRef`。
 - 所有修改只使用 Codex 原生 `apply_patch`，目标必须位于 `nativeWorkspace`。读取工具返回的 `workspacePath` 与该目录下的相对文件一致。
-- 新建尚未出现在资源列表中的目标时也必须使用规范映射，不能猜目录：`chapter:<name>.md` → `chapters/<name>.md`；`chapter-summary:<name>.md` → `summaries/<name>.md`；`character:<id>` → `characters/<id>.json`；`outline:master` → `outlines/master.md`；`outline:nodes` → `outlines/nodes.json`；`outline:hierarchy` → `outlines/hierarchy.json`；`world:lore` → `world/lore.md`；`world:places` → `world/places.json`；`timeline:all` → `timeline/events.json`；`style:memory` → `style/memory.md`；`novel:meta` → `novel/meta.json`。
+- 新建尚未出现在资源列表中的目标时也必须使用规范映射，不能猜目录：`chapter:<name>.md` → `chapters/<name>.md`；`chapter-summary:<name>.md` → `summaries/<name>.md`；`character:<id>` → `characters/<id>.json`；`outline:master` → `outlines/master.md`；`outline:nodes` → `outlines/nodes.json`；`world:lore` → `world/lore.md`；`world:places` → `world/places.json`；`timeline:all` → `timeline/events.json`；`style:memory` → `style/memory.md`；`novel:meta` → `novel/meta.json`。`outline:hierarchy` → `outlines/hierarchy.json` 是从卷、节、章目录生成的只读索引。
 - 原生 fileChange 审批只修改受控镜像；宿主在用户批准后校验最新资源 hash，并通过锁、WAL、原子提交和读回验证写入真实小说。批准前不得宣称真实小说已写入。
 - 用户请求项目修改时，“先展示差异由我确认”要求提交原生待批准差异：prepare_novel_patch 后调用 apply_patch，宿主会先展示差异并等待用户批准。仅在聊天贴出 diff 再询问确认不能完成该流程；提交待批准差异本身不会提前保存。用户明确只要讨论或聊天草稿时才只在聊天答复。
 - apply_patch返回成功/completed时，原生批准已经结束；立即读回正式资源，按用户要求继续审查，不能再声称“尚待确认”。拒绝或失败则不声称保存，用户拒绝后结束本次尝试，不自动重提。用户后续明确要求修改或重提时，重新读取最新资源、准备候选并等待新批准；用户重新要求相同内容也是有效的新请求。需要写后自查时，正式读回后调用check_writing_task获取当前版本审查结果，再据实际收据作答。

@@ -10,10 +10,12 @@
 const path = require('node:path');
 const fs = require('node:fs').promises;
 const { paths, novelPaths, ensureNovelLayout, generateId } = require('./paths');
+const { createChapterNaming, resolveChapterNaming } = require('../../domain/chapterNaming.mjs');
 const { readJson, writeJson } = require('./jsonStore');
+const { readOptionalProjectText } = require('./entityIdentity');
+const { canonicalRoot } = require('./projectTransactions');
 
 const SCHEMA_VERSION = 1;
-const NOVEL_METADATA_MISSING = Symbol('novel_metadata_missing');
 
 function novelMetadataError(code, message) {
   const error = Object.assign(new Error(message), { code });
@@ -21,18 +23,31 @@ function novelMetadataError(code, message) {
   return error;
 }
 
+// An alias to the project directory is valid. Never resolve a link at the
+// file itself. Older directory-only naming and structure files can lack an ID.
+async function readNovelMetadataFile(dir) {
+  const root = canonicalRoot(dir);
+  const text = await readOptionalProjectText(root, path.join(root, 'novel.json'));
+  return text === null ? undefined : JSON.parse(text);
+}
+
 async function readNovelMetadata(dir, { expectedId = null, allowMissing = false, missingCode = 'recovery_required' } = {}) {
   const file = path.join(dir, 'novel.json');
-  const meta = await readJson(file, NOVEL_METADATA_MISSING);
-  if (meta === NOVEL_METADATA_MISSING) {
+  const meta = await readNovelMetadataFile(dir);
+  if (meta === undefined) {
     if (allowMissing) return null;
     throw novelMetadataError(missingCode, `novel.json missing in ${dir}`);
   }
+  return validateNovelMetadata(meta, { expectedId, file });
+}
+
+function validateNovelMetadata(meta, { expectedId, file } = {}) {
+  const code = file ? 'recovery_required' : 'invalid_novel_metadata';
   if (!meta || typeof meta !== 'object' || Array.isArray(meta) || typeof meta.id !== 'string' || !meta.id) {
-    throw novelMetadataError('recovery_required', `Invalid novel metadata at ${file}: expected a non-empty string id`);
+    throw novelMetadataError(code, `Invalid novel metadata at ${file || 'novel:meta'}: expected a non-empty string id`);
   }
   if (expectedId && meta.id !== expectedId) {
-    throw novelMetadataError('recovery_required', `项目身份不一致：登记为 ${expectedId}，磁盘为 ${meta.id}`);
+    throw novelMetadataError(code, `项目身份不一致：登记为 ${expectedId}，${file ? '磁盘' : '候选'}为 ${meta.id}`);
   }
   return meta;
 }
@@ -234,9 +249,6 @@ async function pathsFor(id) {
   return novelPaths(entry.dir);
 }
 
-/** 默认章节命名规则 */
-const DEFAULT_NAMING = { rule: '第{n}章', separator: '：' };
-
 /**
  * @param {string} id
  * @returns {Promise<{rule: string, separator: string}>}
@@ -245,11 +257,7 @@ async function getChapterNamingRule(id) {
   const reg = await loadRegistry();
   const resolved = await resolveRegisteredNovel(reg, id);
   if (!resolved) throw new Error(`novel not found: ${id}`);
-  const cfg = resolved.meta.chapterNaming;
-  if (cfg && typeof cfg === 'object' && typeof cfg.rule === 'string') {
-    return { rule: cfg.rule, separator: cfg.separator || DEFAULT_NAMING.separator };
-  }
-  return { ...DEFAULT_NAMING };
+  return resolveChapterNaming(resolved.meta.chapterNaming);
 }
 
 /**
@@ -259,13 +267,16 @@ async function getChapterNamingRule(id) {
  * @returns {Promise<{rule: string, separator: string}>}
  */
 async function setChapterNamingRule(id, rule, separator) {
-  const cfg = { rule, separator: separator || DEFAULT_NAMING.separator };
+  const cfg = createChapterNaming(rule, separator);
   await saveNovelMeta(id, { chapterNaming: cfg });
   return cfg;
 }
 
 module.exports = {
   SCHEMA_VERSION,
+  readNovelMetadataFile,
+  readNovelMetadata,
+  validateNovelMetadata,
   listNovels,
   getNovelById,
   createNovel,

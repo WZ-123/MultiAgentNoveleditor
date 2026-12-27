@@ -218,8 +218,9 @@ async function run() {
     const originalLoad = Module._load;
     const ipcPath = require.resolve('../src/main/ipc/import');
     const ipcHandlers = new Map(), sagaResolveCalls = [], legacyResolveCalls = [], legacyResetItemCalls = [], legacyResetAllCalls = [];
-    const sagaDouble = { resolveConflict: async (...args) => { sagaResolveCalls.push(args); return { state: 'merging' }; } };
+    const sagaDouble = { createMerge: async (...args) => args, resolveConflict: async (...args) => { sagaResolveCalls.push(args); return { state: 'merging' }; } };
     const legacyMergeDouble = {
+      getMergeSession: async (...args) => args,
       resolveConflict: async (...args) => { legacyResolveCalls.push(args); return { id: args[1] }; },
       resetItem: async (...args) => { legacyResetItemCalls.push(args); },
       resetAll: async (...args) => { legacyResetAllCalls.push(args); },
@@ -246,6 +247,13 @@ async function run() {
       assert.equal(sagaResolveCalls.length, 2);
       assert.equal(legacyResolveCalls.length, 1);
       assert.equal(legacyResolveCalls[0][0], 'merge-only', 'sessionId-only IPC retains the legacy session route');
+      const shared = { sharedCharacters: true };
+      const create = ipcHandlers.get('mana:import:createMerge');
+      const get = ipcHandlers.get('mana:import:getMerge');
+      assert.deepEqual((await create({}, { importId: 'source', novelId: 'novel', legacy: true, ...shared })).value, ['source', 'novel', shared]);
+      assert.deepEqual((await get({}, { sessionId: 'merge-only', ...shared })).value, ['merge-only', shared]);
+      await resolve({}, { sessionId: 'merge-only', ...decision, ...shared });
+      assert.equal(legacyResolveCalls[1][3].sharedCharacters, true);
       const reset = ipcHandlers.get('mana:import:resetMerge');
       assert.equal((await reset({}, { sessionId: 'merge-only', itemId: 'item-a' })).ok, true);
       assert.deepEqual(legacyResetItemCalls, [['merge-only', 'item-a']], 'single-item IPC must retain the reviewed item identity');

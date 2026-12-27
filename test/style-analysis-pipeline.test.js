@@ -136,6 +136,54 @@ test('raw import style uses the common 50000-character cap and remaps sample evi
   assert.ok(require('../src/main/import/fieldEvidence').checkFieldEvidence(result.evidence, source).quoteExists);
 });
 
+test('domain workers and nested calls enforce the same concurrency limits', async () => {
+  const { boundedProvider, runLimited } = require('../src/main/import/asyncTasks');
+  for (const [limit, expected] of [[undefined, 3], [0, 3], [-2, 1], ['2.8', 2], [10, 6]]) {
+    let active = 0, peak = 0;
+    async function work() {
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => setImmediate(resolve));
+      active--;
+    }
+    await runLimited(Array(8).fill(work), limit);
+    assert.equal(peak, expected);
+    peak = 0;
+    const provider = boundedProvider({ sendMessage: work }, limit);
+    await Promise.all(Array.from({ length: 8 }, () => provider.sendMessage({})));
+    assert.equal(peak, expected);
+  }
+});
+
+test('already cancelled requests reject before a busy provider frees a slot', async () => {
+  const { boundedProvider } = require('../src/main/import/asyncTasks');
+  const started = [];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const provider = boundedProvider({
+    async sendMessage({ id }) {
+      started.push(id);
+      await gate;
+      return id;
+    },
+  }, 1);
+  const running = provider.sendMessage({ id: 'running' });
+  const reason = new Error('already cancelled');
+  const cancelled = provider.sendMessage({ id: 'cancelled', abortSignal: AbortSignal.abort(reason) });
+  const next = provider.sendMessage({ id: 'next' });
+  try {
+    const outcome = await Promise.race([
+      cancelled.catch(error => error),
+      new Promise(resolve => setImmediate(resolve, 'still waiting')),
+    ]);
+    assert.equal(outcome, reason);
+    assert.deepEqual(started, ['running']);
+  } finally {
+    release();
+    await Promise.all([running, next]);
+  }
+  assert.deepEqual(started, ['running', 'next']);
+});
+
 test('nested style tasks share domain native-call capacity and cancelled queued work releases its place',async()=>{
  const {boundedProvider}=require('../src/main/import/asyncTasks');let active=0,peak=0,release;const started=[];const gate=new Promise(r=>{release=r;});
  const provider=boundedProvider({async sendMessage(req){started.push(req.id);active++;peak=Math.max(peak,active);await gate;active--;return req.id;}},2);

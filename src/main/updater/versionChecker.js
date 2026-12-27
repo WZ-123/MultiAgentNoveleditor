@@ -1,8 +1,6 @@
 'use strict';
 
 const { dialog, app, shell } = require('electron');
-const path = require('node:path');
-const fs = require('node:fs');
 const https = require('node:https');
 const appConfig = require('../store/appConfig');
 const { downloadUpdate } = require('./downloadManager');

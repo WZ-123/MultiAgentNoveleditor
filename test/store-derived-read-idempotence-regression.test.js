@@ -19,6 +19,55 @@ async function run() {
     assert.equal(characters.length, 1);
     await assert.rejects(fs.stat(np.charactersIndex), { code: 'ENOENT' });
 
+    const card = id => path.join(np.characters, id + '.json');
+    const hero = { id: 'hero', name: '主角', personality: '直接改动' };
+    await novelData.rebuildCharacterIndex(novelDir);
+    await fs.writeFile(card('hero'), JSON.stringify(hero));
+    await novelData.writeCharacter(novelDir, { id: 'ally', name: '朋友' });
+    const list = options => novelData.listCharacterIndex(novelDir, options);
+    assert.equal((await list()).find(item => item.id === 'hero').summary, hero.personality);
+
+    const original = await fs.readFile(np.charactersIndex, 'utf8');
+    await fs.unlink(card('hero'));
+    await fs.writeFile(card('guest'), JSON.stringify({ id: 'guest', name: '过客' }));
+    await fs.utimes(card('guest'), 1, 1);
+    const ids = rows => rows.map(row => row.id).sort();
+    assert.deepEqual(ids(await list({ persistRebuild: false })), ['ally', 'guest']);
+    assert.equal(await fs.readFile(np.charactersIndex, 'utf8'), original);
+    assert.deepEqual(ids(await list()), ['ally', 'guest']);
+
+    // Legacy indexes lack source metadata. Revalidate rather than trusting the count.
+    const { schemaVersion, generatedAt, characters: rows } = JSON.parse(original);
+    const legacy = JSON.stringify({ schemaVersion, generatedAt, characters: rows });
+    await fs.writeFile(np.charactersIndex, legacy);
+    assert.deepEqual(ids(await list({ persistRebuild: false })), ['ally', 'guest']);
+    assert.equal(await fs.readFile(np.charactersIndex, 'utf8'), legacy);
+    await list();
+    const readFile = fs.readFile;
+    let reads = 0;
+    fs.readFile = async (file, ...args) => {
+      if (file === card('guest')) reads++;
+      return readFile(file, ...args);
+    };
+    try {
+      await list();
+      assert.equal(reads, 0, 'a valid index must not reread card bodies');
+      await novelData.patchCharacter(novelDir, '朋友', { role: '旅伴' });
+      assert.equal(reads, 1, 'patch and index share one scan');
+      reads = 0;
+      await novelData.deleteCharacter(novelDir, 'ally');
+      assert.equal(reads, 1, 'delete and index share one scan');
+    } finally { fs.readFile = readFile; }
+    for (const damaged of ['null', '{bad', '{"characters":[null]}', '{"characters":[{"id":"a"},{"id":"a"}]}']) {
+      await fs.writeFile(np.charactersIndex, damaged);
+      await assert.rejects(list());
+      await assert.rejects(novelData.writeCharacter(novelDir, hero));
+      await assert.rejects(novelData.deleteCharacter(novelDir, 'guest'));
+      assert.equal(await fs.readFile(np.charactersIndex, 'utf8'), damaged);
+      await fs.access(card('guest'));
+      await assert.rejects(fs.access(card('hero')), { code: 'ENOENT' });
+    }
+
     await novelData.upsertAsset(novelDir, { id: 'asset-1', name: '旧钥匙', type: '道具' });
     const indexBefore = await fs.readFile(np.assetsMain, 'utf8');
     const listed = await novelData.listAssets(novelDir);

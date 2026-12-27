@@ -10,7 +10,6 @@ const repo = path.resolve(__dirname, '..');
 const load = (file) => require(path.join(repo, file));
 const reviews = load('src/main/import/reviewStore');
 const plans = load('src/main/import/resourcePlan');
-const merger = load('src/main/import/resultMerger');
 const staging = load('src/main/import/stagingProject');
 const stagingStorage = load('src/main/import/stagingStorage');
 const novels = load('src/main/store/novels');
@@ -69,7 +68,6 @@ function rebindBeforeNextMergeChange(service, run, target, session) {
       await fs.writeFile(path.join(root, 'world/places.json'), JSON.stringify({ places: old.places }));
       // The user can review alternative spellings for an already bound entity.
       // Explicit alternative assertions exercise the ID-less review binding.
-      // The chunk merger no longer invents a shared identity from similar names.
       const world = { lore: old.lore, places: [{ name: '古城', description: null,
         _analysisCandidates: { name: [{ value: '古城' }, { value: '古 城' }],
           description: [{ value: '候选说明甲' }, { value: '候选说明乙' }] } }] };
@@ -250,15 +248,136 @@ function rebindBeforeNextMergeChange(service, run, target, session) {
       await assert.rejects(reviews.finish(root, review.id, true), { code: 'invalid_import_state' });
     });
 
-    await check('AUTH-12', 'Unregistered promotion recovery cannot adopt files absent from its manifest', async () => {
-      const target = path.join(temp, 'unlisted-file'); const saga = new ImportSagaService({ analyzer }); const run = await ready(saga, { target: { dir: target } });
-      const child = spawn(process.execPath, [path.join(repo, 'test/import-promotion-crash-child.js'), run.runId, run.importId, target, 'rename'], { stdio: 'ignore' });
+    async function interruptPromotion(name, boundary = 'rename') {
+      const target = path.join(temp, name), saga = new ImportSagaService({ analyzer });
+      const run = await ready(saga, { target: { dir: target } });
+      const child = spawn(process.execPath, [path.join(repo, 'test/import-promotion-crash-child.js'), run.runId, run.importId, target, boundary], { stdio: 'ignore' });
       assert.equal(await new Promise((r) => child.on('exit', r)), 73);
+      return { run, target };
+    }
+    await check('AUTH-12', 'Unregistered promotion recovery cannot adopt files absent from its manifest', async () => {
+      const { run, target } = await interruptPromotion('unlisted-file');
       const foreign = path.join(target, 'chapters/unreviewed.md'); await fs.writeFile(foreign, '不属于本次清单的内容');
       const result = await new ImportSagaService({ analyzer }).finalize(run.runId);
       assert.equal(result.state, 'interrupted'); assert.equal(result.error.code, 'recovery_required');
       assert.equal((await novels.listNovels()).some((n) => n.dir === target), false);
       assert.equal(await fs.readFile(foreign, 'utf8'), '不属于本次清单的内容');
+    });
+
+    await check('AUTH-12a', 'Unpublished resources and ownership files cannot share an external inode', async () => {
+      const { run, target } = await interruptPromotion('unpublished-links');
+      const saga = new ImportSagaService({ analyzer });
+      for (const name of ['chapters/chapter-001.md', '.mana/promotion-owner.json', '.mana/import-manifest.json', '.mana-project', 'novel.json']) {
+        const file = path.join(target, name);
+        const outside = path.join(temp, 'external-' + path.basename(name));
+        const bytes = await fs.readFile(file);
+        await fs.link(file, outside);
+        const result = await saga.resume(run.runId);
+        assert.equal(result.state, 'interrupted', name);
+        assert.equal(result.error.code, 'recovery_required');
+        assert.equal((await novels.listNovels()).some(n => n.dir === target), false);
+        assert.deepEqual(await fs.readFile(outside), bytes);
+        await fs.unlink(outside);
+      }
+      assert.equal((await saga.resume(run.runId)).state, 'completed');
+    });
+    await check('AUTH-12b', 'Recovery verifies the complete manifest identity even with an unchanged resources digest', async () => {
+      const { run, target } = await interruptPromotion('unpublished-manifest');
+      const file = path.join(target, '.mana/import-manifest.json'), original = await fs.readFile(file);
+      const manifest = JSON.parse(original);
+      const saga = new ImportSagaService({ analyzer });
+      for (const change of [{ schemaVersion: 3 }, { importId: 'foreign' }, { projectId: 'foreign' }, { targetDir: temp }]) {
+        const text = JSON.stringify({ ...manifest, ...change });
+        await fs.writeFile(file, text);
+        const result = await saga.resume(run.runId);
+        assert.equal(result.state, 'interrupted');
+        assert.equal(result.error.code, 'recovery_required');
+        assert.equal((await novels.listNovels()).some(n => n.dir === target), false);
+        assert.equal(await fs.readFile(file, 'utf8'), text);
+      }
+      await fs.writeFile(file, original);
+      assert.equal((await saga.resume(run.runId)).state, 'completed');
+    });
+    await check('AUTH-12c', 'Cancellation cannot erase foreign material in a partially prepared directory', async () => {
+      const target = path.join(temp, 'temp-ownership');
+      const saga = new ImportSagaService({ analyzer });
+      const run = await ready(saga, { target: { dir: target } });
+      const promotions = load('src/main/import/promotionTransactions');
+      await assert.rejects(promotions.commit(run.importId, { dir: target }, async (_id, operation) => {
+        await fs.mkdir(path.join(operation.tempDir, '.mana'), { recursive: true });
+        throw new Error('partial preparation');
+      }, null, { read: async () => run }), /partial preparation/);
+      const op = await promotions.savedOperation(run.importId);
+      const marker = path.join(op.tempDir, '.mana/promotion-owner.json');
+      const outside = path.join(temp, 'other-owner.json');
+      await fs.writeFile(outside, JSON.stringify(promotions.owner(op)));
+      await fs.link(outside, marker);
+      const sourceDir = path.join(saga.stagingRoot, run.importId);
+      const cleanup = () => promotions.cleanup(run.importId, { sourceDir, read: async () => ({ state: 'cancelled' }) });
+      await assert.rejects(cleanup);
+      assert.equal((await fs.stat(marker)).ino, (await fs.stat(outside)).ino);
+      await fs.unlink(marker);
+      await fs.copyFile(outside, marker);
+      const userFile = path.join(op.tempDir, '用户资料.md');
+      await fs.writeFile(userFile, '必须保留');
+      await assert.rejects(cleanup);
+      assert.equal(await fs.readFile(userFile, 'utf8'), '必须保留');
+      await fs.unlink(userFile);
+      const copied = path.join(op.tempDir, 'chapters/chapter-001.md');
+      const source = path.join(sourceDir, 'chapters/chapter-001.md');
+      await fs.mkdir(path.dirname(copied));
+      await fs.writeFile(copied, '用户改写的正文');
+      await assert.rejects(cleanup);
+      assert.equal(await fs.readFile(copied, 'utf8'), '用户改写的正文');
+      await fs.copyFile(source, copied);
+      await cleanup();
+      await assert.rejects(fs.stat(op.tempDir), { code: 'ENOENT' });
+    });
+
+    await check('AUTH-12d', 'Interrupted promotion can discard its generated metadata but preserves edits made before the manifest', async () => {
+      const target = path.join(temp, 'before-manifest');
+      const saga = new ImportSagaService({ analyzer });
+      const run = await ready(saga, { target: { dir: target } });
+      const storage = load('src/main/store/projectTransactions');
+      const write = storage.writeFile;
+      storage.writeFile = async (file, ...args) => {
+        if (path.basename(file) === 'import-manifest.json') throw Object.assign(new Error('isolated EIO'), { code: 'EIO' });
+        return write(file, ...args);
+      };
+      try { assert.equal((await saga.finalize(run.runId)).state, 'failed'); }
+      finally { storage.writeFile = write; }
+      const { tempDir } = await load('src/main/import/promotionTransactions').savedOperation(run.importId);
+      const marker = path.join(tempDir, '.mana-project');
+      const original = await fs.readFile(marker);
+      const modified = JSON.stringify({ ...JSON.parse(original), title: '用户改写' });
+      await fs.writeFile(marker, modified);
+      await assert.rejects(saga.cancel(run.runId));
+      assert.equal(await fs.readFile(marker, 'utf8'), modified);
+      await fs.writeFile(marker, original);
+      assert.equal((await saga.cancel(run.runId)).state, 'cancelled');
+      await assert.rejects(fs.stat(tempDir), { code: 'ENOENT' });
+      await assert.rejects(fs.stat(target), { code: 'ENOENT' });
+    });
+
+    await check('AUTH-12e', 'Published projects retain later edits and titles but must still identify the same project', async () => {
+      const { run, target } = await interruptPromotion('published-edits', 'registered');
+      const { id, importPromotionReceipt } = (await novels.listNovels()).find(n => n.dir === target);
+      await novels.saveNovelMeta(id, { title: '作者的新标题' });
+      const chapter = path.join(target, 'chapters/chapter-001.md');
+      await fs.writeFile(chapter, '作者的新正文');
+      const file = path.join(target, '.mana-project');
+      const marker = await fs.readFile(file);
+      await fs.writeFile(file, JSON.stringify({ ...JSON.parse(marker), id: 'other-novel' }));
+      const saga = new ImportSagaService({ analyzer });
+      const rejected = await saga.resume(run.runId);
+      assert.equal(rejected.state, 'interrupted');
+      assert.equal(rejected.error.code, 'recovery_required');
+      await fs.writeFile(file, marker);
+      const result = await saga.resume(run.runId);
+      assert.equal(result.state, 'completed');
+      assert.deepEqual(result.result.receipt, importPromotionReceipt);
+      assert.equal(JSON.parse(await fs.readFile(path.join(target, 'novel.json'))).title, '作者的新标题');
+      assert.equal(await fs.readFile(chapter, 'utf8'), '作者的新正文');
     });
 
     await check('AUTH-13', 'The run decision recovers even when the physical checkpoint was not advanced', async () => {

@@ -1,5 +1,6 @@
 'use strict';
 
+const appConfig = require('../store/appConfig');
 const feedbackOutbox = require('../store/feedbackOutbox');
 const syncLock = require('./syncLock');
 const fieldMapper = require('../feishu/fieldMapper');
@@ -27,37 +28,34 @@ function classifyError(err) {
 
 class FeedbackSyncWorker {
   constructor(options = {}) {
-    this._config = null;
     this._sessionManager = options.sessionManager || getSessionManager();
-    this._running = false;
-    this._timer = null;
-    this._scanning = false;
-  }
-
-  setConfig(config) {
-    this._config = config;
+    this._run = null;
   }
 
   start() {
-    if (this._running) return;
-    this._running = true;
-    // Recover records stuck in syncing from previous crash
+    if (this._run) return;
+    const run = { scan: null, rescan: false };
+    this._run = run;
     this._recoverStuckRecords();
-    // Initial scan after a short delay
-    setTimeout(() => this._scan(), 5_000);
-    this._timer = setInterval(() => this._scan(), SCAN_INTERVAL_MS);
+    const tick = () => this._run === run && this.triggerSync();
+    run.initial = setTimeout(tick, 5_000);
+    run.interval = setInterval(tick, SCAN_INTERVAL_MS);
   }
 
   stop() {
-    this._running = false;
-    if (this._timer) {
-      clearInterval(this._timer);
-      this._timer = null;
-    }
+    const run = this._run;
+    if (!run) return;
+    this._run = null;
+    clearTimeout(run.initial);
+    clearInterval(run.interval);
   }
 
   async triggerSync() {
-    return this._scan();
+    const run = this._run;
+    if (!run) return;
+    if (run.scan) run.rescan = true;
+    else run.scan = this._scan(run);
+    return run.scan;
   }
 
   async retryRecord(feedbackId) {
@@ -95,32 +93,31 @@ class FeedbackSyncWorker {
     }
   }
 
-  _hasValidConfig() {
-    return this._config?.enabled !== false;
+  async _scan(run) {
+    // A submission can arrive after the outbox snapshot. One more pass
+    // covers every trigger received while processing that snapshot.
+    do {
+      run.rescan = false;
+      try {
+        const config = await appConfig.load();
+        if (run !== this._run || !config.feishuSync.enabled) continue;
+        const pending = await feedbackOutbox.listPendingForSync();
+        if (pending.length && run === this._run) {
+          console.log(`[feedbackSync] Scanning ${pending.length} pending record(s)`);
+        }
+        for (const record of pending) {
+          if (run !== this._run) break;
+          const proceed = await this._processRecord(record, run);
+          if (proceed === false) break;
+        }
+      } catch (err) {
+        console.error('[feedbackSync] Scan failed:', err.message);
+      }
+    } while (run === this._run && run.rescan);
+    run.scan = null;
   }
 
-  async _scan() {
-    if (!this._running || this._scanning) return;
-    if (!this._hasValidConfig()) return;
-
-    this._scanning = true;
-    try {
-      const pending = await feedbackOutbox.listPendingForSync();
-      if (pending.length > 0) {
-        console.log(`[feedbackSync] Scanning ${pending.length} pending record(s)`);
-      }
-      for (const record of pending) {
-        if (!this._running) break;
-        await this._processRecord(record);
-      }
-    } catch (err) {
-      console.error('[feedbackSync] Scan failed:', err.message);
-    } finally {
-      this._scanning = false;
-    }
-  }
-
-  async _processRecord(record) {
+  async _processRecord(record, run) {
     const feedbackId = record.feedbackId;
     const lockOwner = {};
     if (!syncLock.acquire(feedbackId, lockOwner)) return;
@@ -132,6 +129,12 @@ class FeedbackSyncWorker {
       } catch (err) {
         console.error(`[feedbackSync] Failed to read ${feedbackId}:`, err.message);
         return;
+      }
+      // Check after the asynchronous read and before entering syncing.
+      // Once started, delivery must persist its receipt even after stop().
+      if (run) {
+        const config = await appConfig.load();
+        if (run !== this._run || !config.feishuSync.enabled) return false;
       }
       await this._processFreshRecord(fresh);
     } catch (err) {

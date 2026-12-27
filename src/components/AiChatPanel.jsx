@@ -124,7 +124,8 @@ function RoleplayProgress({ execution, novelId, conversationId }) {
 function ConfirmationCard({ request, onResolve }) {
   const [busy, setBusy] = useState(false);
   const preview = request?.arguments?.preview || [];
-  const nativeChanges = request?.arguments?.nativeChanges || [];
+  const previewed = new Set(preview.map(item => item.resourceRef).filter(Boolean));
+  const nativeChanges = (request?.arguments?.nativeChanges || []).filter(item => !previewed.has(item.resourceRef));
   const resolve = async (accept) => {
     setBusy(true);
     try { await onResolve(request.confirmationId, accept); } finally { setBusy(false); }
@@ -144,7 +145,7 @@ function ConfirmationCard({ request, onResolve }) {
             </div>
           </details>
         ))}
-        {preview.length === 0 && nativeChanges.map((item, index) => (
+        {nativeChanges.map((item, index) => (
           <details key={item.path || item.filePath || index} open className="rounded border border-white/10 bg-black/20 p-2">
             <summary className="cursor-pointer text-gray-200">{item.resourceRef || item.path || item.filePath || item.name || `原生文件变更 ${index + 1}`}</summary>
             <div className="mt-1 text-[10px] text-gray-500">{item.path || item.filePath || ''}</div>

@@ -113,7 +113,7 @@ const SOURCES = {
           'Accept-Language': language,
         },
         timeout: 10000,
-        signal: context.abortSignal ? AbortSignal.any([context.abortSignal,AbortSignal.timeout(10000)]) : undefined,
+        signal: context.abortSignal,
       });
       const html = await res.text();
       // Parse organic results from Bing HTML
@@ -372,7 +372,7 @@ async function fetchWebPage(url, { maxChars = 12000, abortSignal } = {}) {
       'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
     },
     timeout: FETCH_TIMEOUT_MS.web,
-    signal: abortSignal ? AbortSignal.any([abortSignal,AbortSignal.timeout(FETCH_TIMEOUT_MS.web)]) : undefined,
+    signal: abortSignal,
   });
   const raw = await res.text();
   const contentType = res.headers.get('content-type') || '';

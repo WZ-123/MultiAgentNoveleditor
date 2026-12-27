@@ -250,7 +250,78 @@ async function main() {
         assert.equal(starts,0);
       } finally {service._bindConversation=originalBind;service._startNativeTurn=originalStart;}
     });
+    const book = await novels.createNovel({ title: '类别隔离', dir: path.join(root, 'scoped') });
+    await novelData.writeChapterWithMeta(book.dir, 'chapter-001.md', '甲'.repeat(95), {}, { baseContent: '' });
+    await novelData.writeCharacter(book.dir, { id: 'a', name: '甲' });
+    const workspace = await require('../src/main/codex-runtime/nativeNovelWorkspace').syncNativeNovelWorkspace(book, path.join(root, 'scoped-workspaces'));
+    const bad = path.join(book.dir, 'assets', 'assets.json');
+    await fs.writeFile(bad, '{broken asset');
+    const { listResourceDescriptors } = require('../src/main/mcp/novelResources');
+    await assert.rejects(listResourceDescriptors(book), SyntaxError);
+    const whole = { operation: 'write', savePolicy: 'project', wordCountScope: 'whole_novel', minBodyCjk: 95 };
+    const scoped = { entry: book, workspace, runId: 'scoped-run', conversationId: 'scoped-thread', taskConstraints: whole, items: [] };
+
+    await test('whole-book progress reads only chapter bodies', async () => {
+      const progress = await service._ensureWritingProgress(scoped);
+      assert.equal(progress.initialTotalBodyCjk, 95);
+      assert.equal((await service.getWritingProgress({ novelId: book.id, conversationId: scoped.conversationId })).totalSavedBodyCjk, 95);
+    });
+    await test('whole-book acceptance counts only chapters', async () => {
+      const result = await evaluateTaskResult(scoped, true);
+      assert.equal(result.checks.wordCount.actual, 95);
+      assert.equal(result.goalVerified, false, 'a count alone cannot prove a save');
+    });
+    await test('whole-book read without a word target still requires chapter evidence', async () => {
+      const result = await evaluateTaskResult({ ...scoped, taskConstraints: { operation: 'read', wordCountScope: 'whole_novel' } }, true);
+      assert.deepEqual(result.evidence.targetResourceRefs, [ref]);
+      assert.equal(result.goalVerified, false);
+    });
+    await test('unbound whole-book review requires coverage of every chapter', async () => {
+      const result = await evaluateTaskResult({ ...scoped, taskConstraints: { operation: 'review', reviewScope: 'whole_novel' } }, true);
+      assert.deepEqual(result.checks.review.missingResourceRefs, [ref]);
+    });
+    await test('whole-book preparation counts the new draft and leaves formal chapters unchanged', async () => {
+      await require('../src/main/store/chatRuns').save({
+        runId: scoped.runId, novelId: book.id, status: 'running', version: 1, workspaceRoot: workspace.root, taskConstraints: whole,
+      });
+      const result = await require('../src/main/mcp/writingTools').prepareNovelPatch({
+        changes: [{ resourceRef: 'chapter:chapter-002.md', content: '乙'.repeat(12) }],
+      }, { novel: book, novelDir: book.dir, expectedRunId: scoped.runId });
+      assert.equal(result.candidateChecks.wordCount.actual, 107);
+      assert.equal(result.saved, false);
+      assert.deepEqual((await novelData.listChapters(book.dir)).map(item => item.name), ['chapter-001.md']);
+    });
+    const bind = id => require('../src/main/codex-runtime/writingScope').bindCandidateScope(book, whole, {
+      participantCharacterRefs: ['character:' + id], resourceRefs: [ref],
+    });
+    await test('participant scope still requires a known character', async () => {
+      assert.deepEqual((await bind('a')).participantCharacterRefs, ['character:a']);
+      await assert.rejects(bind('missing'), { code: 'invalid_participant_scope' });
+    });
+    const draft = await readResource(book, ref);
+    const review = async reviewSourceKinds => {
+      const taskConstraints = normalizeTaskConstraints({ operation: 'edit', targetResourceRefs: [ref], reviewRequired: true, reviewSourceKinds });
+      const host = { runOneShot: async options => require('./fixtures/fake-responses-server').candidateReviewFixture({
+        text: { format: { schema: options.outputSchema } }, input: options.text,
+      }) };
+      const material = { id: 'draft', revision: 1, contents: { [ref]: draft.content }, expectedResources: [{ resourceRef: ref, hash: draft.sourceHash }] };
+      const result = await require('../src/main/codex-runtime/narrativeReviewJobs').reviewCandidate(host,
+        { ...scoped, taskConstraints, preparationStage: { dependencies: [] } }, material, { assertCurrent() {} });
+      return result.deliveries.map(item => item.result.structuredContent.resourceRef);
+    };
+    await test('no additional review kinds means no catalogue expansion', async () => {
+      assert.deepEqual(await review([]), [ref]);
+    });
+    await test('a scoped review includes exactly the required character sources', async () => {
+      assert.deepEqual(await review(['character']), [ref, 'character:a']);
+      await fs.writeFile(path.join(book.dir, 'characters', 'a.json'), '{broken character');
+      await assert.rejects(bind('a'), SyntaxError);
+      await assert.rejects(review(['character']), SyntaxError);
+      assert.deepEqual(await review([]), [ref]);
+      assert.equal(await fs.readFile(bad, 'utf8'), '{broken asset');
+    });
+
     console.log(`task-completion-state: ok (${checks} scenarios)`);
-  } finally { await service.dispose(); await fs.rm(root, { recursive: true, force: true }); }
+  } finally { await service.dispose(); await fs.rm(root, { recursive: true, force: true, maxRetries: 3 }); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

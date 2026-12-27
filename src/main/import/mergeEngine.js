@@ -9,8 +9,8 @@ const sessions = require('./mergeSessions');
 module.exports = {
   getMergeSession: sessions.getMergeSession,
   getMergeSummary: sessions.getMergeSummary,
-  createMergeSession: async (dir, novelId, novelDir) =>
-    new ImportSagaService().createMerge(path.basename(dir), novelId, { legacy: true, novelDir }),
+  createMergeSession: async (dir, novelId, novelDir, { sharedCharacters } = {}) =>
+    new ImportSagaService().createMerge(path.basename(dir), novelId, { legacy: true, novelDir, sharedCharacters }),
   resolveConflict: async (id, itemId, decision, options) =>
     new ImportSagaService().resolveSession(id, itemId, decision, options),
   finalizeMerge: async id => new ImportSagaService().finalizeSession(id),

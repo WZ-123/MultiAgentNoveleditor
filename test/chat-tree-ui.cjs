@@ -1,4 +1,5 @@
 'use strict';
+const { chatTreeRoute } = require('./fixtures/chat-tree-route.cjs');
 const { app, BrowserWindow } = require('electron');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
@@ -69,7 +70,7 @@ app.whenReady().then(async () => {
   await require('../src/main/index').initBackend();
   service = require('../src/main/codex-runtime').getCodexSessionService();
   service.status = async () => ({ ready: true, connectionName: '本地测试', modelId: '本地协议替身', toolStatus: 'failed' });
-  require('../src/main/modelConfig').activeRoute = async () => ({ fingerprint: 'tree-ui', connection: { kind: 'api', baseUrl: 'https://example.invalid' }, model: { id: 'fixture', verification: { tools: 'failed' } } });
+  require('../src/main/modelConfig').activeRoute = async () => chatTreeRoute('tree-ui');
   service._ensureProcess = async () => ({ request: async (method, params) => { requests.push({ method, params }); return {}; } });
   service._startThread = async () => 'native-' + calls;
   service._resumeThread = async () => {};

@@ -8,6 +8,7 @@
 
 const { buildNormalizedTextIndex, findNormalizedRanges } = require('../../domain/textMatch.mjs');
 const novelData = require('../store/novelData');
+const storage = require('../store/projectTransactions');
 
 const DEFAULT_MAX_PER_CATEGORY = 10;
 const MAX_MATCHES_PER_CHAPTER = 20;
@@ -58,8 +59,8 @@ async function searchNovel(novelDir, query, options = {}) {
 
   if (categories.includes('chapters')) {
     // Chapter content and chapter names are both in 'chapters' category
-    addTask('chapterContent', () => searchChapterContent(novelDir, query, maxPer, failures));
-    addTask('chapterNames', () => searchChapterNames(novelDir, query, maxPer));
+    addTask('chapterContent', () => findChapterContent(novelDir, query, maxPer, failures));
+    addTask('chapterNames', () => findChapterNames(novelDir, query, maxPer));
   }
   if (categories.includes('characters')) {
     addTask('characters', () => searchCharacters(novelDir, query, maxPer));
@@ -74,8 +75,12 @@ async function searchNovel(novelDir, query, options = {}) {
     addTask('timeline', () => searchTimeline(novelDir, query, maxPer, failures));
   }
 
-  // Preserve successful scopes and report every failed scope alongside them.
-  const settled = await Promise.allSettled(tasks.map(t => t.fn()));
+  if (!tasks.length) return { status: 'complete', results: [], failures: [] };
+
+  // All local scopes share recovery and a consistent project view. Failure
+  // to acquire the project is reported for each requested scope as before.
+  const settled = await storage.exclusive(novelDir, () => Promise.allSettled(tasks.map(t => t.fn())))
+    .catch(reason => tasks.map(() => ({ status: 'rejected', reason })));
   settled.forEach((result, i) => {
     if (result.status === 'rejected') failures.push({ scope: tasks[i].label, code: result.reason?.code || 'read_failed', message: result.reason?.message || String(result.reason) });
   });
@@ -106,43 +111,37 @@ async function searchNovel(novelDir, query, options = {}) {
  * @returns {Promise<SearchResult[]>}
  */
 async function searchChapterContent(novelDir, query, maxResults, failures = []) {
+  return storage.exclusive(novelDir, () => findChapterContent(novelDir, query, maxResults, failures));
+}
+
+async function findChapterContent(novelDir, query, maxResults, failures) {
   const chapters = await novelData.listChapters(novelDir);
-  if (chapters.length === 0) return [];
+  if (!chapters.length) return [];
 
   const normalizedQuery = query.normalize('NFKC');
-  const allResults = [];
+  const results = new Array(chapters.length);
   const chapterFailures = [];
-
-  // Process chapters with limited concurrency
-  const queue = [...chapters];
-  const workers = [];
-  for (let i = 0; i < CONCURRENCY_LIMIT && i < queue.length; i++) {
-    workers.push(worker(queue, normalizedQuery, novelDir, allResults, chapterFailures));
+  let next = 0;
+  async function worker() {
+    while (next < chapters.length) {
+      const index = next++;
+      const chapter = chapters[index];
+      try {
+        results[index] = await searchSingleChapter(novelDir, chapter, normalizedQuery);
+      } catch (err) {
+        chapterFailures[index] = { scope: 'chapterContent', resource: chapter.name, code: err?.code || 'read_failed', message: err?.message || String(err) };
+      }
+    }
   }
-  await Promise.all(workers);
-  failures.push(...chapterFailures);
-  if (chapterFailures.length === chapters.length) {
+  await storage.finishReads(Array.from({ length: Math.min(CONCURRENCY_LIMIT, chapters.length) }, worker));
+  const unreadable = chapterFailures.filter(Boolean);
+  failures.push(...unreadable);
+  if (unreadable.length === chapters.length) {
     throw Object.assign(new Error('所有章节正文均读取失败'), { code: 'search_scope_failed' });
   }
 
-  // Sort by relevance and cap
-  allResults.sort((a, b) => b.relevance - a.relevance);
-  return allResults.slice(0, maxResults);
-}
-
-async function worker(queue, query, novelDir, allResults, failures) {
-  while (queue.length > 0) {
-    const chapter = queue.shift();
-    if (!chapter) break;
-    try {
-      const results = await searchSingleChapter(novelDir, chapter, query);
-      for (const r of results) {
-        allResults.push(r);
-      }
-    } catch (err) {
-      failures.push({ scope: 'chapterContent', resource: chapter.name, code: err?.code || 'read_failed', message: err?.message || String(err) });
-    }
-  }
+  // Flatten in directory order before the stable relevance sort and cutoff.
+  return results.flat().sort((a, b) => b.relevance - a.relevance).slice(0, maxResults);
 }
 
 async function searchSingleChapter(novelDir, chapter, query) {
@@ -188,8 +187,13 @@ async function searchSingleChapter(novelDir, chapter, query) {
  * @returns {Promise<SearchResult[]>}
  */
 async function searchChapterNames(novelDir, query, maxResults) {
+  return storage.exclusive(novelDir, () => findChapterNames(novelDir, query, maxResults));
+}
+
+async function findChapterNames(novelDir, query, maxResults) {
   const metas = await novelData.listChapterMetas(novelDir);
   if (metas.length === 0) return [];
+  const naming = await novelData.readChapterNaming(novelDir).catch(() => null);
 
   const normalizedQuery = query.normalize('NFKC').toLowerCase();
   const results = [];
@@ -197,8 +201,9 @@ async function searchChapterNames(novelDir, query, maxResults) {
   for (let i = 0; i < metas.length; i++) {
     const meta = metas[i];
     // Compute display name like "第1章：开端" for search
-    const displayName = await computeDisplayNameForChapter(novelDir, meta, i);
-    const displayValue = displayName || '';
+    const displayValue = typeof naming?.rule === 'string'
+      ? novelData.computeChapterDisplayName(naming.rule, i + 1, naming.separator, meta.title)
+      : meta.fileName;
 
     const fields = [
       { value: meta.title || '', weight: 10, field: 'title' },
@@ -229,14 +234,6 @@ async function searchChapterNames(novelDir, query, maxResults) {
 
   results.sort((a, b) => b.relevance - a.relevance);
   return results.slice(0, maxResults);
-}
-
-async function computeDisplayNameForChapter(novelDir, meta, index) {
-  try {
-    return await novelData.computeDisplayNameForNovel(novelDir, index + 1, meta.title);
-  } catch {
-    return meta.fileName;
-  }
 }
 
 /**

@@ -69,6 +69,20 @@ async function main() {
       await assert.rejects(readResource(novel,chapterRef));
       assert.equal(JSON.parse((await readResource(novel,memory.resourceRef)).content).factsKnown.length,1);
     });
+    await test('run storage rejects inactive tasks and stale revisions without changing the candidate', async () => {
+      const candidate = { id: frozen.preparationId, novelId: novel.id };
+      await assert.rejects(runs.saveWritingPreparation('missing', candidate), {
+        name: 'Error', code: 'preparation_task_inactive', message: '候选所属任务已停止或不存在',
+      });
+      await assert.rejects(runs.declareRequirements('missing', () => assert.fail('inactive task updated')), {
+        name: 'Error', code: 'preparation_task_inactive', message: '当前任务已经停止',
+      });
+      const before = await runs.get(run.runId);
+      await assert.rejects(runs.saveWritingPreparation(run.runId, candidate, 0), {
+        name: 'Error', code: 'preparation_revision_changed', message: '候选已被另一阶段更新，请取回当前版本',
+      });
+      assert.deepEqual(await runs.get(run.runId), before);
+    });
     await test('durable candidate survives module reload, old timestamp and more than eight other candidates; retrieval never increments revision',async()=>{
       const stored=(await runs.get(run.runId)).writingPreparations[frozen.preparationId];
       for(let i=0;i<10;i++)await prepareNovelPatch({changes:[{resourceRef:'chapter:chapter-spare-'+i+'.md',content:'独立暂存。'}]},ctx);

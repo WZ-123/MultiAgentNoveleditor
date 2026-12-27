@@ -8,10 +8,6 @@ export function mergeRunState(current, incoming) {
   }
   return String(incoming.startedAt || '') >= String(current.startedAt || '') ? incoming : current;
 }
-export function committedSections(resources = []) {
-  const names = { character: 'characters', 'character-memory': 'characters', world: 'world', timeline: 'timeline', outline: 'outline', style: 'style', asset: 'assets' };
-  return [...new Set(resources.map(item => names[String(item.resourceRef || '').split(':')[0]]).filter(Boolean))];
-}
 
 export function executionValidationDisplay(execution = {}) {
   const errors = execution.nativeValidationErrors || execution.taskResult?.checks?.nativeValidation?.errors || [];

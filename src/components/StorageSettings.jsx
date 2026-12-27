@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '@/i18n/LanguageContext.jsx';
 import { useAppSettingsForm } from '@/hooks/useAppSettingsForm.js';
+import { BYTES_PER_MB, quotaBytesFromMB, quotaMBForInput, quotaMBForSave } from '../domain/storageQuota.mjs';
 import { HardDrive, Trash2 } from 'lucide-react';
 
 async function loadStorageSettings() {
@@ -14,8 +15,8 @@ async function loadStorageSettings() {
 function saveStorageSettings(values) {
   return window.mana.config.setApp({
     storageQuota: {
-      chatHistoryMaxMB: Math.max(10, Math.floor(values.chatMaxMB)),
-      offlineLogMaxMB: Math.max(10, Math.floor(values.offlineMaxMB)),
+      chatHistoryMaxMB: quotaMBForSave(values.chatMaxMB),
+      offlineLogMaxMB: quotaMBForSave(values.offlineMaxMB),
     },
   });
 }
@@ -63,7 +64,7 @@ export function StorageSettings() {
   const onEnforceChat = async () => {
     if (!ready || saving || !mana?.chatHistory) return;
     try {
-      const r = await mana.chatHistory.enforceQuota(draft.chatMaxMB * 1024 * 1024);
+      const r = await mana.chatHistory.enforceQuota(quotaBytesFromMB(draft.chatMaxMB));
       await loadStats();
       if (mountedRef.current) window.alert(`已清理 ${r.deleted} 个旧对话`);
     } catch (err) {
@@ -74,7 +75,7 @@ export function StorageSettings() {
   const onEnforceOffline = async () => {
     if (!ready || saving || !mana?.offlineLog) return;
     try {
-      const r = await mana.offlineLog.enforceQuota(draft.offlineMaxMB * 1024 * 1024);
+      const r = await mana.offlineLog.enforceQuota(quotaBytesFromMB(draft.offlineMaxMB));
       await loadStats();
       if (mountedRef.current) window.alert(`已清理 ${r.deleted} 个旧日志文件`);
     } catch (err) {
@@ -82,7 +83,7 @@ export function StorageSettings() {
     }
   };
 
-  const fmtMB = (bytes) => (bytes / 1024 / 1024).toFixed(2);
+  const fmtMB = (bytes) => (bytes / BYTES_PER_MB).toFixed(2);
 
   return (
     <div className="text-xs space-y-4 max-w-xl">
@@ -103,7 +104,7 @@ export function StorageSettings() {
               type="number"
               min={10}
               className="bg-vscode-sidebar border border-vscode-panel-border rounded px-2 py-1.5 text-gray-200"
-              value={draft?.chatMaxMB ?? ''}
+              value={quotaMBForInput(draft?.chatMaxMB)}
               disabled={disabled}
               onChange={(e) => update({ chatMaxMB: parseInt(e.target.value) || 0 })}
             />
@@ -139,7 +140,7 @@ export function StorageSettings() {
               type="number"
               min={10}
               className="bg-vscode-sidebar border border-vscode-panel-border rounded px-2 py-1.5 text-gray-200"
-              value={draft?.offlineMaxMB ?? ''}
+              value={quotaMBForInput(draft?.offlineMaxMB)}
               disabled={disabled}
               onChange={(e) => update({ offlineMaxMB: parseInt(e.target.value) || 0 })}
             />

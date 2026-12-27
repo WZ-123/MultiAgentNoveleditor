@@ -49,6 +49,137 @@ async function main() {
       assert.ok((await data.readOutlineMaster(target.dir)).includes('节点更新也使用规范入口'));
       assert.equal(await fs.readFile(main, 'utf8'), '原生修改同一总纲\n');
     });
+    await test('registered outline reads bind hierarchy, text and draft to one project', async () => {
+      const Module = require('node:module');
+      const handlers = new Map();
+      const original = Module._load;
+      try {
+        Module._load = function (name, ...args) {
+          if (name === 'electron') return { ipcMain: { handle: (key, fn) => handlers.set(key, fn) } };
+          return original.call(this, name, ...args);
+        };
+        require('../src/main/ipc/novel').registerNovelIpc();
+      } finally { Module._load = original; }
+      const target = await novels.createNovel({ title: '层级', dir: path.join(root, 'hierarchy') });
+      const read = (selection, id = target.id) => handlers.get('mana:novel:readOutline')({}, { id, selection });
+      const base = path.join(target.dir, 'outlines');
+      const legacy = path.join(base, 'main.md'), master = path.join(base, 'outline.md');
+      await fs.writeFile(path.join(base, 'another.md'), '无关笔记');
+      await novels.openNovel(entry.id);
+      const empty = (await read()).value;
+      assert.equal(empty.path, master);
+      assert.equal(empty.text, '');
+      assert.deepEqual(empty.hierarchy.volumes, []);
+      await fs.writeFile(legacy, '  旧入口\n');
+      assert.equal((await read({ level: 'master' })).value.text, '  旧入口\n');
+      await fs.writeFile(master, '规范入口');
+      const section = path.join(base, 'volume-002/section-003');
+      await fs.mkdir(section, { recursive: true });
+      await fs.mkdir(path.join(base, 'volume-010'));
+      await fs.writeFile(path.join(section, '../outline.md'), '# 卷标题');
+      await fs.writeFile(path.join(section, 'chapter-011.md'), '# 章标题\n原文');
+      await fs.writeFile(path.join(section, 'chapter-002.md'), '无标题');
+      const snapshot = (await read()).value;
+      assert.equal(snapshot.text, '规范入口');
+      assert.deepEqual(snapshot.hierarchy.volumes.map(v => v.title), ['卷标题', '第10卷']);
+      assert.deepEqual(snapshot.hierarchy.volumes[0].sections[0].chapters.map(c => c.title), ['第2章', '章标题']);
+      const choice = { level: 'section', volIdx: 2, secIdx: 3 };
+      const missing = (await read(choice)).value;
+      assert.equal(missing.text, '');
+      assert.equal(missing.label, '第3节');
+      assert.equal(missing.path, path.join(section, 'outline.md'));
+      const chapter = { ...choice, level: 'chapter', chIdx: 11 };
+      const selected = (await read(chapter)).value;
+      assert.equal(selected.text, '# 章标题\n原文');
+      await commitManualDraft(target.dir, { dataType: 'outline', draftId: 'selected-chapter', revision: 0,
+        resourcePath: selected.path, baseline: selected.text, value: '修改' });
+      assert.equal((await read(chapter)).value.text, '修改');
+      assert.equal(await fs.readFile(master, 'utf8'), '规范入口');
+      assert.equal((await read({}, 'unknown')).ok, false);
+      for (const invalid of [null, [], 'master', { path: master }, { level: 'volume' }, { level: 'unknown' },
+        { ...choice, path: legacy }, { ...choice, volIdx: -1 }, { ...choice, secIdx: 1.5 },
+        { ...chapter, chIdx: '11' }, { ...chapter, chIdx: Number.MAX_SAFE_INTEGER + 1 }]) {
+        assert.equal((await read(invalid)).ok, false, JSON.stringify(invalid));
+      }
+      await fs.mkdir(missing.path);
+      assert.equal((await read(choice)).ok, false);
+      await fs.symlink(path.join(base, 'volume-002'), path.join(base, 'volume-005'), 'dir');
+      assert.equal((await read({ ...chapter, volIdx: 5 })).ok, false);
+      await fs.symlink(path.join(root, 'external.md'), path.join(section, 'chapter-007.md'));
+      assert.equal((await read({ ...chapter, chIdx: 7 })).ok, false);
+    });
+    await test('summary, outline and style reject linked or corrupt text before reading or changing a draft', async () => {
+      const { readResource, writeResource, deleteResource } = require('../src/main/mcp/novelResources');
+      const { novelPaths, outlineChapterPath } = require('../src/main/store/paths');
+      const book = await novels.createNovel({ title: '资料边界', dir: path.join(root, 'text-boundary') });
+      const np = novelPaths(book.dir);
+      const source = await novels.createNovel({ title: '另一部书', dir: path.join(root, 'text-source') });
+      const other = novelPaths(source.dir).styleMemory;
+      await fs.writeFile(other, '另一部书的私有文本');
+      const name = 'chapter-001.md';
+      const cases = [
+        ['chapter-summary:' + name, path.join(np.summaries, name + '.md'), () => data.readSummary(book.dir, name),
+          () => data.appendSummary(book.dir, { chapterRef: name, summary: '改' }), true],
+        ['outline:master', np.outlineMaster, () => data.readOutlineMaster(book.dir)],
+        ['outline:chapter:1:1:1', outlineChapterPath(book.dir, 1, 1, 1), () => data.readOutlineChapter(book.dir, 1, 1, 1), null, true],
+        ['style:memory', np.styleMemory, () => data.readStyleMemory(book.dir), () => data.appendStyleMemory(book.dir, { delta: '改' })],
+      ];
+      for (const [ref, file, read, append, physical] of cases) {
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.rm(file, { force: true });
+        assert.equal(await read(), '');
+        if (physical) await assert.rejects(readResource(book, ref), { code: 'ENOENT' });
+        else assert.equal((await readResource(book, ref)).content, '');
+        await writeResource(book, ref, '');
+        assert.equal((await readResource(book, ref)).content, '');
+        if (physical) await deleteResource(book, ref);
+        else await fs.unlink(file);
+        for (const kind of ['hard', 'soft', 'invalid']) {
+          if (kind === 'hard') await fs.link(other, file);
+          if (kind === 'soft') await fs.symlink(other, file);
+          if (kind === 'invalid') await fs.writeFile(file, Buffer.from([255]));
+          const error = { code: kind === 'invalid' ? 'invalid_utf8' : 'invalid_resource_name' };
+          const before = await fs.readFile(file);
+          await assert.rejects(readResource(book, ref), error, ref + ' ' + kind);
+          await assert.rejects(read(), error);
+          await assert.rejects(writeResource(book, ref, '覆盖'), error);
+          if (append) await assert.rejects(append(), error);
+          if (physical) await assert.rejects(deleteResource(book, ref), error);
+          if (ref.startsWith('outline:')) await assert.rejects(commitManualDraft(book.dir, {
+            dataType: 'outline', draftId: ref + kind, revision: 0, resourcePath: file, baseline: before.toString(), value: '手动覆盖',
+          }), error);
+          assert.deepEqual(await fs.readFile(file), before);
+          await fs.unlink(file);
+        }
+      }
+      assert.equal(await fs.readFile(other, 'utf8'), '另一部书的私有文本');
+      await fs.writeFile(outlineChapterPath(book.dir, 1, 1, '0001'), '旧编号');
+      assert.equal(await data.readOutlineChapter(book.dir, 1, 1, '0001'), '旧编号');
+      assert.equal(await data.readOutlineChapter(book.dir, 1, 1, 1), '');
+      await assert.rejects(data.readOutlineChapter(book.dir, '1/../../style', 1, 1));
+      await assert.rejects(readResource(book, 'outline:chapter:9007199254740993:1:1'));
+      await fs.writeFile(np.outlineMain, '旧大纲');
+      await fs.link(other, np.outlineMaster);
+      await assert.rejects(data.readOutlineMaster(book.dir), { code: 'invalid_resource_name' });
+      assert.equal(await fs.readFile(np.outlineMain, 'utf8'), '旧大纲');
+    });
+    await test('MCP exact chapter filenames and legacy summary keys remain distinct', async () => {
+      const { readResource, writeResource, listResourceDescriptors } = require('../src/main/mcp/novelResources');
+      const book = await novels.createNovel({ title: '摘要文件名', dir: path.join(root, 'summary-paths') });
+      const chapterRef = 'chapter-雪.md';
+      await data.appendSummary(book.dir, { chapterRef, summary: '旧摘要' });
+      const ref = 'chapter-summary:' + chapterRef;
+      await assert.rejects(readResource(book, ref), { code: 'ENOENT' });
+      await writeResource(book, ref, '精确名称');
+      assert.equal((await readResource(book, ref)).content, '精确名称');
+      assert.match(await data.readSummary(book.dir, chapterRef), /旧摘要/);
+      const summaries = path.join(book.dir, 'summaries');
+      await fs.rename(summaries, summaries + '-saved');
+      await fs.symlink(path.join(dir, 'summaries'), summaries, 'dir');
+      await assert.rejects(listResourceDescriptors(book, { kinds: ['chapter-summary'] }), { code: 'invalid_resource_name' });
+      await assert.rejects(writeResource(book, ref, '禁止'), { code: 'invalid_resource_name' });
+      await assert.rejects(fs.access(path.join(dir, 'summaries', chapterRef + '.md')), { code: 'ENOENT' });
+    });
     await test('concurrent collection addition is not a deletion permit', async () => {
       await data.writeCharacter(dir, { id: 'a', name: '甲' });
       const baseline = await data.listCharacters(dir);
@@ -226,6 +357,17 @@ async function main() {
     await test('LAN HTTP draft IDs work without secure-context randomUUID', async () => {
       const { createDraftId } = await import('../src/components/manualDraftIdentity.mjs');
       assert.notEqual(createDraftId({}),createDraftId({}));
+    });
+    await test('draft notifications identify this page across tabs but not other clients or direct writes', async () => {
+      const { createDraftId, isLocalDraft } = await import('../src/components/manualDraftIdentity.mjs');
+      const other = await import('../src/components/manualDraftIdentity.mjs?other-page');
+      const { createCharacterDraft } = await import('../src/components/characterFormDraft.mjs');
+      const form = createCharacterDraft({ id: 'person-a' });
+      for (const id of [createDraftId(), createDraftId({}), form.draftId]) {
+        assert.equal(isLocalDraft(id), true);
+        assert.equal(other.isLocalDraft(id), false);
+      }
+      for (const id of [undefined, form.id, other.createDraftId()]) assert.equal(isLocalDraft(id), false);
     });
     await test('save receipt advances only submitted changes and never unseen neighbors', async () => {
       const { advanceDraftBaseline } = await import('../src/components/dataTabSave.mjs');

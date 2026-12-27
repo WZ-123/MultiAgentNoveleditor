@@ -16,6 +16,10 @@ const REQUIRED_PHASE_CAPTURES = Object.freeze({
     'codex-native-approved-write.png',
     'codex-native-rejected-write.png',
     'chat-chain-partial-save-stopped.png',
+    'mixed-asset-before.png',
+    'mixed-asset-after.png',
+    'mixed-chapter-diff.png',
+    'mixed-approval-receipt.png',
     'task-completion-continued.png',
   ]),
   '2': Object.freeze(['codex-native-restart-resume.png']),
@@ -240,6 +244,23 @@ async function run() {
         change: { resourceRef, replacements: [{ oldText: dirty ? '群山城邦。' : '沿海城邦。', newText: dirty ? '沙漠城邦。' : '群山城邦。', all: false }] },
         text: '世界观修改已保存并读回。' });
     }
+    if (text.startsWith('混合修改：')) {
+      const requirements = semanticTaskCases[text];
+      const [asset, chapter] = requirements.targetResourceRefs;
+      const content = chapterBytes('林澈收好青铜钥匙。');
+      return [
+        step(declaration(requirements, body, user)),
+        step(read(asset)), step(read(chapter)),
+        step(tool('prepare_novel_patch', { changes: [
+          { resourceRef: asset, content: JSON.stringify({ id: 'a', name: '青铜钥匙' }) },
+          { resourceRef: chapter, content },
+        ] })),
+        applyPrepared(),
+        step(read(asset), { readback: { resourceRef: asset } }),
+        step(read(chapter), { readback: { resourceRef: chapter, content } }),
+        { text: '钥匙和章节已按同一次批准保存并读回。' },
+      ];
+    }
     if (text.includes('保存后停止')) {
       const resourceRef = 'chapter:chapter-005.md';
       const content = chapterBytes('已经正式保存的第一处。');
@@ -361,6 +382,10 @@ async function run() {
     const novel = await novels.createNovel({ title: 'Codex 原生验收', dir: path.join(userDataRoot, 'qa-novel') });
     await novelData.writeChapterWithMeta(novel.dir, chapterName, initial, {}, { baseContent: '' });
     await novelData.writeChapterWithMeta(novel.dir, 'chapter-006.md', '甲乙丙。\n', {}, { baseContent: '' });
+    await novelData.upsertAsset(novel.dir, {
+      id: 'a', name: '旧钥匙', extension: { origin: '钟楼' },
+      grantedTo: [{ charId: 'lin', note: '交给林澈' }],
+    });
     await novelData.writeWorld(novel.dir, { lore: '沿海城邦。\n' });
     await appConfig.save({ lastNovelId: novel.id, lastNovelDir: novel.dir, feishuSync: { enabled: false } });
     await modelConfig.saveCredential({ id: 'fixture-key', name: 'Fixture Key', apiKey: 'fixture-secret' });

@@ -1,12 +1,12 @@
 'use strict';
 
-const fsp = require('node:fs/promises');
-const path = require('node:path');
 const novelData = require('../store/novelData');
+const { readNovelMetadata, validateNovelMetadata } = require('../store/novels');
 const storage = require('../store/projectTransactions');
 const { writeJson } = require('../store/jsonStore');
-const { novelPaths, outlineChapterPath } = require('../store/paths');
+const { novelPaths } = require('../store/paths');
 const { parseFrontmatter } = require('../store/frontmatter');
+const { assertEntityId } = require('../store/entityIdentity');
 const { assertChapterName } = require('../store/resourceIdentity');
 const { hash, contractError } = require('../codex-runtime/contracts');
 
@@ -46,6 +46,11 @@ function parseResourceRef(resourceRef) {
   for (const [prefix, kind] of prefixes) {
     if (!ref.startsWith(prefix)) continue;
     const key = safeId(ref.slice(prefix.length));
+    if (kind === 'asset' && key !== key.trim()) throw contractError('asset id is invalid', 'tool_scope_denied');
+    if (kind === 'character' || kind === 'character-memory') {
+      try { assertEntityId(key); }
+      catch { throw contractError(`${kind} id is invalid`, 'tool_scope_denied'); }
+    }
     return { kind, key: kind.startsWith('chapter') ? chapterName(key) : key };
   }
   throw contractError('novel resourceRef is invalid', 'tool_scope_denied');
@@ -140,18 +145,58 @@ function page(items, cursor, requestedLimit) {
   return { data, total: items.length, cursor: next < items.length ? String(next) : null, hasMore: next < items.length };
 }
 
+function needsStoredListing(options) {
+  const kinds = (options.kinds || []).map(String);
+  const stored = ['chapter', 'chapter-summary', 'character', 'character-memory', 'asset', 'timeline', 'outline'];
+  return !kinds.length || kinds.some(kind => stored.includes(kind));
+}
+
 async function listResourceDescriptors(entry, options = {}) {
+  const list = () => buildDescriptors(entry, options);
+  return needsStoredListing(options) ? storage.exclusive(entry.dir, list) : list();
+}
+
+function* timelineEventEntries(timeline) {
+  // readTimelineEvent returns the first matching row, even when legacy numeric
+  // and string IDs coincide. Keep every descriptor and its own display title.
+  const firstEventById = new Map();
+  for (const item of timeline) {
+    const key = novelData.timelineEventIdKey(item?.id);
+    if (key === null) continue;
+    const id = safeId(key, 'timeline id');
+    const descriptor = { resourceRef: `timeline:event:${id}`, kind: 'timeline', title: item.title || item.summary || id };
+    if (!firstEventById.has(key)) firstEventById.set(key, item);
+    yield { descriptor, event: firstEventById.get(key) };
+  }
+}
+
+// A missing projection can remove an existing mirror. Only infer absence from
+// a complete timeline, never from the tolerant listing used by search.
+async function readTimelineResources(entry) {
+  const timeline = await novelData.readTimelineStrict(entry.dir);
+  const resources = new Map();
+  function add(ref, value) {
+    if (!resources.has(ref)) resources.set(ref, serializeResource(entry, ref, parseResourceRef(ref), value));
+  }
+  add('timeline:all', timeline);
+  for (const { descriptor, event } of timelineEventEntries(timeline)) add(descriptor.resourceRef, event);
+  return resources;
+}
+
+// The normalized records belong to one enumeration only. Keep them separate
+// from descriptors so listing and search results cannot expose private fields.
+async function buildDescriptors(entry, options, entities) {
   // A scoped query must not load unrelated stores: a corrupt character cannot
   // prevent the model from listing or searching otherwise valid chapters.
   // Unfiltered calls still load every kind and report any canonical read error.
   const kinds = new Set((options.kinds || []).map(String));
   const needs = (...candidates) => !kinds.size || candidates.some(kind => kinds.has(kind));
-  const [chapters, characters, assets, timeline, summaryFiles, outlineHierarchy] = await Promise.all([
+  const [chapters, characters, assets, timeline, summaryFiles, outlineHierarchy] = await storage.finishReads([
     needs('chapter','chapter-summary') ? novelData.listChapters(entry.dir) : [],
     needs('character','character-memory') ? novelData.listCharacters(entry.dir) : [],
     needs('asset') ? novelData.listAssets(entry.dir) : [],
     needs('timeline') ? novelData.listTimeline(entry.dir) : [],
-    needs('chapter-summary') ? fsp.readdir(path.join(entry.dir, 'summaries')).catch((error) => error?.code === 'ENOENT' ? [] : Promise.reject(error)) : [],
+    needs('chapter-summary') ? novelData.listSummaryFiles(entry.dir) : [],
     needs('outline') ? novelData.listOutlineHierarchy(entry.dir) : {chapters:[]},
   ]);
   const existingSummaryFiles = new Set(summaryFiles);
@@ -173,47 +218,87 @@ async function listResourceDescriptors(entry, options = {}) {
   }
   for (const item of characters) {
     const id = safeId(item.id || item.name, 'character id');
-    descriptors.push({ resourceRef: `character:${id}`, kind: 'character', title: item.name || id });
+    const descriptor = { resourceRef: `character:${id}`, kind: 'character', title: item.name || id };
+    descriptors.push(descriptor);
+    entities?.set(descriptor, item);
     descriptors.push({ resourceRef: `character-memory:${id}`, kind: 'character-memory', title: `${item.name || id} 记忆` });
   }
   for (const item of assets) {
     const id = safeId(item.id, 'asset id');
-    descriptors.push({ resourceRef: `asset:${id}`, kind: 'asset', title: item.name || id });
+    const descriptor = { resourceRef: `asset:${id}`, kind: 'asset', title: item.name || id };
+    descriptors.push(descriptor);
+    entities?.set(descriptor, item);
   }
-  for (const item of timeline) {
-    const key = novelData.timelineEventIdKey(item?.id);
-    if (key === null) continue;
-    const id = safeId(key, 'timeline id');
-    descriptors.push({ resourceRef: `timeline:event:${id}`, kind: 'timeline', title: item.title || item.summary || id });
+  for (const { descriptor, event } of timelineEventEntries(timeline)) {
+    descriptors.push(descriptor);
+    entities?.set(descriptor, event);
   }
   for (const item of outlineHierarchy.chapters || []) descriptors.push({ resourceRef: `outline:chapter:${item.volIdx}:${item.secIdx}:${item.chIdx}`, kind: 'outline', title: `第${item.chIdx}章详纲` });
   return descriptors.filter(item => !kinds.size || kinds.has(item.kind)).sort((left, right) => left.resourceRef.localeCompare(right.resourceRef, 'zh-CN'));
+}
+
+function validatePlaces(value) {
+  if (!Array.isArray(value)) throw new Error('world:places 必须是 JSON 数组');
+  return value;
+}
+
+function parseCandidateJson(resourceRef, content, novelId) {
+  let value;
+  try { value = JSON.parse(String(content || '')); }
+  catch { throw new Error(`${resourceRef} 必须是有效 JSON`); }
+  if (resourceRef === 'novel:meta') return validateNovelMetadata(value, { expectedId: novelId });
+  if (resourceRef === 'world:places') return validatePlaces(value);
+  if (resourceRef.startsWith('asset:')) {
+    if (value?.id !== parseResourceRef(resourceRef).key) throw new Error(`${resourceRef} 的 asset.id 必须与 resourceRef 一致`);
+  }
+  return value;
+}
+
+// Check the supplied identity before normalization can trim or infer it.
+// Only candidate preparation may complete an omitted field, never WAL replay.
+function parseCharacterJson({ kind, key }, content, { allowMissing = false } = {}) {
+  const resourceRef = `${kind}:${key}`;
+  const field = kind === 'character' ? 'id' : 'characterId';
+  const value = parseCandidateJson(resourceRef, content);
+  if (allowMissing && value && !Object.hasOwn(value, field)) return value;
+  if (value?.[field] !== key) throw new Error(`${resourceRef} 的 ${field} 必须与 resourceRef 一致`);
+  return value;
 }
 
 async function writeResource(entry, resourceRef, content) {
   const parsed = parseResourceRef(resourceRef);
   const value = typeof content === 'string' ? content : stableJson(content);
   if (parsed.kind === 'chapter') {
-    let meta = {};
-    let before = '';
-    try { const snapshot = await novelData.readChapterWithMeta(entry.dir, parsed.key); meta = snapshot.metadata || {}; before = snapshot.content || ''; } catch (error) { if (error?.code !== 'ENOENT') throw error; }
-    await novelData.writeChapterWithMeta(entry.dir, parsed.key, value, meta, { baseContent: before });
-  } else if (parsed.kind === 'character') await novelData.writeCharacter(entry.dir, JSON.parse(value));
-  else if (parsed.kind === 'character-memory') await novelData.writeCharacterMemory(entry.dir, JSON.parse(value));
-  else if (parsed.kind === 'asset') await novelData.upsertAsset(entry.dir, JSON.parse(value));
+    const snapshot = await novelData.readChapterWithMeta(entry.dir, parsed.key);
+    await novelData.writeChapterWithMeta(entry.dir, parsed.key, value, snapshot.metadata || {}, {
+      baseContent: snapshot.content, expectedExists: snapshot.exists, expectedGeneration: snapshot.generation,
+    });
+  } else if (parsed.kind === 'character') await novelData.writeCharacter(entry.dir, parseCharacterJson(parsed, value));
+  else if (parsed.kind === 'character-memory') await novelData.writeCharacterMemory(entry.dir, parseCharacterJson(parsed, value), parsed.key);
+  else if (parsed.kind === 'asset') {
+    const asset = parseCandidateJson(resourceRef, value);
+    if (stableJson(novelData.normalizeAsset(asset)) !== value) throw new Error(`${resourceRef} 需要完整的资产快照`);
+    await novelData.upsertAsset(entry.dir, asset, { snapshot: true });
+  }
   else if (parsed.kind === 'timeline') await novelData.replaceTimeline(entry.dir, JSON.parse(value));
   else if (parsed.kind === 'timeline-event') {
     await novelData.replaceTimelineEvent(entry.dir, parsed.key, JSON.parse(value));
   } else if (parsed.kind === 'style') await novelData.writeStyleMemory(entry.dir, value);
-  else if (parsed.kind === 'outline' && parsed.key === 'nodes') await novelData.writeOutlineNodes(entry.dir, JSON.parse(value));
-  else if (parsed.kind === 'outline' && parsed.key === 'hierarchy') await novelData.writeHierarchicalOutline(entry.dir, JSON.parse(value));
+  else if (parsed.kind === 'outline' && parsed.key === 'nodes') await novelData.writeOutlineNodesDocument(entry.dir, parseCandidateJson(resourceRef, value));
   else if (parsed.kind === 'outline' && parsed.key === 'master') await novelData.writeOutlineMaster(entry.dir, value);
-  else if (parsed.kind === 'outline' && parsed.key === 'chapter') await storage.writeFile(outlineChapterPath(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex), value);
+  else if (parsed.kind === 'outline' && parsed.key === 'chapter') await novelData.writeOutlineChapter(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex, value);
   else if (parsed.kind === 'world') {
-    const world = await novelData.readWorld(entry.dir);
-    await novelData.writeWorld(entry.dir, parsed.key === 'lore' ? { lore: value } : { places: JSON.parse(value) }, { baseLore: world.lore || '' });
-  } else if (parsed.kind === 'novel') await writeJson(path.join(entry.dir, 'novel.json'), JSON.parse(value));
-  else if (parsed.kind === 'chapter-summary') await storage.writeFile(path.join(entry.dir, 'summaries', `${parsed.key}.md`), value);
+    if (parsed.key === 'lore') {
+      const { lore } = await novelData.readWorld(entry.dir, { fields: ['lore'] });
+      await novelData.writeWorld(entry.dir, { lore: value }, { baseLore: lore, readback: false });
+    } else {
+      await novelData.writeWorld(entry.dir, { places: parseCandidateJson('world:places', value) }, { readback: false });
+    }
+  } else if (parsed.kind === 'novel') {
+    // Direct writes and crash recovery may bypass candidate preparation.
+    const current = await readNovelMetadata(entry.dir, { expectedId: entry.id });
+    await writeJson(novelPaths(entry.dir).novelMeta, parseCandidateJson('novel:meta', value, current.id));
+  } else if (parsed.kind === 'chapter-summary') await novelData.writeStoredSummary(entry.dir, parsed.key, value);
   else throw new Error(`该资源暂不支持写入：${resourceRef}`);
 }
 async function deleteResource(entry, resourceRef) {
@@ -224,8 +309,8 @@ async function deleteResource(entry, resourceRef) {
   else if (parsed.kind === 'character-memory') await novelData.deleteCharacterMemory(entry.dir, parsed.key);
   else if (parsed.kind === 'asset') await novelData.deleteAsset(entry.dir, parsed.key);
   else if (parsed.kind === 'timeline-event') await novelData.replaceTimelineEvent(entry.dir, parsed.key, null);
-  else if (parsed.kind === 'outline' && parsed.key === 'chapter') await storage.writeFile(outlineChapterPath(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex), null);
-  else if (parsed.kind === 'chapter-summary') await storage.writeFile(path.join(entry.dir, 'summaries', `${parsed.key}.md`), null);
+  else if (parsed.kind === 'outline' && parsed.key === 'chapter') await novelData.writeOutlineChapter(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex, null);
+  else if (parsed.kind === 'chapter-summary') await novelData.writeStoredSummary(entry.dir, parsed.key, null);
   else throw Object.assign(new Error(`该资源不允许删除：${resourceRef}`), { code: 'unsupported_resource_deletion' });
 }
 
@@ -233,18 +318,13 @@ async function readResource(entry, resourceRef) {
   const parsed = parseResourceRef(resourceRef);
   let value;
   if (parsed.kind === 'novel') {
-    value = JSON.parse(await fsp.readFile(path.join(entry.dir, 'novel.json'), 'utf8'));
+    value = await readNovelMetadata(entry.dir, { expectedId: entry.id });
   } else if (parsed.kind === 'chapter') {
-    // The editor treats a missing file as an empty draft. Resource and
-    // transaction reads must distinguish absence from an existing empty file.
-    const raw = await fsp.readFile(path.join(novelPaths(entry.dir).chapters, parsed.key), 'utf8');
-    const { metadata, body } = parseFrontmatter(raw);
-    value = metadata ? body : raw;
+    value = await novelData.readChapter(entry.dir, parsed.key, { required: true });
   }
-  else if (parsed.kind === 'chapter-summary') value = await fsp.readFile(path.join(novelPaths(entry.dir).summaries, `${parsed.key}.md`), 'utf8');
-  else if (parsed.kind === 'character') value = await novelData.readCharacter(entry.dir, parsed.key);
-  else if (parsed.kind === 'character-memory') value = await novelData.characterMemoryExists(entry.dir, parsed.key)
-    ? await novelData.readCharacterMemory(entry.dir, parsed.key) : null;
+  else if (parsed.kind === 'chapter-summary') value = await novelData.readStoredSummary(entry.dir, parsed.key);
+  else if (parsed.kind === 'character') value = await novelData.readCharacter(entry.dir, parsed.key, { exact: true });
+  else if (parsed.kind === 'character-memory') value = await novelData.readStoredCharacterMemory(entry.dir, parsed.key);
   else if (parsed.kind === 'asset') value = await novelData.readAsset(entry.dir, parsed.key);
   else if (parsed.kind === 'timeline') value = await novelData.readTimelineStrict(entry.dir);
   else if (parsed.kind === 'timeline-event') value = await novelData.readTimelineEvent(entry.dir, parsed.key);
@@ -252,11 +332,15 @@ async function readResource(entry, resourceRef) {
   else if (parsed.kind === 'outline' && parsed.key === 'nodes') value = await novelData.readOutlineNodes(entry.dir);
   else if (parsed.kind === 'outline' && parsed.key === 'hierarchy') value = await novelData.listOutlineHierarchy(entry.dir);
   else if (parsed.kind === 'outline' && parsed.key === 'master') value = await novelData.readOutlineMaster(entry.dir);
-  else if (parsed.kind === 'outline' && parsed.key === 'chapter') value = await fsp.readFile(outlineChapterPath(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex), 'utf8');
+  else if (parsed.kind === 'outline' && parsed.key === 'chapter') value = await novelData.readOutlineChapter(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex, { required: true });
   else if (parsed.kind === 'world') {
     const world = await novelData.readWorld(entry.dir, { fields: [parsed.key] });
-    value = parsed.key === 'lore' ? world?.lore || '' : world?.places || [];
+    value = world[parsed.key];
   }
+  return serializeResource(entry, resourceRef, parsed, value);
+}
+
+function serializeResource(entry, resourceRef, parsed, value) {
   if (value == null) throw contractError(`小说资源不存在：${resourceRef}`, 'context_incomplete', { reason: 'resource_not_found', resourceRef });
   const content = typeof value === 'string' ? value : stableJson(value);
   return {
@@ -269,21 +353,52 @@ async function readResource(entry, resourceRef) {
   };
 }
 
-async function listResources(entry, options = {}) {
-  const kinds = new Set((options.kinds || []).map(String));
+async function readListedResource(entry, descriptor, entities) {
+  const { resourceRef } = descriptor;
+  if (!entities.has(descriptor)) return readResource(entry, resourceRef);
+  return serializeResource(entry, resourceRef, parseResourceRef(resourceRef), entities.get(descriptor));
+}
+
+function readWorkspaceResources(entry) {
+  // Finish the local snapshot before the caller starts writing mirror files.
+  return storage.exclusive(entry.dir, async () => {
+    const entities = new Map();
+    const descriptors = await buildDescriptors(entry, {}, entities);
+    const resources = [];
+    for (const descriptor of descriptors) {
+      try { resources.push(await readListedResource(entry, descriptor, entities)); }
+      catch (error) {
+        if (!['context_incomplete', 'ENOENT', 'timeline_corrupt'].includes(error?.code)) throw error;
+      }
+    }
+    return resources;
+  });
+}
+
+function scopedDescriptors(listed, options) {
   const allowed = new Set((options.allowedResourceRefs || []).map(String));
-  const all = await listResourceDescriptors(entry, options);
-  const scoped = allowed.size ? all.filter((item) => allowed.has(item.resourceRef)) : all;
-  const filtered = kinds.size ? scoped.filter((item) => kinds.has(item.kind)) : scoped;
-  return page(filtered, options.cursor, options.limit);
+  return allowed.size ? listed.filter(item => allowed.has(item.resourceRef)) : listed;
+}
+
+async function listResources(entry, options = {}) {
+  const listed = await listResourceDescriptors(entry, options);
+  return page(scopedDescriptors(listed, options), options.cursor, options.limit);
 }
 
 async function searchResources(entry, options = {}) {
   const query = normalizeSearchQuery(options.query);
   if (!query) throw contractError('search query is required', 'tool_scope_denied');
-  const kinds = new Set((options.kinds || []).map(String));
-  const allowed = new Set((options.allowedResourceRefs || []).map(String));
-  const descriptors = (await listResourceDescriptors(entry, options)).filter((item) => (!allowed.size || allowed.has(item.resourceRef)) && (!kinds.size || kinds.has(item.kind)));
+  const entities = new Map();
+  const list = async () => scopedDescriptors(await buildDescriptors(entry, options, entities), options);
+  // Static metadata can resolve an empty scope without touching the project.
+  const known = needsStoredListing(options) ? null : await list();
+  const { matches, skippedMissing } = known?.length === 0
+    ? { matches: [], skippedMissing: 0 }
+    : await storage.exclusive(entry.dir, async () => searchListedResources(entry, known || await list(), entities, query));
+  return { ...page(matches, options.cursor, options.limit), query, truncated: false, skippedMissing, sourceHash: hash(matches) };
+}
+
+async function searchListedResources(entry, descriptors, entities, query) {
   const indexedMatches = [];
   let skippedMissing = 0;
   let nextIndex = 0;
@@ -293,12 +408,13 @@ async function searchResources(entry, options = {}) {
       nextIndex += 1;
       const descriptor = descriptors[descriptorIndex];
       let resource;
-      try { resource = await readResource(entry, descriptor.resourceRef); }
+      try { resource = await readListedResource(entry, descriptor, entities); }
       catch (error) {
         if (error?.code === 'context_incomplete' || error?.code === 'ENOENT') {
           skippedMissing += 1;
           continue;
         }
+        nextIndex = descriptors.length;
         throw error;
       }
       const normalized = normalizeSearchText(`${descriptor.title}\n${resource.content}`);
@@ -316,9 +432,14 @@ async function searchResources(entry, options = {}) {
       } });
     }
   };
-  await Promise.all(Array.from({ length: Math.min(16, descriptors.length) }, () => worker()));
+  await storage.finishReads(Array.from({ length: Math.min(16, descriptors.length) }, () => worker()));
   const matches = indexedMatches.sort((left, right) => left.descriptorIndex - right.descriptorIndex).map((item) => item.value);
-  return { ...page(matches, options.cursor, options.limit), query, truncated: false, skippedMissing, sourceHash: hash(matches) };
+  return { matches, skippedMissing };
+}
+
+async function listChapterResourceRefs(entry) {
+  const chapters = await listResourceDescriptors(entry, { kinds: ['chapter'] });
+  return chapters.map(item => item.resourceRef);
 }
 
 module.exports = {
@@ -327,14 +448,19 @@ module.exports = {
   chineseCharacterCount,
   RESOURCE_KINDS,
   chapterName,
+  listChapterResourceRefs,
   listResourceDescriptors,
   listResources,
   normalizeSearchQuery,
   normalizeSearchText,
   page,
+  parseCandidateJson,
+  parseCharacterJson,
   parseResourceRef,
   proseRepetitionEvidence,
   readResource,
+  readTimelineResources,
+  readWorkspaceResources,
   writeResource,
   deleteResource,
   safeId,

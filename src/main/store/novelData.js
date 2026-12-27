@@ -6,17 +6,18 @@
  */
 
 const path = require('node:path');
-const { createHash } = require('node:crypto');
 const fs = require('node:fs').promises;
-const { assertEntityId, entityFileName, safeEntityPath, assertContainedFile } = require('./entityIdentity');
+const { assertEntityId, entityFileName, characterFileName, listCharacterFiles, legacyFileIsCard, assertContainedFile, assertProjectFile, readProjectText, readOptionalProjectText } = require('./entityIdentity');
 const fastGlob = require('fast-glob');
-const lockfile = require('proper-lockfile');
-const { novelPaths, ensureNovelLayout, generateId, outlineVolumePath, outlineSectionPath, outlineChapterPath, outlineVolumeDir, outlineSectionDir } = require('./paths');
+const { novelPaths, ensureNovelLayout, generateId, outlineVolumePath, outlineSectionPath, outlineChapterPath } = require('./paths');
+const { computeChapterDisplayName, resolveDirectoryChapterNaming, toChineseNum } = require('../../domain/chapterNaming.mjs');
 const { CHARACTER_MEMORY_CATEGORIES, emptyCharacterMemory } = require('../../domain/characterMemory.mjs');
-const { parseFrontmatter, serializeFrontmatter, readFrontmatterFromFile, computeNextInsertName } = require('./frontmatter');
-const { readJson, writeJson, listJsonFiles, deleteFile, appendJsonl, readJsonl } = require('./jsonStore');
+const { parseFrontmatter, serializeFrontmatter, computeNextInsertName } = require('./frontmatter');
+const { writeJson, deleteFile, appendJsonl, parseJsonl } = require('./jsonStore');
 const storage = require('./projectTransactions');
 const {
+  chapterIdentityKey: fileIdentityKey,
+  identityError,
   assertChapterName,
   assertWritableChapterName,
   chapterPath,
@@ -60,11 +61,10 @@ function _isGeneratedCharacterId(value) {
 }
 
 function _slugifyCharacterId(value) {
-  const raw = _cleanStr(value)
+  return _cleanStr(value)
     .toLowerCase()
     .replace(/[^a-z0-9\u4e00-\u9fff]+/g, '-')
     .replace(/^-+|-+$/g, '');
-  return raw || generateId('char');
 }
 
 function _parseRawCharacter(value) {
@@ -127,9 +127,12 @@ function normalizeCharacter(character, options = {}) {
   if (!_isPlainObject(character)) return null;
   const raw = options.migrateLegacy === false || character.normalizationVersion === 2 ? null : _parseRawCharacter(character.__raw);
   const next = { ...(raw || {}), ...character };
-  const name = _cleanStr(next.name) || _cleanStr(next.originalName)
-    || (!_isGeneratedCharacterId(next.id) ? _cleanStr(next.id) : '') || '未命名角色';
-  next.id = assertEntityId(_cleanStr(next.id) || _slugifyCharacterId(name));
+  const label = _cleanStr(next.name) || _cleanStr(next.originalName);
+  const name = label || (!_isGeneratedCharacterId(next.id) ? _cleanStr(next.id) : '') || '未命名角色';
+  // Only new cards may invent an ID. A stored legacy name must resolve the same way on every read.
+  const id = _cleanStr(next.id) || _slugifyCharacterId(options.stored ? label : name);
+  if (!id && options.stored) throw identityError('已存角色卡无法确定稳定编号');
+  next.id = assertEntityId(id || generateId('char'));
   next.name = _hasOwn(next, 'name') ? _cleanStr(next.name) : name;
   for (const key of ['role', 'faction', 'gender', 'age', 'sourceWork', 'originalName', 'bio', 'appearance', 'personality', 'background', 'quotes']) {
     next[key] = typeof next[key] === 'string' ? next[key] : _cleanStr(next[key]);
@@ -144,10 +147,6 @@ function normalizeCharacter(character, options = {}) {
 
 // ---------------- Characters ----------------
 
-function _characterJsonFiles(files) {
-  return (Array.isArray(files) ? files : []).filter((file) => !/\.memory\.json$/i.test(file));
-}
-
 function _characterIndexSummary(character) {
   const parts = [
     character?.personality,
@@ -159,215 +158,231 @@ function _characterIndexSummary(character) {
   return text.length > 240 ? `${text.slice(0, 240)}...` : text;
 }
 
-async function _buildCharacterIndexEntry(file, character) {
-  let updatedAt = 0;
-  try {
-    const stat = await fs.stat(file);
-    updatedAt = Math.floor(stat.mtimeMs);
-  } catch {
-    updatedAt = Date.now();
-  }
+function _characterIndexEntry({ stat, character }) {
   return {
     id: character.id,
     name: character.name,
-    aliases: Array.isArray(character.aliases) ? character.aliases : [],
-    role: character.role || '',
-    faction: character.faction || '',
-    sourceWork: character.sourceWork || '',
-    originalName: character.originalName || '',
-    updatedAt,
+    aliases: character.aliases,
+    role: character.role,
+    faction: character.faction,
+    sourceWork: character.sourceWork,
+    originalName: character.originalName,
+    updatedAt: Math.floor(stat.mtimeMs),
     summary: _characterIndexSummary(character),
   };
 }
 
-async function _buildCharacterIndexSnapshot(novelDir) {
-  const np = ensureNovelLayout(novelDir);
-  const files = _characterJsonFiles(await listJsonFiles(np.characters)).sort();
-  const characters = [];
-  for (const file of files) {
-    await assertContainedFile(np.characters, file);
-    const character = normalizeCharacter(await readJson(file, null));
-    if (!character) continue;
-    characters.push(await _buildCharacterIndexEntry(file, character));
+async function characterSources(np, withStats = false) {
+  const sources = [];
+  for (const name of await listCharacterFiles(np.root)) {
+    const file = path.join(np.characters, name);
+    const source = { file };
+    if (withStats) {
+      source.stat = await assertProjectFile(np.root, file);
+      if (!source.stat) throw identityError('character disappeared during indexing', 'stale_character');
+    }
+    sources.push(source);
   }
-  return { schemaVersion: 1, generatedAt: Date.now(), characters };
+  return sources;
+}
+
+function ambiguousCharacter(id) {
+  return identityError(`角色身份对应多个文件，需先审阅：${id}`, 'ambiguous_entity_identity');
+}
+
+async function loadCharacterCards(np, sources, { capture = false } = {}) {
+  const cards = new Map();
+  for (const source of sources) {
+    const before = await readProjectText(np.root, source.file);
+    const character = normalizeCharacter(JSON.parse(before), { stored: true });
+    if (!character) throw identityError(`角色卡必须是对象：${path.basename(source.file)}`);
+    if (cards.has(character.id)) throw ambiguousCharacter(character.id);
+    if (capture) source.baseline = { relative: 'characters/' + path.basename(source.file), before, beforeHash: contentHashExact(before) };
+    source.character = character;
+    cards.set(character.id, source);
+  }
+  return cards;
+}
+
+// An old or stale index can be derived again. A damaged file must not be
+// silently replaced by a read, by a card edit or by an unrelated import.
+async function storedCharacterIndex(np) {
+  const text = await readOptionalProjectText(np.root, np.charactersIndex);
+  if (text === null) return null;
+  const index = JSON.parse(text);
+  const ids = new Set();
+  if (!Array.isArray(index?.characters)) throw identityError('角色索引缺少 characters 数组');
+  for (const row of index.characters) {
+    if (typeof row?.id !== 'string') throw identityError('角色索引缺少角色编号');
+    const id = assertEntityId(row.id);
+    if (ids.has(id)) throw ambiguousCharacter(id);
+    ids.add(id);
+  }
+  return index;
+}
+
+// Include the directory membership and the actual summary rows. Neither a
+// count nor a global generation time can identify a replaced or edited card.
+function characterIndexFingerprint(sources, characters) {
+  const files = sources.map(({ file, stat }) => [
+    path.basename(file), stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs,
+  ]).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  return contentHashExact(JSON.stringify([files, characters]));
+}
+
+async function saveCharacterIndex(np, sources, { persist = true, sortByName = false } = {}) {
+  const characters = sources.map(_characterIndexEntry);
+  if (sortByName) characters.sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id, 'zh-Hans-CN'));
+  const sourceFingerprint = characterIndexFingerprint(sources, characters);
+  const index = { schemaVersion: 1, generatedAt: Date.now(), characters, sourceFingerprint };
+  if (persist) await writeJson(np.charactersIndex, index);
+  return index;
+}
+
+async function characterIndex(novelDir, { persist = true, force = false } = {}) {
+  const np = novelPaths(novelDir);
+  const index = await storedCharacterIndex(np);
+  const sources = await characterSources(np, true);
+  if (!force && index && index.characters.length === sources.length &&
+      index.sourceFingerprint === characterIndexFingerprint(sources, index.characters)) return index;
+  sources.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0);
+  await loadCharacterCards(np, sources);
+  return saveCharacterIndex(np, sources, { persist });
 }
 
 async function rebuildCharacterIndex(novelDir) {
-  const np = ensureNovelLayout(novelDir);
-  const index = await _buildCharacterIndexSnapshot(novelDir);
-  await writeJson(np.charactersIndex, index);
-  return index;
+  return characterIndex(novelDir, { force: true });
 }
 
 async function readCharacterIndex(novelDir, options = {}) {
-  const np = ensureNovelLayout(novelDir);
-  const persistRebuild = options.persistRebuild !== false;
-  const files = _characterJsonFiles(await listJsonFiles(np.characters));
-  const index = await readJson(np.charactersIndex, null);
-  if (!index || !Array.isArray(index.characters) || index.characters.length !== files.length) {
-    return persistRebuild ? rebuildCharacterIndex(novelDir) : _buildCharacterIndexSnapshot(novelDir);
-  }
-  const generatedAt = Number(index.generatedAt) || 0;
-  for (const file of files) {
-    try {
-      const stat = await fs.stat(file);
-      if (Math.floor(stat.mtimeMs) > generatedAt) {
-        return persistRebuild ? rebuildCharacterIndex(novelDir) : _buildCharacterIndexSnapshot(novelDir);
-      }
-    } catch {
-      return persistRebuild ? rebuildCharacterIndex(novelDir) : _buildCharacterIndexSnapshot(novelDir);
-    }
-  }
-  return index;
+  return characterIndex(novelDir, { persist: options.persistRebuild !== false });
 }
 
 async function listCharacterIndex(novelDir, options = {}) {
-  const index = await readCharacterIndex(novelDir, options);
-  return Array.isArray(index.characters) ? index.characters : [];
+  return (await readCharacterIndex(novelDir, options)).characters;
 }
 
-async function upsertCharacterIndex(novelDir, character) {
-  const np = ensureNovelLayout(novelDir);
-  let index = await readJson(np.charactersIndex, null);
-  if (!index || !Array.isArray(index.characters)) {
-    index = { schemaVersion: 1, generatedAt: Date.now(), characters: [] };
-  }
-  const file = await safeEntityPath(np.characters, character.id);
-  const entry = await _buildCharacterIndexEntry(file, character);
-  const nextCharacters = index.characters.filter((item) => item?.id !== character.id);
-  nextCharacters.push(entry);
-  nextCharacters.sort((left, right) => String(left.name || left.id).localeCompare(String(right.name || right.id), 'zh-Hans-CN'));
-  const next = { schemaVersion: 1, generatedAt: Date.now(), characters: nextCharacters };
-  await writeJson(np.charactersIndex, next);
-  return entry;
-}
-
-async function removeCharacterFromIndex(novelDir, characterId) {
-  const np = ensureNovelLayout(novelDir);
-  const index = await readJson(np.charactersIndex, null);
-  if (!index || !Array.isArray(index.characters)) return null;
-  const wanted = _cleanStr(characterId);
-  const next = {
-    schemaVersion: 1,
-    generatedAt: Date.now(),
-    characters: index.characters.filter((item) => item?.id !== wanted),
-  };
-  await writeJson(np.charactersIndex, next);
-  return next;
+// Review targets and their byte baselines must describe the same read.
+async function listCharacterSources(novelDir) {
+  const np = novelPaths(novelDir);
+  return loadCharacterCards(np, await characterSources(np), { capture: true });
 }
 
 async function listCharacters(novelDir) {
   const np = novelPaths(novelDir);
-  const files = _characterJsonFiles(await listJsonFiles(np.characters));
-  const out = [];
-  for (const f of files) {
-    await assertContainedFile(np.characters, f);
-    const obj = normalizeCharacter(await readJson(f, null));
-    if (obj) {
-      if (out.some((c) => c.id === obj.id)) throw Object.assign(new Error(`角色身份对应多个文件：${obj.id}`), { code: 'ambiguous_entity_identity' });
-      out.push(obj);
+  const cards = await loadCharacterCards(np, await characterSources(np));
+  return Array.from(cards.values(), row => row.character);
+}
+
+function resolveCharacter(cards, id, { exact = false } = {}) {
+  const key = assertEntityId(id);
+  if (cards.has(key) || exact) return cards.get(key) || null;
+  const lower = key.toLowerCase();
+  const aliases = [...cards.values()].filter(({ file, character }) =>
+    [path.basename(file, '.json'), character.name, character.originalName, ...character.aliases]
+      .some(value => value.toLowerCase() === lower));
+  if (aliases.length > 1) throw ambiguousCharacter(key);
+  return aliases[0] || null;
+}
+
+async function readCharacter(novelDir, id, options = {}) {
+  const np = novelPaths(novelDir);
+  const cards = await loadCharacterCards(np, await characterSources(np));
+  return resolveCharacter(cards, id, options)?.character || null;
+}
+
+async function changeCharacter(novelDir, change) {
+  const np = ensureNovelLayout(novelDir);
+  return fileLocks.withLocks([np.characters], async () => {
+    await storedCharacterIndex(np);
+    const cards = await loadCharacterCards(np, await characterSources(np, true));
+    const result = await change(np, cards);
+    if (result) await saveCharacterIndex(np, [...cards.values()], { sortByName: true });
+    return result;
+  });
+}
+
+async function saveCharacterCard(np, cards, character, options = {}) {
+  const normalized = normalizeCharacter(character);
+  if (!normalized?.id) throw new Error('character.id required');
+  const existing = cards.get(normalized.id);
+  const file = path.join(np.characters, characterFileName(normalized.id));
+  const wanted = path.basename(file).normalize('NFKC').toLowerCase();
+  for (const item of cards.values()) {
+    if (item.file === file && item === existing) continue;
+    if (path.basename(item.file).normalize('NFKC').toLowerCase() === wanted) {
+      throw identityError('character identity collides with an existing file', 'resource_name_conflict');
     }
   }
-  return out;
-}
-
-async function resolveCharacterFile(novelDir, id, options = {}) {
-  const key = assertEntityId(id), np = novelPaths(novelDir);
-  const exact = [], aliases = [];
-  for (const file of _characterJsonFiles(await listJsonFiles(np.characters)).sort()) {
-    await assertContainedFile(np.characters, file);
-    const character = normalizeCharacter(await readJson(file, null));
-    if (!character) continue;
-    const entry = { file, fileId: path.basename(file, '.json'), character };
-    if (character.id === key) exact.push(entry);
-    else if (!options.exact && [entry.fileId, character.name, character.originalName, ...(character.aliases || [])]
-      .some((v) => String(v || '').toLowerCase() === key.toLowerCase())) aliases.push(entry);
+  // Case-insensitive volumes can also resolve a file outside the JSON listing.
+  if (existing?.file !== file && await assertProjectFile(np.root, file)) {
+    throw identityError('character file belongs to a different identity', 'resource_name_conflict');
   }
-  const matches = exact.length ? exact : aliases;
-  if (matches.length > 1) throw Object.assign(new Error(`角色身份对应多个文件，需先审阅：${key}`), { code: 'ambiguous_entity_identity' });
-  return matches[0] || null;
-}
-
-async function readCharacter(novelDir, id) {
-  const resolved = await resolveCharacterFile(novelDir, id);
-  return resolved?.character || null;
+  if (options.expectedCharacter && JSON.stringify(existing?.character || null) !== JSON.stringify(options.expectedCharacter)) {
+    throw identityError('character changed during update', 'stale_character');
+  }
+  await writeJson(file, { schemaVersion: 1, ...normalized });
+  if (existing && existing.file !== file) await deleteFile(existing.file);
+  cards.set(normalized.id, { file, character: normalized, stat: await assertProjectFile(np.root, file) });
+  return normalized;
 }
 
 async function writeCharacter(novelDir, character, options = {}) {
-  const normalized = normalizeCharacter(character);
-  if (!normalized?.id) throw new Error('character.id required');
-  const np = ensureNovelLayout(novelDir);
-  const file = await safeEntityPath(np.characters, normalized.id);
-  return fileLocks.withLocks([np.characters], async () => {
-    const wantedName = entityFileName(normalized.id);
-    for (const existing of await listJsonFiles(np.characters)) {
-      const name = path.basename(existing);
-      if (name !== wantedName && name.normalize('NFKC').toLowerCase() === wantedName.normalize('NFKC').toLowerCase()) {
-        throw Object.assign(new Error('character identity collides with an existing file'), { code: 'resource_name_conflict' });
-      }
-    }
-    const targetCharacter = normalizeCharacter(await readJson(file, null));
-    if (targetCharacter && targetCharacter.id !== normalized.id) throw Object.assign(new Error('character file belongs to a different identity'), { code: 'resource_name_conflict' });
-    if (options.expectedCharacter) {
-      const current = (await resolveCharacterFile(novelDir, normalized.id, { exact: true }))?.character || null;
-      if (JSON.stringify(current) !== JSON.stringify(options.expectedCharacter)) throw Object.assign(new Error('character changed during update'), { code: 'stale_character' });
-    }
-    const legacy = await resolveCharacterFile(novelDir, normalized.id, { exact: true });
-    await writeJson(file, { schemaVersion: 1, ...normalized });
-    if (legacy && path.resolve(legacy.file) !== path.resolve(file)) await deleteFile(legacy.file);
-    await upsertCharacterIndex(novelDir, normalized);
-    return normalized;
-  });
+  return changeCharacter(novelDir, (np, cards) => saveCharacterCard(np, cards, character, options));
 }
 
 async function patchCharacter(novelDir, id, patch) {
-  const resolved = await resolveCharacterFile(novelDir, id);
-  if (!resolved?.character) throw new Error(`character not found: ${id}`);
-  const canonicalId = _cleanStr(resolved.character.id || resolved.fileId);
-  const next = _deepMergePatch(resolved.character, _isPlainObject(patch) ? patch : {});
-  // Names and aliases are valid lookup keys, but never new identities.
-  next.id = canonicalId;
-  const written = await writeCharacter(novelDir, next);
-  const canonicalFile = await safeEntityPath(ensureNovelLayout(novelDir).characters, canonicalId);
-  if (path.resolve(resolved.file) !== path.resolve(canonicalFile)) {
-    await deleteFile(resolved.file);
-  }
-  return written;
-}
-
-async function deleteCharacter(novelDir, id) {
-  return fileLocks.withLocks([novelPaths(novelDir).characters], async () => {
-    const resolved = await resolveCharacterFile(novelDir, id);
-    if (!resolved) return null;
-    await deleteFile(resolved.file);
-    await removeCharacterFromIndex(novelDir, resolved.character?.id || resolved.fileId);
-    return resolved.character || null;
+  return changeCharacter(novelDir, (np, cards) => {
+    const resolved = resolveCharacter(cards, id);
+    if (!resolved) throw new Error(`character not found: ${id}`);
+    const next = _deepMergePatch(resolved.character, _isPlainObject(patch) ? patch : {});
+    // Names and aliases are valid lookup keys, but never new identities.
+    next.id = resolved.character.id;
+    return saveCharacterCard(np, cards, next);
   });
 }
 
-function characterMemoryPath(novelDir, characterId) {
-  const np = novelPaths(novelDir);
-  const id = _cleanStr(characterId);
-  if (!id || id.includes('..') || /[\\/\0]/u.test(id)) throw new Error('characterMemory.characterId invalid');
-  // A separate namespace avoids collisions with legacy lossy filenames and cards.
-  return path.join(np.characters, '.memories', `${createHash('sha256').update(id).digest('hex')}.json`);
+async function deleteCharacter(novelDir, id) {
+  return changeCharacter(novelDir, async (_np, cards) => {
+    const resolved = resolveCharacter(cards, id, { exact: true });
+    if (!resolved) return null;
+    await deleteFile(resolved.file);
+    cards.delete(resolved.character.id);
+    return resolved.character;
+  });
 }
 
-async function storedCharacterMemory(novelDir, characterId) {
-  const id = _cleanStr(characterId);
-  const missing = Symbol('missing memory');
-  const memory = await readJson(characterMemoryPath(novelDir, id), missing);
-  if (memory !== missing) {
-    normalizeCharacterMemory(memory, id);
-    if (memory.characterId !== id) throw new Error(`角色记忆身份不匹配：${id}`);
-    return memory;
+async function resolveCharacterMemory(novelDir, characterId, { deleting = false } = {}) {
+  const id = assertEntityId(typeof characterId === 'string' ? characterId : _cleanStr(characterId));
+  const { characters } = novelPaths(novelDir);
+  const file = path.join(characters, '.memories', contentHashExact(id) + '.json');
+  const legacy = path.join(characters, id.replace(/[^\w.\-\u4e00-\u9fff]/gu, '_') + '.memory.json');
+  const files = [];
+  let memory = null;
+  for (const target of [file, legacy]) {
+    let value;
+    try {
+      await assertContainedFile(novelDir, path.dirname(target));
+      const info = await fs.lstat(target);
+      if (!info.isFile() || info.nlink > 1) throw identityError('character memory must be a regular file without links');
+      const bytes = await fs.readFile(target);
+      value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    } catch (error) {
+      if (error.code === 'ENOENT') continue;
+      // The hashed filename supports IDs too long for the old on-disk format.
+      if (target === legacy && error.code === 'ENAMETOOLONG') continue;
+      throw error;
+    }
+    if (target === legacy && legacyFileIsCard(path.basename(target), value)) continue;
+    if (!_isPlainObject(value) || typeof value.characterId !== 'string' || !value.characterId) throw new Error('characterMemory.characterId required');
+    // Multiple IDs can map to the same legacy filename. Only its exact owner may use it.
+    if (target === legacy && value.characterId !== id) continue;
+    const normalized = normalizeCharacterMemory(value, id);
+    memory ??= normalized;
+    files.push(target);
+    if (!deleting) break;
   }
-  const legacy = path.join(novelPaths(novelDir).characters, `${id.replace(/[^\w.\-\u4e00-\u9fff]/gu, '_')}.memory.json`);
-  const previous = await readJson(legacy, missing);
-  if (previous !== missing && !_isPlainObject(previous)) throw new Error('legacy characterMemory must be an object');
-  // Never borrow another character's legacy file, even if the sanitized IDs collide.
-  return previous?.characterId === id ? previous : null;
+  return { id, file, memory, files };
 }
 
 function normalizeCharacterMemory(memory, characterId) {
@@ -384,20 +399,21 @@ function normalizeCharacterMemory(memory, characterId) {
   return next;
 }
 
+async function readStoredCharacterMemory(novelDir, characterId) {
+  return (await resolveCharacterMemory(novelDir, characterId)).memory;
+}
+
 async function readCharacterMemory(novelDir, characterId) {
-  const memory = await storedCharacterMemory(novelDir, characterId);
-  return memory == null ? emptyCharacterMemory(_cleanStr(characterId)) : normalizeCharacterMemory(memory, characterId);
+  return await readStoredCharacterMemory(novelDir, characterId) ?? emptyCharacterMemory(_cleanStr(characterId));
 }
 
 async function characterMemoryExists(novelDir, characterId) {
-  return !!(await storedCharacterMemory(novelDir, characterId));
+  return !!(await readStoredCharacterMemory(novelDir, characterId));
 }
 
 async function deleteCharacterMemory(novelDir, characterId) {
-  await deleteFile(characterMemoryPath(novelDir, characterId));
-  const id = _cleanStr(characterId);
-  const legacy = path.join(novelPaths(novelDir).characters, `${id.replace(/[^\w.\-\u4e00-\u9fff]/gu, '_')}.memory.json`);
-  if ((await readJson(legacy, null))?.characterId === id) await deleteFile(legacy);
+  const { files } = await resolveCharacterMemory(novelDir, characterId, { deleting: true });
+  for (const file of files) await deleteFile(file);
 }
 
 function mergeMemoryArray(existing, incoming, keyPrefix) {
@@ -415,72 +431,74 @@ function mergeMemoryArray(existing, incoming, keyPrefix) {
   return out;
 }
 
-async function writeCharacterMemory(novelDir, memory) {
-  const normalized = normalizeCharacterMemory(memory, memory?.characterId);
-  if (!normalized.characterId) throw new Error('characterMemory.characterId required');
-  await writeJson(characterMemoryPath(novelDir, normalized.characterId), normalized);
+async function saveCharacterMemory({ id, file }, memory) {
+  const normalized = normalizeCharacterMemory(memory, id);
+  await writeJson(file, normalized);
   return normalized;
 }
 
+async function writeCharacterMemory(novelDir, memory, characterId = memory?.characterId) {
+  if (!memory?.characterId) throw new Error('characterMemory.characterId required');
+  return saveCharacterMemory(await resolveCharacterMemory(novelDir, characterId), memory);
+}
+
 async function patchCharacterMemory(novelDir, characterId, patch = {}) {
-  normalizeCharacterMemory(patch, characterId); // Validate before any append or write.
-  const current = await readCharacterMemory(novelDir, characterId);
-  const next = { ...current, ...(patch && typeof patch === 'object' ? patch : {}) };
-  next.characterId = current.characterId || _cleanStr(characterId);
+  normalizeCharacterMemory(patch, characterId);
+  const resolved = await resolveCharacterMemory(novelDir, characterId);
+  const current = resolved.memory ?? emptyCharacterMemory(resolved.id);
+  const next = { ...current, ...patch };
   for (const key of CHARACTER_MEMORY_CATEGORIES) {
-    next[key] = mergeMemoryArray(current[key], patch?.[key], key);
+    next[key] = mergeMemoryArray(current[key], patch[key], key);
   }
-  return writeCharacterMemory(novelDir, next);
+  return saveCharacterMemory(resolved, next);
 }
 
 // ---------------- Assets ----------------
 
 const ASSET_SCHEMA_VERSION = 2;
 
-function emptyAssets() { return { schemaVersion: ASSET_SCHEMA_VERSION, assets: [] }; }
-
-function _safeAssetId(id) {
-  return _cleanStr(id).replace(/[^\w.\-\u4e00-\u9fff]+/g, '_').replace(/^_+|_+$/g, '') || generateId('asset');
-}
-
-function _assetFilePath(novelDir, assetId) {
-  const np = novelPaths(novelDir);
-  return path.join(np.assetItems, `${_safeAssetId(assetId)}.json`);
-}
-
 function _activeAssetGrantEntries(asset) {
   return (Array.isArray(asset?.grantedTo) ? asset.grantedTo : [])
     .filter((entry) => entry && entry.revoked !== true && _cleanStr(entry.charId));
 }
 
-function normalizeAsset(asset = {}) {
-  if (!asset || typeof asset !== 'object' || Array.isArray(asset)) return null;
+function normalizeAsset(asset = {}, { stored = false } = {}) {
+  if (!_isPlainObject(asset)) return null;
   const id = _cleanStr(asset.id) || generateId('asset');
+  // Legacy records used null for absent fields. A new explicit null must
+  // never turn an invalid edit into permission to clear grant history.
   const raw = _cloneStructuredValue(asset);
-  const grantedTo = Array.isArray(asset.grantedTo)
-    ? asset.grantedTo.map((entry) => _cloneStructuredValue(entry)).filter(Boolean)
-    : [];
+  const present = key => _hasOwn(raw, key) && !(stored && raw[key] === null);
+  const isText = value => typeof value === 'string' || Number.isFinite(value);
+  const text = key => {
+    if (present(key) && !isText(raw[key])) throw new Error(`asset:${id} 的 ${key} 格式无效`);
+    return _cleanStr(raw[key]);
+  };
+  const list = (key, valid) => {
+    if (!present(key)) return [];
+    if (!Array.isArray(raw[key]) || !raw[key].every(valid)) throw new Error(`asset:${id} 的 ${key} 格式无效`);
+    return raw[key];
+  };
+  if (present('exclusive') && typeof asset.exclusive !== 'boolean') throw new Error(`asset:${id} 的 exclusive 必须是布尔值`);
   return {
     ...raw,
     schemaVersion: ASSET_SCHEMA_VERSION,
     id,
-    name: _cleanStr(asset.name) || id,
-    type: _cleanStr(asset.type),
-    status: _cleanStr(asset.status) || 'active',
-    aliases: Array.isArray(asset.aliases) ? asset.aliases.map(_cleanStr).filter(Boolean) : [],
-    description: _cleanStr(asset.description),
-    location: _cleanStr(asset.location),
-    ownerId: _cleanStr(asset.ownerId),
-    relatedCharacterIds: Array.isArray(asset.relatedCharacterIds)
-      ? asset.relatedCharacterIds.map(_cleanStr).filter(Boolean)
-      : [],
-    firstAppearanceChapter: _cleanStr(asset.firstAppearanceChapter),
-    lastKnownChapter: _cleanStr(asset.lastKnownChapter),
-    plotImportance: _cleanStr(asset.plotImportance),
-    visibility: _cleanStr(asset.visibility),
-    constraints: _cleanStr(asset.constraints),
+    name: text('name') || id,
+    type: text('type'),
+    status: text('status') || 'active',
+    aliases: list('aliases', isText).map(_cleanStr).filter(Boolean),
+    description: text('description'),
+    location: text('location'),
+    ownerId: text('ownerId'),
+    relatedCharacterIds: list('relatedCharacterIds', isText).map(_cleanStr).filter(Boolean),
+    firstAppearanceChapter: text('firstAppearanceChapter'),
+    lastKnownChapter: text('lastKnownChapter'),
+    plotImportance: text('plotImportance'),
+    visibility: text('visibility'),
+    constraints: text('constraints'),
     exclusive: asset.exclusive === true,
-    grantedTo,
+    grantedTo: list('grantedTo', grant => _cleanStr(grant?.charId)),
   };
 }
 
@@ -499,110 +517,113 @@ function _assetSummary(asset) {
   };
 }
 
-async function _readAssetItemFiles(novelDir) {
-  const np = ensureNovelLayout(novelDir);
-  const files = await listJsonFiles(np.assetItems);
-  const assets = [];
-  for (const file of files) {
-    const asset = normalizeAsset(await readJson(file, null));
-    if (asset?.id) assets.push(asset);
+// Item IDs, not their sometimes lossy legacy filenames, own the grants.
+function _newAssetPath(np, id, names) {
+  const encoded = () => 'entity-' + contentHashExact(id) + '.json';
+  let name;
+  try { name = entityFileName(id); }
+  catch (error) {
+    if (error.code !== 'invalid_resource_name') throw error;
+    // Old indexes accepted punctuation and path separators as data.
+    name = encoded();
   }
-  return assets.sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id));
+  if (names.has(fileIdentityKey(name))) name = encoded();
+  if (names.has(fileIdentityKey(name))) throw identityError('资产文件名已被占用：' + id, 'resource_name_conflict');
+  names.add(fileIdentityKey(name));
+  return path.join(np.assetItems, name);
 }
 
-async function _writeAssetsIndex(novelDir, assets) {
-  const np = ensureNovelLayout(novelDir);
-  const normalized = (Array.isArray(assets) ? assets : []).map(normalizeAsset).filter(Boolean);
+function _sortedAssets(items) {
+  return [...items.values()].map(item => item.asset).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+}
+
+async function _writeAssetsIndex(np, items, previous) {
+  const assets = _sortedAssets(items).map(_assetSummary);
+  if (previous?.schemaVersion === ASSET_SCHEMA_VERSION && previous.storage === 'items'
+      && JSON.stringify(previous.assets) === JSON.stringify(assets)) return;
   await writeJson(np.assetsMain, {
-    schemaVersion: ASSET_SCHEMA_VERSION,
-    storage: 'items',
-    assets: normalized.map(_assetSummary),
-    updatedAt: new Date().toISOString(),
+    schemaVersion: ASSET_SCHEMA_VERSION, storage: 'items', assets, updatedAt: new Date().toISOString(),
   });
 }
 
-function _assetIndexIsCurrent(data, assets) {
-  if (!data || data.schemaVersion !== ASSET_SCHEMA_VERSION || data.storage !== 'items') return false;
-  const current = Array.isArray(data.assets) ? data.assets : [];
-  const expected = (Array.isArray(assets) ? assets : []).map(normalizeAsset).filter(Boolean).map(_assetSummary);
-  return JSON.stringify(current) === JSON.stringify(expected);
-}
-
-async function _ensureAssetStore(novelDir) {
-  const np = ensureNovelLayout(novelDir);
-  const itemFiles = await listJsonFiles(np.assetItems);
-  if (itemFiles.length > 0) {
-    const assets = await _readAssetItemFiles(novelDir);
-    const currentIndex = await readJson(np.assetsMain, null);
-    if (!_assetIndexIsCurrent(currentIndex, assets)) {
-      await _writeAssetsIndex(novelDir, assets);
+async function _loadAssetStore(np, { writing = false, lookup } = {}) {
+  const directory = await assertContainedFile(np.root, np.assetItems);
+  if (directory && !directory.isDirectory()) throw identityError('资产目录不是文件夹');
+  const files = directory ? await fs.readdir(np.assetItems) : [];
+  const names = new Set(files.map(fileIdentityKey));
+  const itemFiles = files.filter(name => name.endsWith('.json'));
+  const items = new Map();
+  // Exact reads still check all item IDs for duplicates, but an unrelated
+  // malformed index or item cannot prevent reading a uniquely identified asset.
+  const directRead = lookup && itemFiles.length > 0;
+  const text = directRead ? null : await readOptionalProjectText(np.root, np.assetsMain);
+  const index = text === null ? { assets: [] } : JSON.parse(text);
+  const entries = index?.assets;
+  if (!Array.isArray(entries)) throw identityError('资产索引缺少 assets 数组', 'ambiguous_entity_identity');
+  const legacy = index.storage !== 'items';
+  // A summary cannot restore the details or grant history of a missing item.
+  // Never overwrite a full legacy catalog alongside independently stored items.
+  let issue;
+  if (legacy && itemFiles.length && entries.length) {
+    issue = identityError('资产索引与单项文件不一致，需先核对', 'ambiguous_entity_identity');
+  }
+  const migrating = !itemFiles.length && legacy && entries.length > 0;
+  for (const entry of migrating ? entries : itemFiles) {
+    let id;
+    try {
+      const file = migrating ? null : path.join(np.assetItems, entry);
+      const raw = migrating ? entry : JSON.parse(await readProjectText(np.root, file));
+      id = _cleanStr(raw?.id);
+      if (directRead && id && id !== lookup) continue;
+      if (!id || items.has(id)) throw identityError(id ? '资产身份重复：' + id : '资产缺少 ID', 'ambiguous_entity_identity');
+      const asset = normalizeAsset(raw, { stored: true });
+      if (migrating) asset.migratedAt ||= new Date().toISOString();
+      items.set(id, { asset, file: migrating ? _newAssetPath(np, id, names) : file });
+    } catch (error) {
+      if (!lookup || id === lookup) throw error;
+      issue = error;
     }
-    return assets;
   }
-
-  const data = await readJson(np.assetsMain, null);
-  const legacyAssets = Array.isArray(data?.assets) ? data.assets : [];
-  if (!legacyAssets.length) {
-    if (!_assetIndexIsCurrent(data, [])) await _writeAssetsIndex(novelDir, []);
-    return [];
+  if (!legacy && entries.some(entry => !items.has(_cleanStr(entry?.id)))) {
+    issue = identityError('资产索引缺少对应单项文件，需先核对', 'ambiguous_entity_identity');
   }
-
-  const migrated = legacyAssets.map(normalizeAsset).filter(Boolean);
-  for (const asset of migrated) {
-    await writeJson(_assetFilePath(novelDir, asset.id), {
-      ...asset,
-      migratedAt: asset.migratedAt || new Date().toISOString(),
-    });
+  if (issue) {
+    if (writing || (lookup && !items.has(lookup))) throw issue;
+    return { items, names };
   }
-  await _writeAssetsIndex(novelDir, migrated);
-  return migrated;
-}
-
-async function readAssetsFile(novelDir) {
-  const assets = await _ensureAssetStore(novelDir);
-  return { ...emptyAssets(), storage: 'items', assets };
-}
-
-async function writeAssetsFile(novelDir, data) {
-  const np = ensureNovelLayout(novelDir);
-  const assets = Array.isArray(data?.assets) ? data.assets.map(normalizeAsset).filter(Boolean) : [];
-  await fileLocks.withLocks([np.assetsMain], async () => {
-    for (const file of await listJsonFiles(np.assetItems)) await deleteFile(file);
-    await fs.mkdir(np.assetItems, { recursive: true });
-    for (const asset of assets) {
-      await writeJson(_assetFilePath(novelDir, asset.id), asset);
-    }
-    await _writeAssetsIndex(novelDir, assets);
-  });
+  if (migrating) {
+    for (const { file, asset } of items.values()) await writeJson(file, asset);
+  }
+  if (!writing && !directRead) await _writeAssetsIndex(np, items, index);
+  return { items, names };
 }
 
 async function listAssets(novelDir) {
-  return _ensureAssetStore(novelDir);
+  const { items } = await _loadAssetStore(novelPaths(novelDir));
+  return _sortedAssets(items);
 }
 
 async function readAsset(novelDir, id) {
   const assetId = _cleanStr(id);
   if (!assetId) return null;
-  const direct = normalizeAsset(await readJson(_assetFilePath(novelDir, assetId), null));
-  if (direct) return direct;
-  await _ensureAssetStore(novelDir);
-  return normalizeAsset(await readJson(_assetFilePath(novelDir, assetId), null));
+  const { items } = await _loadAssetStore(novelPaths(novelDir), { lookup: assetId });
+  return items.get(assetId)?.asset || null;
 }
 
-async function upsertAsset(novelDir, asset) {
-  if (!asset?.id) throw new Error('asset.id required');
-  const np = ensureNovelLayout(novelDir);
+async function upsertAsset(novelDir, asset, { snapshot = false } = {}) {
+  const id = _cleanStr(asset?.id);
+  if (!id) throw new Error('asset.id required');
+  const np = novelPaths(novelDir);
   return fileLocks.withLocks([np.assetsMain], async () => {
-    await _ensureAssetStore(novelDir);
-    const current = await readJson(_assetFilePath(novelDir, asset.id), null);
-    const next = normalizeAsset({
-      ...(current || {}),
-      grantedTo: Array.isArray(current?.grantedTo) ? current.grantedTo : [],
-      ...asset,
-      updatedAt: new Date().toISOString(),
-    });
-    await writeJson(_assetFilePath(novelDir, next.id), next);
-    await _writeAssetsIndex(novelDir, await _readAssetItemFiles(novelDir));
+    const { items, names } = await _loadAssetStore(np, { writing: true });
+    const current = items.get(id);
+    // Approved snapshots and recovery images already include all fields.
+    // Merging again could restore an extension removed by rollback.
+    const next = normalizeAsset(snapshot ? asset : { ...current?.asset, ...asset, updatedAt: new Date().toISOString() });
+    const file = current?.file || _newAssetPath(np, id, names);
+    await writeJson(file, next);
+    items.set(id, { file, asset: next });
+    await _writeAssetsIndex(np, items);
     return next;
   });
 }
@@ -610,11 +631,15 @@ async function upsertAsset(novelDir, asset) {
 async function deleteAsset(novelDir, id) {
   const assetId = _cleanStr(id);
   if (!assetId) throw new Error('asset id required');
-  const np = ensureNovelLayout(novelDir);
+  const np = novelPaths(novelDir);
   return fileLocks.withLocks([np.assetsMain], async () => {
-    await _ensureAssetStore(novelDir);
-    await deleteFile(_assetFilePath(novelDir, assetId));
-    await _writeAssetsIndex(novelDir, await _readAssetItemFiles(novelDir));
+    const { items } = await _loadAssetStore(np, { writing: true });
+    const current = items.get(assetId);
+    if (current) {
+      await deleteFile(current.file);
+      items.delete(assetId);
+    }
+    await _writeAssetsIndex(np, items);
     return { id: assetId, deleted: true };
   });
 }
@@ -706,9 +731,8 @@ function _applyAssetPatchEdit(asset, edit) {
 }
 
 async function applyAssetPatch(novelDir, patch = {}) {
-  const np = ensureNovelLayout(novelDir);
+  const np = novelPaths(novelDir);
   return fileLocks.withLocks([np.assetsMain], async () => {
-    await _ensureAssetStore(novelDir);
     const rawEdits = Array.isArray(patch.edits) ? patch.edits : [];
     const edits = rawEdits.map((edit, index) => _coerceAssetPatchEdit(edit, index));
     if (!edits.length) throw new Error('applyAssetPatch requires a non-empty edits array');
@@ -721,15 +745,14 @@ async function applyAssetPatch(novelDir, patch = {}) {
       seenAssetIds.add(edit.assetId);
     }
 
-    const nextAssets = await _readAssetItemFiles(novelDir);
+    const { items } = await _loadAssetStore(np, { writing: true });
     const updatedAssets = [];
     let operationCount = 0;
 
     for (const edit of edits) {
-      const assetIndex = nextAssets.findIndex((asset) => asset?.id === edit.assetId);
-      if (assetIndex < 0) throw new Error(`asset not found: ${edit.assetId}`);
-
-      const currentAsset = nextAssets[assetIndex] || {};
+      const current = items.get(edit.assetId);
+      if (!current) throw new Error('asset not found: ' + edit.assetId);
+      const currentAsset = current.asset;
       if (_hasOwn(edit, 'baseGrantedTo')) {
         _assertAssetGrantSnapshot(currentAsset, edit.baseGrantedTo, edit.assetId);
       }
@@ -738,15 +761,15 @@ async function applyAssetPatch(novelDir, patch = {}) {
         ..._applyAssetPatchEdit(currentAsset, edit),
         updatedAt: new Date().toISOString(),
       });
-      nextAssets[assetIndex] = nextAsset;
-      updatedAssets.push(_cloneStructuredValue(nextAsset));
+      current.asset = nextAsset;
+      updatedAssets.push(nextAsset);
       operationCount += edit.operations.length;
     }
 
     for (const asset of updatedAssets) {
-      await writeJson(_assetFilePath(novelDir, asset.id), asset);
+      await writeJson(items.get(asset.id).file, asset);
     }
-    await _writeAssetsIndex(novelDir, await _readAssetItemFiles(novelDir));
+    await _writeAssetsIndex(np, items);
 
     return {
       assetCount: updatedAssets.length,
@@ -800,7 +823,7 @@ async function revokeAsset(novelDir, { assetId, charId, chapterRef, note }) {
 }
 
 async function auditAssets(novelDir) {
-  const [assets, characters, chapters] = await Promise.all([
+  const [assets, characters, chapters] = await storage.finishReads([
     listAssets(novelDir),
     listCharacters(novelDir).catch(() => []),
     listChapters(novelDir).catch(() => []),
@@ -933,17 +956,34 @@ function timelineSearchRecordError(event) {
   return null;
 }
 
+// Timeline readers need the original bytes: strict reads diagnose a physical
+// line, while append must preserve even undecodable rows.
+async function readTimelineBytes(np) {
+  if (!await assertProjectFile(np.root, np.timelineEvents)) return Buffer.alloc(0);
+  return fs.readFile(np.timelineEvents);
+}
+
+async function writeTimelineBytes(np, bytes) {
+  await assertProjectFile(np.root, np.timelineEvents);
+  ensureNovelLayout(np.root);
+  await storage.writeFile(np.timelineEvents, bytes);
+}
+
+function writeTimelineRows(np, rows) {
+  const content = rows.map(row => JSON.stringify(row)).join('\n');
+  return writeTimelineBytes(np, content ? content + '\n' : '');
+}
+
 async function listTimeline(novelDir, options = {}) {
   const np = novelPaths(novelDir);
   const { validateRecords = false, ...readOptions } = options;
-  return readJsonl(np.timelineEvents, { ...readOptions, ...(validateRecords ? { validate: timelineSearchRecordError } : {}) });
+  return parseJsonl(await readTimelineBytes(np), { ...readOptions, ...(validateRecords ? { validate: timelineSearchRecordError } : {}) });
 }
 
 // Mutations that derive a new timeline from existing rows use this read.
 // Every existing line must decode to an object; legacy fields are allowed.
 async function readTimelineStrict(novelDir) {
-  const np = novelPaths(novelDir);
-  return readJsonl(np.timelineEvents, {
+  return listTimeline(novelDir, {
     validateUtf8: true,
     validate: (event) => _isPlainObject(event) ? null : '时间线记录必须是对象',
     onError: (diagnostic) => {
@@ -966,30 +1006,27 @@ async function readTimelineEvent(novelDir, id) {
 }
 
 async function appendTimelineEvent(novelDir, event) {
-  const np = ensureNovelLayout(novelDir);
+  const np = novelPaths(novelDir);
   const ev = normalizeTimelineEvent(event);
   return fileLocks.withLocks([np.timelineEvents], async () => {
+    const previous = await readTimelineBytes(np);
     if (timelineEventIdKey(event.id) !== null) {
-      const existing = await readJsonl(np.timelineEvents);
+      const existing = parseJsonl(previous);
       if (existing.some((item) => timelineEventHasId(item, ev.id))) {
         throw new Error(`timeline event already exists: ${ev.id}; use update_timeline`);
       }
     }
-    const previous = await fs.readFile(np.timelineEvents).catch((error) => {
-      if (error.code === 'ENOENT') return Buffer.alloc(0);
-      throw error;
-    });
     // Append only: preserve every existing byte, including damaged lines, and
     // add exactly the separator needed to keep the new JSON value independent.
     const separator = previous.length && previous[previous.length - 1] !== 0x0a ? '\n' : '';
     const appended = Buffer.from(separator + JSON.stringify(ev) + '\n', 'utf8');
-    await storage.writeFile(np.timelineEvents, Buffer.concat([previous, appended]));
+    await writeTimelineBytes(np, Buffer.concat([previous, appended]));
     return ev;
   });
 }
 
 async function updateTimelineEvent(novelDir, id, patch) {
-  const np = ensureNovelLayout(novelDir);
+  const np = novelPaths(novelDir);
   if (timelineEventIdKey(id) === null) throw new Error('timeline id required');
   return fileLocks.withLocks([np.timelineEvents], async () => {
     const events = await readTimelineStrict(novelDir);
@@ -998,39 +1035,35 @@ async function updateTimelineEvent(novelDir, id, patch) {
     const current = events[index];
     const next = normalizeTimelineEvent({ ...(patch || {}), id: current.id }, current);
     events[index] = next;
-    const content = events.map((event) => JSON.stringify(event)).join('\n');
-    await fs.mkdir(path.dirname(np.timelineEvents), { recursive: true });
-    await storage.writeFile(np.timelineEvents, content ? `${content}\n` : '', 'utf8');
+    await writeTimelineRows(np, events);
     return next;
   });
 }
 
 async function replaceTimelineEvent(novelDir, id, value) {
-  const np = ensureNovelLayout(novelDir);
+  const np = novelPaths(novelDir);
   const events = await readTimelineStrict(novelDir);
   if (value !== null && !timelineEventHasId(value, id)) throw new Error('timeline identity mismatch');
   const index = events.findIndex(event => timelineEventHasId(event, id));
   if (value === null) { if (index >= 0) events.splice(index, 1); }
   else if (index >= 0) events[index] = normalizeTimelineEvent({ ...value, id: events[index].id });
   else events.push(normalizeTimelineEvent(value));
-  await storage.writeFile(np.timelineEvents, events.map(event => JSON.stringify(event)).join('\n') + (events.length ? '\n' : ''), 'utf8');
+  await writeTimelineRows(np, events);
 }
 
 async function replaceTimeline(novelDir, events) {
-  const np = ensureNovelLayout(novelDir);
+  const np = novelPaths(novelDir);
   if (!Array.isArray(events)) throw new Error('timeline must be an array');
   const normalized = events.map((event) => normalizeTimelineEvent(event));
 
   return fileLocks.withLocks([np.timelineEvents], async () => {
-    await fs.mkdir(path.dirname(np.timelineEvents), { recursive: true });
-    const content = normalized.map((event) => JSON.stringify(event)).join('\n');
-    await storage.writeFile(np.timelineEvents, content ? `${content}\n` : '', 'utf8');
+    await writeTimelineRows(np, normalized);
     return normalized;
   });
 }
 
 async function dedupeTimeline(novelDir, options = {}) {
-  const np = ensureNovelLayout(novelDir);
+  const np = novelPaths(novelDir);
   const keep = options?.keep === 'first' ? 'first' : 'last';
   return fileLocks.withLocks([np.timelineEvents], async () => {
     const existing = await readTimelineStrict(novelDir);
@@ -1058,9 +1091,7 @@ async function dedupeTimeline(novelDir, options = {}) {
     }
 
     const deduped = keep === 'last' ? kept.reverse() : kept;
-    const content = deduped.map((event) => JSON.stringify(event)).join('\n');
-    await fs.mkdir(path.dirname(np.timelineEvents), { recursive: true });
-    await storage.writeFile(np.timelineEvents, content ? `${content}\n` : '', 'utf8');
+    await writeTimelineRows(np, deduped);
     return {
       before: existing.length,
       after: deduped.length,
@@ -1128,7 +1159,7 @@ async function validateTimelineCoverage(novelDir, events) {
 
 async function syncTimelineEventsForChapter(novelDir, chapterRef, events) {
   if (!chapterRef) throw new Error('syncTimelineEventsForChapter requires chapterRef');
-  const np = ensureNovelLayout(novelDir);
+  const np = novelPaths(novelDir);
   const incoming = dedupeTimelineEvents((Array.isArray(events) ? events : []).map((event) => ({
     ...(event || {}),
     chapterRef,
@@ -1146,9 +1177,7 @@ async function syncTimelineEventsForChapter(novelDir, chapterRef, events) {
       return byChapter || (a.index - b.index);
     });
     const nextEvents = withOrder.map((entry) => entry.event);
-    const content = nextEvents.map((event) => JSON.stringify(event)).join('\n');
-    await fs.mkdir(path.dirname(np.timelineEvents), { recursive: true });
-    await storage.writeFile(np.timelineEvents, content ? `${content}\n` : '', 'utf8');
+    await writeTimelineRows(np, nextEvents);
     const validation = await validateTimelineCoverage(novelDir, nextEvents);
     return {
       before: beforeEvents.length,
@@ -1160,12 +1189,49 @@ async function syncTimelineEventsForChapter(novelDir, chapterRef, events) {
   });
 }
 
+async function readTextOrEmpty(novelDir, file) {
+  return (await readOptionalProjectText(novelDir, file)) ?? '';
+}
+
+async function replaceProjectTexts(novelDir, documents) {
+  // Validate every original before any write can create a visible volume or section.
+  for (const [file] of documents) await readOptionalProjectText(novelDir, file);
+  for (const [file, text] of documents) await storage.writeFile(file, text);
+}
+
+function replaceProjectText(novelDir, file, text) {
+  return replaceProjectTexts(novelDir, [[file, text]]);
+}
+
 // ---------------- Summaries ----------------
 
+async function listSummaryFiles(novelDir) {
+  const { summaries } = novelPaths(novelDir);
+  if (!await assertContainedFile(novelDir, summaries)) return [];
+  return fs.readdir(summaries);
+}
+
+// Old summary keys were sanitized. MCP uses the exact chapter filename;
+// a Unicode name and its underscore substitution can be different files.
+function legacySummaryPath(novelDir, chapterRef) {
+  const safe = String(chapterRef).replace(/[^\w.-]/g, '_');
+  return path.join(novelPaths(novelDir).summaries, safe + '.md');
+}
+
+function storedSummaryPath(novelDir, name) {
+  return path.join(novelPaths(novelDir).summaries, assertChapterName(name) + '.md');
+}
+
+async function readStoredSummary(novelDir, name) {
+  return readProjectText(novelDir, storedSummaryPath(novelDir, name));
+}
+
+async function writeStoredSummary(novelDir, name, text) {
+  return replaceProjectText(novelDir, storedSummaryPath(novelDir, name), text);
+}
+
 async function appendSummary(novelDir, { chapterRef, summary, supplementMarkdown }) {
-  const np = ensureNovelLayout(novelDir);
-  const safe = String(chapterRef || 'unknown').replace(/[^\w.-]/g, '_');
-  const file = path.join(np.summaries, `${safe}.md`);
+  const file = legacySummaryPath(novelDir, chapterRef || 'unknown');
   const block = [
     `# ${chapterRef || 'Chapter'} Summary`,
     '',
@@ -1175,61 +1241,72 @@ async function appendSummary(novelDir, { chapterRef, summary, supplementMarkdown
   ]
     .filter(Boolean)
     .join('\n');
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  await storage.writeFile(file, block, 'utf8');
+  await replaceProjectText(novelDir, file, block);
   return { file, chapterRef };
 }
 
 async function readSummary(novelDir, chapterRef) {
-  const np = novelPaths(novelDir);
-  const safe = String(chapterRef).replace(/[^\w.-]/g, '_');
-  try { return await fs.readFile(path.join(np.summaries, `${safe}.md`), 'utf8'); }
-  catch (error) { if (error.code === 'ENOENT') return ''; throw error; }
+  return readTextOrEmpty(novelDir, legacySummaryPath(novelDir, chapterRef));
 }
 
 // ---------------- Style memory ----------------
 
 async function readStyleMemory(novelDir) {
-  const np = novelPaths(novelDir);
-  try {
-    const text = await fs.readFile(np.styleMemory, 'utf8');
-    return text;
-  } catch (err) {
-    if (err.code === 'ENOENT') return '';
-    throw err;
-  }
+  return readTextOrEmpty(novelDir, novelPaths(novelDir).styleMemory);
 }
 
 async function appendStyleMemory(novelDir, { delta }) {
-  const np = ensureNovelLayout(novelDir);
+  const np = novelPaths(novelDir);
   return fileLocks.withLocks([np.styleMemory], async () => {
-    let prev = '';
-    try { prev = await fs.readFile(np.styleMemory, 'utf8'); }
-    catch (err) { if (err.code !== 'ENOENT') throw err; }
+    const prev = await readStyleMemory(novelDir);
     const stamp = new Date().toISOString();
     const next = `${prev}${prev && !prev.endsWith('\n') ? '\n' : ''}\n<!-- ${stamp} -->\n${delta || ''}\n`;
-    await fs.mkdir(path.dirname(np.styleMemory), { recursive: true });
     await storage.writeFile(np.styleMemory, next, 'utf8');
     return { length: next.length };
   });
 }
 
 async function writeStyleMemory(novelDir, text) {
-  const np = ensureNovelLayout(novelDir);
+  const np = novelPaths(novelDir);
   return fileLocks.withLocks([np.styleMemory], async () => {
-    await fs.mkdir(path.dirname(np.styleMemory), { recursive: true });
-    await storage.writeFile(np.styleMemory, String(text || ''), 'utf8');
+    await replaceProjectText(novelDir, np.styleMemory, String(text || ''));
     return { length: (text || '').length };
   });
 }
 
 // ---------------- Outlines (structured nodes) ----------------
 
+function validateOutlineNodes(document) {
+  if (!_isPlainObject(document) || (_hasOwn(document, 'schemaVersion') && document.schemaVersion !== 1) || !Array.isArray(document.nodes)) {
+    throw identityError('outline:nodes 必须是包含 nodes 数组的版本 1 文档');
+  }
+  for (const [index, node] of document.nodes.entries()) {
+    const label = `outline:nodes 第 ${index + 1} 项`;
+    if (!_isPlainObject(node)) throw identityError(`${label} 必须是对象`);
+    for (const key of ['id', 'title', 'summary', 'outfit', 'setting', 'pov', 'location']) {
+      if (_hasOwn(node, key) && typeof node[key] !== 'string') throw identityError(`${label} 的 ${key} 必须是文本`);
+    }
+    for (const key of ['level', 'volumeIndex', 'sectionIndex', 'chapterIndex']) {
+      if (_hasOwn(node, key) && !Number.isSafeInteger(node[key])) throw identityError(`${label} 的 ${key} 必须是整数`);
+    }
+    if (_hasOwn(node, 'characters') && (!Array.isArray(node.characters) || node.characters.some(value => typeof value !== 'string'))) {
+      throw identityError(`${label} 的 characters 必须是文本数组`);
+    }
+    if (_hasOwn(node, 'needBackground') && typeof node.needBackground !== 'boolean') throw identityError(`${label} 的 needBackground 必须是布尔值`);
+  }
+  return document;
+}
+
 async function readOutlineNodes(novelDir) {
-  const np = novelPaths(novelDir);
-  const data = await readJson(np.outlineNodes, null);
-  if (!data || !Array.isArray(data.nodes)) return null;
-  return data;
+  const text = await readOptionalProjectText(novelDir, novelPaths(novelDir).outlineNodes);
+  return text === null ? null : validateOutlineNodes(JSON.parse(text));
+}
+
+// A single-resource edit must never regenerate the independently authored master.
+async function writeOutlineNodesDocument(novelDir, document) {
+  validateOutlineNodes(document);
+  await readOutlineNodes(novelDir); // Refuse to overwrite a damaged or linked document.
+  await writeJson(novelPaths(novelDir).outlineNodes, document);
 }
 
 function _headingLevel(level) {
@@ -1240,17 +1317,16 @@ function _headingLevel(level) {
 }
 
 async function writeOutlineNodes(novelDir, nodes) {
-  const np = ensureNovelLayout(novelDir);
-  const nodeList = Array.isArray(nodes) ? nodes : [];
+  ensureNovelLayout(novelDir);
   // Write structured JSON (for MCP tools like read_outline_nodes)
-  await writeJson(np.outlineNodes, { schemaVersion: 1, nodes: nodeList });
+  await writeOutlineNodesDocument(novelDir, { schemaVersion: 1, nodes });
 
   // The readable master uses the same physical file as the editor and MCP.
   // Nodes with level field: 1=卷, 2=节, 3=章 (default). Generates hierarchical
   // headings so the outline is browsable in the sidebar and DataTabContent.
   let mdLines = [];
-  for (let i = 0; i < nodeList.length; i++) {
-    const n = nodeList[i];
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
     const heading = _headingLevel(n.level);
     const title = n.title || `节点 ${i + 1}`;
     const chars = Array.isArray(n.characters) && n.characters.length ? `  \n- 角色：${n.characters.join('、')}` : '';
@@ -1291,9 +1367,11 @@ async function writeOutlineNodesToHierarchy(novelDir, nodes) {
     const v = n.volumeIndex;
     const s = n.sectionIndex;
     const c = n.chapterIndex;
+    // Check before joining and splitting keys: a minus sign is also a separator.
+    for (const index of [v, s, c]) if (index != null) assertOutlineIndex(index);
 
     if (c != null && s != null && v != null) {
-      const key = `${v}-${s}-${c}`;
+      const key = `${Number(v)}-${Number(s)}-${c}`;
       if (!chapters[key]) {
         chapters[key] = {
           chapterIndex: c,
@@ -1332,10 +1410,7 @@ async function writeOutlineNodesToHierarchy(novelDir, nodes) {
         chapterOutlines: [],
       };
     }
-    const existing = volumeMap[v].sections[s].chapterOutlines.find(x => x.chapterIndex === ch.chapterIndex);
-    if (!existing) {
-      volumeMap[v].sections[s].chapterOutlines.push(ch);
-    }
+    volumeMap[v].sections[s].chapterOutlines.push(ch);
   }
 
   // Merge section-only entries
@@ -1494,10 +1569,6 @@ function _masterToMd(masterItems) {
   return lines.join('\n');
 }
 
-function _pad(n) {
-  return String(n).padStart(3, '0');
-}
-
 /**
  * 将 HierarchicalOutline 按层级拆分写入多文件：
  * - outlines/outline.md — 总大纲（卷级摘要）
@@ -1509,26 +1580,23 @@ function _pad(n) {
  * @param {object} hierarchy - HierarchicalOutline
  */
 async function writeHierarchicalOutline(novelDir, hierarchy) {
-  const np = ensureNovelLayout(novelDir);
   const allNodes = [];
+  const documents = new Map();
+  function add(file, content) {
+    if (documents.has(file)) throw identityError('大纲目标文件重复：' + path.relative(novelDir, file));
+    documents.set(file, content);
+  }
 
   if (!hierarchy || !Array.isArray(hierarchy.volumes)) {
     // Write empty master outline
     await writeOutlineMaster(novelDir, '# 总大纲\n');
-    await writeJson(np.outlineNodes, { schemaVersion: 1, nodes: [] });
+    await writeOutlineNodesDocument(novelDir, { schemaVersion: 1, nodes: [] });
     return { ok: true, nodeCount: 0 };
   }
 
   for (const vol of hierarchy.volumes) {
     const volIdx = vol.volumeIndex;
-    const volDir = outlineVolumeDir(novelDir, volIdx);
-    await fs.mkdir(volDir, { recursive: true });
-
-    await storage.writeFile(
-      outlineVolumePath(novelDir, volIdx),
-      _volumeOutlineToMd(vol, volIdx),
-      'utf8'
-    );
+    add(outlineFile(novelDir, outlineVolumePath, volIdx), _volumeOutlineToMd(vol, volIdx));
 
     // Add volume node to flat nodes.json (preserve all fields)
     if (vol.metadata) {
@@ -1538,14 +1606,7 @@ async function writeHierarchicalOutline(novelDir, hierarchy) {
     if (!Array.isArray(vol.sections)) continue;
     for (const sec of vol.sections) {
       const secIdx = sec.sectionIndex;
-      const secDir = outlineSectionDir(novelDir, volIdx, secIdx);
-      await fs.mkdir(secDir, { recursive: true });
-
-      await storage.writeFile(
-        outlineSectionPath(novelDir, volIdx, secIdx),
-        _sectionOutlineToMd(sec, secIdx),
-        'utf8'
-      );
+      add(outlineFile(novelDir, outlineSectionPath, volIdx, secIdx), _sectionOutlineToMd(sec, secIdx));
 
       // Add section node to flat nodes.json (preserve all fields)
       if (sec.metadata) {
@@ -1556,11 +1617,7 @@ async function writeHierarchicalOutline(novelDir, hierarchy) {
       for (const ch of sec.chapterOutlines) {
         const chIdx = ch.chapterIndex;
 
-        await storage.writeFile(
-          outlineChapterPath(novelDir, volIdx, secIdx, chIdx),
-          _chapterOutlineToMd(ch, chIdx),
-          'utf8'
-        );
+        add(outlineFile(novelDir, outlineChapterPath, volIdx, secIdx, chIdx), _chapterOutlineToMd(ch, chIdx));
 
         if (Array.isArray(ch.scenes)) {
           for (const scene of ch.scenes) {
@@ -1576,12 +1633,10 @@ async function writeHierarchicalOutline(novelDir, hierarchy) {
     }
   }
 
-  // Write master outline
-  const masterMd = _masterToMd(hierarchy.master || []);
-  await writeOutlineMaster(novelDir, masterMd);
-
-  // Write aggregated nodes.json (MCP backward compat)
-  await writeJson(np.outlineNodes, { schemaVersion: 1, nodes: allNodes });
+  add(await resolveOutlineMasterPath(novelDir), _masterToMd(hierarchy.master || []));
+  // The existing project transaction rolls back nodes if a text target fails.
+  await writeOutlineNodesDocument(novelDir, { schemaVersion: 1, nodes: allNodes });
+  await replaceProjectTexts(novelDir, documents);
 
   return { ok: true, nodeCount: allNodes.length };
 }
@@ -1594,55 +1649,43 @@ async function writeHierarchicalOutline(novelDir, hierarchy) {
 async function resolveOutlineMasterPath(novelDir) {
   const np = novelPaths(novelDir);
   for (const file of [np.outlineMaster, np.outlineMain]) {
-    await assertContainedFile(novelDir, file);
-    try { await fs.access(file); return file; }
-    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (await assertProjectFile(novelDir, file)) return file;
   }
   return np.outlineMaster;
 }
 async function writeOutlineMaster(novelDir, text) {
-  ensureNovelLayout(novelDir);
-  await storage.writeFile(await resolveOutlineMasterPath(novelDir), text, 'utf8');
+  await replaceProjectText(novelDir, await resolveOutlineMasterPath(novelDir), text);
 }
+
 async function readOutlineMaster(novelDir) {
-  try { return await fs.readFile(await resolveOutlineMasterPath(novelDir), 'utf8'); }
-  catch (err) { if (err.code === 'ENOENT') return ''; throw err; }
+  return readTextOrEmpty(novelDir, await resolveOutlineMasterPath(novelDir));
 }
 
-/**
- * 读取卷大纲 Markdown
- * @param {string} novelDir
- * @param {number} volIdx
- * @returns {Promise<string>}
- */
+function assertOutlineIndex(index) {
+  if (typeof index === 'string' && /^\d+$/u.test(index)) return;
+  if (!Number.isSafeInteger(index) || index < 0) throw identityError('大纲编号不合法');
+}
+
+function outlineFile(novelDir, file, ...indices) {
+  indices.forEach(assertOutlineIndex);
+  return file(novelDir, ...indices);
+}
+
 async function readOutlineVolume(novelDir, volIdx) {
-  try { return await fs.readFile(outlineVolumePath(novelDir, volIdx), 'utf8'); }
-  catch (err) { if (err.code === 'ENOENT') return ''; throw err; }
+  return readTextOrEmpty(novelDir, outlineFile(novelDir, outlineVolumePath, volIdx));
 }
 
-/**
- * 读取节大纲 Markdown
- * @param {string} novelDir
- * @param {number} volIdx
- * @param {number} secIdx
- * @returns {Promise<string>}
- */
 async function readOutlineSection(novelDir, volIdx, secIdx) {
-  try { return await fs.readFile(outlineSectionPath(novelDir, volIdx, secIdx), 'utf8'); }
-  catch (err) { if (err.code === 'ENOENT') return ''; throw err; }
+  return readTextOrEmpty(novelDir, outlineFile(novelDir, outlineSectionPath, volIdx, secIdx));
 }
 
-/**
- * 读取章大纲 Markdown（最详细，含场景级 nodes + writingNotes）
- * @param {string} novelDir
- * @param {number} volIdx
- * @param {number} secIdx
- * @param {number} chIdx
- * @returns {Promise<string>}
- */
-async function readOutlineChapter(novelDir, volIdx, secIdx, chIdx) {
-  try { return await fs.readFile(outlineChapterPath(novelDir, volIdx, secIdx, chIdx), 'utf8'); }
-  catch (err) { if (err.code === 'ENOENT') return ''; throw err; }
+async function readOutlineChapter(novelDir, volIdx, secIdx, chIdx, { required = false } = {}) {
+  const file = outlineFile(novelDir, outlineChapterPath, volIdx, secIdx, chIdx);
+  return required ? readProjectText(novelDir, file) : readTextOrEmpty(novelDir, file);
+}
+
+async function writeOutlineChapter(novelDir, volIdx, secIdx, chIdx, text) {
+  await replaceProjectText(novelDir, outlineFile(novelDir, outlineChapterPath, volIdx, secIdx, chIdx), text);
 }
 
 /**
@@ -1651,7 +1694,8 @@ async function readOutlineChapter(novelDir, volIdx, secIdx, chIdx) {
  * @returns {Promise<{volumes: number[], sections: {volIdx:number, secIdx:number}[], chapters: {volIdx:number, secIdx:number, chIdx:number}[]}>}
  */
 async function listOutlineHierarchy(novelDir) {
-  const outlinesDir = path.join(novelDir, 'outlines');
+  const outlinesDir = novelPaths(novelDir).outlines;
+  await assertContainedFile(novelDir, outlinesDir);
   const result = { volumes: [], sections: [], chapters: [] };
 
   try {
@@ -1687,11 +1731,73 @@ async function listOutlineHierarchy(novelDir) {
   return result;
 }
 
+const outlineLevels = {
+  master: { keys: [], file: resolveOutlineMasterPath },
+  volume: { keys: ['volIdx'], file: outlineVolumePath, unit: '卷' },
+  section: { keys: ['volIdx', 'secIdx'], file: outlineSectionPath, unit: '节' },
+  chapter: { keys: ['volIdx', 'secIdx', 'chIdx'], file: outlineChapterPath, unit: '章' },
+};
+
+function outlineLabel(text, index, unit) {
+  return text.match(/^#\s+(.+)/m)?.[1].trim() || `第${index}${unit}`;
+}
+
+// Titles are optional previews. A broken child must not prevent opening the
+// master or a sibling. Opening that child still reports its actual read error.
+async function outlineTree(novelDir) {
+  const { volumes, sections, chapters } = await listOutlineHierarchy(novelDir);
+  const byVolume = new Map(), bySection = new Map();
+  async function node(level, indices) {
+    const { file, unit } = outlineLevels[level];
+    const index = indices.at(-1);
+    const text = await readTextOrEmpty(novelDir, file(novelDir, ...indices)).catch(() => '');
+    return { index, title: outlineLabel(text, index, unit) };
+  }
+  for (const v of volumes.sort((a, b) => a - b)) {
+    if (Number.isSafeInteger(v)) byVolume.set(v, { ...await node('volume', [v]), sections: [] });
+  }
+  for (const { volIdx: v, secIdx: s } of sections.sort((a, b) => a.secIdx - b.secIdx)) {
+    if (!byVolume.has(v) || !Number.isSafeInteger(s)) continue;
+    const section = { ...await node('section', [v, s]), chapters: [] };
+    bySection.set(`${v}:${s}`, section);
+    byVolume.get(v).sections.push(section);
+  }
+  for (const { volIdx: v, secIdx: s, chIdx: c } of chapters.sort((a, b) => a.chIdx - b.chIdx)) {
+    const section = bySection.get(`${v}:${s}`);
+    if (section && Number.isSafeInteger(c)) section.chapters.push(await node('chapter', [v, s, c]));
+  }
+  return { volumes: [...byVolume.values()] };
+}
+
+async function readOutline(novelDir, selection = {}) {
+  if (!_isPlainObject(selection)) throw identityError('大纲层级不合法');
+  const initial = !Object.keys(selection).length;
+  const level = initial ? 'master' : selection.level;
+  if (typeof level !== 'string' || !Object.hasOwn(outlineLevels, level)) throw identityError('大纲层级不合法');
+  const { keys, file, unit } = outlineLevels[level];
+  if (Object.keys(selection).some(key => key !== 'level' && !keys.includes(key))
+    || keys.some(key => !Number.isSafeInteger(selection[key]) || selection[key] < 0)) {
+    throw identityError('大纲编号不合法');
+  }
+  const indices = keys.map(key => selection[key]);
+  const target = await file(novelDir, ...indices);
+  const text = await readTextOrEmpty(novelDir, target);
+  const label = level === 'master'
+    ? (target === novelPaths(novelDir).outlineMain ? '大纲' : '总大纲')
+    : outlineLabel(text, indices.at(-1), unit);
+  const result = { path: target, level, label, text };
+  if (initial) result.hierarchy = await outlineTree(novelDir);
+  return result;
+}
+
 // ---------------- Chapters (Markdown) ----------------
 
 async function listChapters(novelDir) {
   const np = ensureNovelLayout(novelDir);
-  const files = await fastGlob('chapter-*.md', { cwd: np.chapters, absolute: false });
+  await assertContainedFile(novelDir, np.chapters);
+  // Enumerate names without dereferencing links. Each reader validates its own
+  // file, so full-text search can still return hits from unaffected chapters.
+  const files = await fastGlob('chapter-*.md', { cwd: np.chapters, onlyFiles: false, followSymbolicLinks: false });
   files.sort();
   return files.map((name) => ({
     name,
@@ -1699,46 +1805,74 @@ async function listChapters(novelDir) {
   }));
 }
 
-async function readChapter(novelDir, name) {
-  const np = novelPaths(novelDir);
-  const safeName = assertChapterName(name);
-  try {
-    const raw = await fs.readFile(path.join(np.chapters, safeName), 'utf8');
-    const { metadata, body } = parseFrontmatter(raw);
-    return metadata ? body : raw;
-  } catch (err) {
-    if (err.code === 'ENOENT') return '';
-    throw err;
-  }
+// Editor drafts may be absent. MCP requires the original ENOENT.
+async function readChapter(novelDir, name, { required = false } = {}) {
+  const file = chapterPath(novelDir, name);
+  const raw = required ? await readProjectText(novelDir, file) : await readTextOrEmpty(novelDir, file);
+  return parseFrontmatter(raw).body;
 }
 
-/**
- * Read raw chapter file content (including frontmatter, if any).
- * Used by character regeneration and other processes that need the original text.
- */
 async function readChapterRaw(novelDir, name) {
-  const np = novelPaths(novelDir);
-  const safeName = assertChapterName(name);
-  try {
-    return await fs.readFile(path.join(np.chapters, safeName), 'utf8');
-  } catch (err) {
-    if (err.code === 'ENOENT') return '';
-    throw err;
-  }
+  return readTextOrEmpty(novelDir, chapterPath(novelDir, name));
 }
 
-// Deletion generations live with the existing receipts, including after receipt
-// history is pruned. A recreated filename must not accept its predecessor's draft.
-function chapterDeletionGenerations(ledger) {
-  const generations = {};
-  for (const receipt of ledger.receipts || []) {
-    if (receipt.deleted && receipt.name) generations[receipt.name] = `deleted:${receipt.commandId}`;
-  }
-  return { ...generations, ...ledger.generations };
+function invalidDeleteLedger() {
+  return identityError('删除回执损坏或命令与目标不一致', 'invalid_delete_ledger');
 }
+
+const validCommandId = id => typeof id === 'string' && id.length > 0 && id === id.trim();
+const validReceiptVersion = value => !_hasOwn(value, 'schemaVersion') || value.schemaVersion === 1;
+const validDeleteHash = hash => typeof hash === 'string' && /^[a-f0-9]{64}$/u.test(hash);
+const validDeleteName = name => typeof name === 'string' && assertChapterName(name) === name;
+
+async function readDeleteLedger(novelDir, kind) {
+  const file = path.join(novelPaths(novelDir).mana, kind + '-delete-receipts.json');
+  const raw = await readOptionalProjectText(novelDir, file);
+  let ledger = kind === 'chapter' ? { schemaVersion: 1, receipts: [] } : { receipts: [] };
+  if (raw !== null) {
+    try { ledger = JSON.parse(raw); }
+    catch { throw invalidDeleteLedger(); }
+  }
+  if (!_isPlainObject(ledger) || !validReceiptVersion(ledger) || !Array.isArray(ledger.receipts)) throw invalidDeleteLedger();
+  const commands = new Map();
+  for (const row of ledger.receipts) {
+    if (!_isPlainObject(row) || !validReceiptVersion(row) || !validCommandId(row.commandId) || commands.has(row.commandId)) throw invalidDeleteLedger();
+    commands.set(row.commandId, row);
+  }
+  return { file, ledger, commands };
+}
+
+// Old ledgers only have receipts. Only successful deletes advance the generation.
+// A retained generation reserves its command even after the 500-row history rolls over.
+async function readChapterDeleteLedger(novelDir) {
+  const log = await readDeleteLedger(novelDir, 'chapter');
+  const { ledger, commands } = log;
+  const latest = {};
+  for (const row of ledger.receipts) {
+    if (!validDeleteName(row.name) || typeof row.deleted !== 'boolean'
+        || (_hasOwn(row, 'treeChanged') && row.treeChanged !== row.deleted)
+        || (_hasOwn(row, 'reason') && row.reason !== (row.deleted ? 'deleted' : 'not_found'))
+        || (_hasOwn(row, 'beforeHash') && !validDeleteHash(row.beforeHash))) throw invalidDeleteLedger();
+    if (row.deleted) latest[row.name] = 'deleted:' + row.commandId;
+  }
+  if (!_hasOwn(ledger, 'generations')) ledger.generations = latest;
+  if (!_isPlainObject(ledger.generations)) throw invalidDeleteLedger();
+  for (const [name, generation] of Object.entries(latest)) {
+    if (ledger.generations[name] !== generation) throw invalidDeleteLedger();
+  }
+  for (const [name, generation] of Object.entries(ledger.generations)) {
+    if (!validDeleteName(name) || typeof generation !== 'string' || !generation.startsWith('deleted:')) throw invalidDeleteLedger();
+    const id = generation.slice('deleted:'.length);
+    if (!validCommandId(id)) throw invalidDeleteLedger();
+    if (!commands.has(id)) commands.set(id, null);
+    else if (!commands.get(id)?.deleted || commands.get(id).name !== name) throw invalidDeleteLedger();
+  }
+  return log;
+}
+
 async function readChapterGeneration(novelDir, name) {
-  const ledger = await readJson(_chapterDeleteReceiptFile(novelDir), { receipts: [] });
-  return chapterDeletionGenerations(ledger)[name] || 'initial';
+  const { ledger } = await readChapterDeleteLedger(novelDir);
+  return ledger.generations[name] || 'initial';
 }
 
 /**
@@ -1746,31 +1880,25 @@ async function readChapterGeneration(novelDir, name) {
  * @returns {{ content: string, metadata: object|null, exists: boolean }}
  */
 async function readChapterWithMeta(novelDir, name) {
-  const np = novelPaths(novelDir);
   const safeName = assertChapterName(name);
-  try {
-    const raw = await fs.readFile(path.join(np.chapters, safeName), 'utf8');
-    const { metadata, body } = parseFrontmatter(raw);
-    return { content: metadata ? body : raw, metadata, exists: true, generation: await readChapterGeneration(novelDir, safeName) };
-  } catch (err) {
-    if (err.code === 'ENOENT') return { content: '', metadata: null, exists: false, generation: await readChapterGeneration(novelDir, safeName) };
-    throw err;
-  }
+  const raw = await readOptionalProjectText(novelDir, chapterPath(novelDir, safeName));
+  const { metadata, body } = parseFrontmatter(raw ?? '');
+  return { content: body, metadata, exists: raw !== null, generation: await readChapterGeneration(novelDir, safeName) };
 }
 
-async function _readChapterHead(filePath, start = 0, length = 4096) {
+async function _readChapterHead(novelDir, file) {
+  const stat = await assertProjectFile(novelDir, file);
+  if (!stat) return null;
+  const fd = await fs.open(file, 'r');
   try {
-    const fd = await fs.open(filePath, 'r');
-    try {
-      const buffer = Buffer.alloc(length);
-      const { bytesRead } = await fd.read(buffer, 0, length, start);
-      return buffer.toString('utf8', 0, bytesRead);
-    } finally {
-      await fd.close();
-    }
-  } catch (err) {
-    if (err.code === 'ENOENT') return null;
-    throw err;
+    const buffer = Buffer.alloc(4096);
+    const { bytesRead } = await fd.read(buffer, 0, buffer.length, 0);
+    // An incomplete character at the preview boundary is not a corrupt EOF.
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    try { return decoder.decode(buffer.subarray(0, bytesRead), { stream: bytesRead < stat.size }); }
+    catch { throw identityError('project resource is not valid UTF-8', 'invalid_utf8'); }
+  } finally {
+    await fd.close();
   }
 }
 
@@ -1804,7 +1932,7 @@ function _extractChapterMetaFromHead(head, name) {
 }
 
 /**
- * Read only frontmatter of a chapter file (reads first 2KB).
+ * Read only frontmatter of a chapter file (reads first 4KB).
  * Also returns a lightweight heading fallback for legacy files without frontmatter.
  * @returns {{ metadata: object|null, fileName: string, headingTitle: string }|null}
  */
@@ -1812,15 +1940,19 @@ async function readChapterMeta(novelDir, name) {
   const np = novelPaths(novelDir);
   const safeName = assertChapterName(name);
   const filePath = path.join(np.chapters, safeName);
-  const head = await _readChapterHead(filePath, 0, 4096);
+  const head = await _readChapterHead(novelDir, filePath);
   return _extractChapterMetaFromHead(head, safeName);
 }
 
 async function listChapterMetas(novelDir) {
+  const { ledger } = await readChapterDeleteLedger(novelDir);
+  return chapterMetasWithGenerations(novelDir, ledger.generations);
+}
+
+async function chapterMetasWithGenerations(novelDir, generations) {
   const chapters = await listChapters(novelDir);
-  const generations = chapterDeletionGenerations(await readJson(_chapterDeleteReceiptFile(novelDir), { receipts: [] }));
-  const entries = await Promise.all(chapters.map(async (chapter) => {
-    const head = await _readChapterHead(chapter.path, 0, 4096);
+  const entries = await storage.finishReads(chapters.map(async (chapter) => {
+    const head = await _readChapterHead(novelDir, chapter.path);
     const meta = _extractChapterMetaFromHead(head, chapter.name);
     return meta && { ...meta, generation: generations[chapter.name] || 'initial' };
   }));
@@ -1831,10 +1963,17 @@ function sanitizeChapterContent(content) {
   return String(content ?? '');
 }
 
-async function writeChapter(novelDir, name, content) {
+async function prepareChapterWrite(novelDir, name) {
   const np = ensureNovelLayout(novelDir);
+  await assertContainedFile(novelDir, np.chapters);
   const safe = await assertWritableChapterName(novelDir, name);
   const file = path.join(np.chapters, safe);
+  const existingRaw = await readOptionalProjectText(novelDir, file);
+  return { safe, file, existingRaw };
+}
+
+async function writeChapter(novelDir, name, content) {
+  const { safe, file } = await prepareChapterWrite(novelDir, name);
   const receipt = await storage.writeFile(file, sanitizeChapterContent(content));
   return { name: safe, path: file, contentHash: receipt.contentHash, bytes: receipt.bytes };
 }
@@ -1848,13 +1987,9 @@ async function writeChapter(novelDir, name, content) {
  * @param {object} [metadata] - frontmatter fields like { title, volume, section }
  */
 async function writeChapterWithMeta(novelDir, name, content, metadata) {
-  const np = ensureNovelLayout(novelDir);
-  const safe = await assertWritableChapterName(novelDir, name);
+  const { safe, file, existingRaw } = await prepareChapterWrite(novelDir, name);
   const sanitizedContent = sanitizeChapterContent(content);
-  const file = path.join(np.chapters, safe);
-  let existingRaw = null;
-  try { existingRaw = await fs.readFile(file, 'utf8'); }
-  catch (error) { if (error?.code !== 'ENOENT') throw error; }
+  const existingParsed = parseFrontmatter(existingRaw ?? '');
   const generation = await readChapterGeneration(novelDir, safe);
   if (arguments.length >= 5) {
     const options = arguments[4] || {};
@@ -1869,17 +2004,15 @@ async function writeChapterWithMeta(novelDir, name, content, metadata) {
     }
     if (_hasOwn(options, 'baseContent')) {
       const expectedBaseContent = typeof options.baseContent === 'string' ? options.baseContent : '';
-      const existing = await readChapterWithMeta(novelDir, safe);
-      if ((existing?.content || '') !== expectedBaseContent) {
+      if (existingParsed.body !== expectedBaseContent) {
         throw new Error('chapter snapshot mismatch: the chapter changed after it was read. Read the latest chapter again before overwriting it.');
       }
     }
   }
   let output;
-  const existingParsed = existingRaw == null ? null : parseFrontmatter(existingRaw);
   // Metadata updates are partial; unmentioned extension fields remain owned by the file.
-  if (existingParsed?.metadata) metadata = { ...existingParsed.metadata, ...(metadata || {}) };
-  const sameMetadata = existingParsed?.metadata && JSON.stringify(existingParsed.metadata) === JSON.stringify(metadata || {});
+  if (existingParsed.metadata) metadata = { ...existingParsed.metadata, ...(metadata || {}) };
+  const sameMetadata = existingParsed.metadata && JSON.stringify(existingParsed.metadata) === JSON.stringify(metadata || {});
   if (sameMetadata) {
     const bodyStart = existingRaw.length - existingParsed.body.length;
     output = `${existingRaw.slice(0, bodyStart)}${sanitizedContent}`;
@@ -1928,22 +2061,29 @@ async function saveChapterWithRevision(novelDir, name, content, metadata, option
   return { ...result, metadata: finalMeta, revision };
 }
 
-function _safeChapterRevisionStem(name) {
-  return assertChapterName(name);
-}
-
-function _chapterRevisionPaths(novelDir, name) {
-  const np = ensureNovelLayout(novelDir);
-  const stem = _safeChapterRevisionStem(name);
-  return {
-    index: path.join(np.chapterRevisions, `${stem}.jsonl`),
-    snapshots: path.join(np.chapterRevisions, stem),
-  };
-}
-
-async function _writeJsonlFile(file, entries) {
-  const lines = (Array.isArray(entries) ? entries : []).map((entry) => JSON.stringify(entry));
-  await storage.writeFile(file, lines.length ? `${lines.join('\n')}\n` : '');
+// Validate the entire index before consuming or appending to it. Only a
+// selected snapshot needs a file read; older rows may lack a stored hash.
+async function readRevisionIndex(novelDir, safeName) {
+  const root = novelPaths(novelDir).chapterRevisions;
+  const index = path.join(root, safeName + '.jsonl');
+  const snapshots = path.join(root, safeName);
+  const raw = await readOptionalProjectText(novelDir, index);
+  const entries = new Map();
+  for (const line of (raw || '').split('\n')) {
+    if (!line.trim()) continue;
+    let entry;
+    try { entry = JSON.parse(line); }
+    catch { throw identityError('章节修订索引格式错误', 'invalid_revision_index'); }
+    if (typeof entry?.id !== 'string' || /[<>:"|?*]/u.test(assertEntityId(entry.id))
+        || entry.snapshotFile !== entry.id + '.md'
+        || (_hasOwn(entry, 'chapterName') && entry.chapterName !== safeName)
+        || (_hasOwn(entry, 'snapshotHash') && (typeof entry.snapshotHash !== 'string' || !/^[a-f0-9]{64}$/u.test(entry.snapshotHash)))
+        || entries.has(fileIdentityKey(entry.id))) {
+      throw identityError('章节修订索引包含错误或重复的快照标识', 'invalid_revision_index');
+    }
+    entries.set(fileIdentityKey(entry.id), entry);
+  }
+  return { index, snapshots, entries, needsNewline: !!raw && !raw.endsWith('\n') };
 }
 
 async function createChapterRevision(novelDir, name, content, metadata = null, options = {}) {
@@ -1952,12 +2092,16 @@ async function createChapterRevision(novelDir, name, content, metadata = null, o
 
   const source = _cleanStr(options.source) || 'manual';
   const now = new Date();
-  const paths = _chapterRevisionPaths(novelDir, safeName);
-  await fs.mkdir(paths.snapshots, { recursive: true });
+  const paths = await readRevisionIndex(novelDir, safeName);
 
   // Revision IDs identify immutable preview bytes, including autosaves.
   const revisionId = `${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const snapshotFile = `${revisionId}.md`;
+  const file = path.join(paths.snapshots, snapshotFile);
+  if (paths.entries.has(fileIdentityKey(revisionId)) || await assertProjectFile(novelDir, file)) {
+    throw identityError('章节修订快照已存在', 'resource_name_conflict');
+  }
+  const raw = serializeFrontmatter(metadata || {}, String(content ?? ''));
   const entry = {
     id: revisionId,
     chapterName: safeName,
@@ -1967,37 +2111,39 @@ async function createChapterRevision(novelDir, name, content, metadata = null, o
     updatedAt: now.toISOString(),
     contentLength: String(content || '').length,
     snapshotFile,
+    snapshotHash: contentHashExact(raw),
     metadata: metadata || null,
   };
-  await storage.writeFile(path.join(paths.snapshots, snapshotFile), serializeFrontmatter(metadata || {}, String(content ?? '')));
+  await storage.writeFile(file, raw);
+  if (paths.needsNewline) await storage.appendFile(paths.index, '\n');
   await appendJsonl(paths.index, entry);
   return entry;
 }
 
 async function listChapterRevisions(novelDir, name) {
   const safeName = assertChapterName(name);
-  const paths = _chapterRevisionPaths(novelDir, safeName);
-  const entries = await readJsonl(paths.index);
-  return entries
-    .filter((entry) => entry?.id && entry.snapshotFile)
-    .sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
+  const { entries } = await readRevisionIndex(novelDir, safeName);
+  return [...entries.values()].sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
 }
 
 async function readChapterRevision(novelDir, name, revisionId) {
   const safeName = assertChapterName(name);
   const safeRevisionId = _cleanStr(revisionId);
   if (!safeName || !safeRevisionId) throw new Error('chapter name and revisionId are required');
-  const paths = _chapterRevisionPaths(novelDir, safeName);
-  const entries = await readJsonl(paths.index);
-  const entry = entries.find((item) => item?.id === safeRevisionId);
-  if (!entry?.snapshotFile) throw new Error(`chapter revision not found: ${safeRevisionId}`);
-  const raw = await fs.readFile(path.join(paths.snapshots, entry.snapshotFile), 'utf8');
+  const { entries, snapshots } = await readRevisionIndex(novelDir, safeName);
+  const entry = entries.get(fileIdentityKey(safeRevisionId));
+  if (entry?.id !== safeRevisionId) throw new Error(`chapter revision not found: ${safeRevisionId}`);
+  const raw = await readProjectText(novelDir, path.join(snapshots, entry.snapshotFile));
+  const previewHash = contentHashExact(raw);
+  if (entry.snapshotHash && entry.snapshotHash !== previewHash) {
+    throw identityError('历史预览版本已变化，快照与修订索引不符', 'revision_snapshot_mismatch');
+  }
   const { metadata, body } = parseFrontmatter(raw);
   return {
     entry,
-    previewHash: contentHashExact(raw),
+    previewHash,
     targetGeneration: await readChapterGeneration(novelDir, safeName),
-    targetHash: storage.hash(await fs.readFile(chapterPath(novelDir, safeName)).catch(error => { if (error.code === 'ENOENT') return null; throw error; })),
+    targetHash: storage.hash(await readOptionalProjectText(novelDir, chapterPath(novelDir, safeName))),
     content: metadata ? body : raw,
     metadata: metadata || entry.metadata || null,
   };
@@ -2024,94 +2170,122 @@ async function restoreChapterRevision(novelDir, name, revisionId, options = {}) 
   };
 }
 
-function _chapterDeleteReceiptFile(novelDir) {
-  return path.join(ensureNovelLayout(novelDir).mana, 'chapter-delete-receipts.json');
+function commandConflict() {
+  return new Error('删除命令 commandId 已用于其他目标或已过期');
+}
+
+// Concurrent deletes may inherit the same project transaction.
+function withChapterDeleteLedger(novelDir, operation) {
+  return fileLocks.withLocks([novelPaths(novelDir).mana], async () => operation(await readChapterDeleteLedger(novelDir)));
 }
 
 async function deleteChapter(novelDir, name, options = {}) {
   const safeName = assertChapterName(name);
   const commandId = _cleanStr(options.commandId) || generateId('delete-chapter');
-  const receiptFile = _chapterDeleteReceiptFile(novelDir);
-  return fileLocks.withLocks([receiptFile], async () => {
-    const ledger = await readJson(receiptFile, { schemaVersion: 1, receipts: [] });
-    ledger.generations = chapterDeletionGenerations(ledger);
-    const previous = (ledger.receipts || []).find((receipt) => receipt.commandId === commandId);
-    if (previous) return previous;
-
-    const file = chapterPath(novelDir, safeName);
-    let raw;
-    try { raw = await fs.readFile(file, 'utf8'); }
-    catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
-      const receipt = {
-        schemaVersion: 1, commandId, name: safeName, deleted: false,
-        reason: 'not_found', treeChanged: false, deletedAt: new Date().toISOString(),
-      };
-      ledger.receipts = [...(ledger.receipts || []), receipt].slice(-500);
-      await writeJson(receiptFile, ledger, { mode: 0o600 });
-      return receipt;
+  return withChapterDeleteLedger(novelDir, async log => {
+    if (log.commands.has(commandId)) {
+      const previous = log.commands.get(commandId);
+      if (previous?.name !== safeName) throw commandConflict();
+      return previous;
     }
-
-    if (options.confirmed !== true) {
-      const error = new Error('deleting an existing chapter requires explicit confirmation');
-      error.code = 'confirmation_required';
-      throw error;
-    }
-    const parsed = parseFrontmatter(raw);
-    const revision = await createChapterRevision(
-      novelDir,
-      safeName,
-      parsed.metadata ? parsed.body : raw,
-      parsed.metadata || null,
-      { source: 'delete', revisionLabel: '删除前快照' },
-    );
-    const beforeHash = contentHashExact(raw);
-    await deleteFile(file);
-    try {
-      await fs.access(file);
-      const error = new Error('chapter still exists after deletion');
-      error.code = 'storage_readback_mismatch';
-      throw error;
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
-    }
-    const receipt = {
-      schemaVersion: 1, commandId, name: safeName, deleted: true,
-      reason: 'deleted', treeChanged: true, revisionId: revision?.id || null,
-      beforeHash, deletedAt: new Date().toISOString(),
-    };
-    ledger.generations[safeName] = `deleted:${commandId}`;
-    ledger.receipts = [...(ledger.receipts || []), receipt].slice(-500);
-    await writeJson(receiptFile, ledger, { mode: 0o600 });
+    const receipt = await deleteChapterFile(novelDir, safeName, commandId, options.confirmed);
+    await appendDeleteReceipts(log, [receipt]);
     return receipt;
   });
+}
+
+async function appendDeleteReceipts({ file, ledger }, receipts) {
+  for (const receipt of receipts) {
+    if (receipt.deleted) ledger.generations[receipt.name] = 'deleted:' + receipt.commandId;
+  }
+  ledger.receipts = [...ledger.receipts, ...receipts].slice(-500);
+  await writeJson(file, ledger, { mode: 0o600 });
+}
+
+async function deleteChapterFile(novelDir, safeName, commandId, confirmed) {
+  const file = chapterPath(novelDir, safeName);
+  const raw = await readOptionalProjectText(novelDir, file);
+  if (raw === null) {
+    return {
+      schemaVersion: 1, commandId, name: safeName, deleted: false,
+      reason: 'not_found', treeChanged: false, deletedAt: new Date().toISOString(),
+    };
+  }
+
+  if (confirmed !== true) {
+    const error = new Error('deleting an existing chapter requires explicit confirmation');
+    error.code = 'confirmation_required';
+    throw error;
+  }
+  const parsed = parseFrontmatter(raw);
+  const revision = await createChapterRevision(
+    novelDir,
+    safeName,
+    parsed.metadata ? parsed.body : raw,
+    parsed.metadata || null,
+    { source: 'delete', revisionLabel: '删除前快照' },
+  );
+  const beforeHash = contentHashExact(raw);
+  await deleteFile(file);
+  try {
+    await fs.access(file);
+    const error = new Error('chapter still exists after deletion');
+    error.code = 'storage_readback_mismatch';
+    throw error;
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  return {
+    schemaVersion: 1, commandId, name: safeName, deleted: true,
+    reason: 'deleted', treeChanged: true, revisionId: revision?.id || null,
+    beforeHash, deletedAt: new Date().toISOString(),
+  };
+}
+
+async function readStructureDeleteLedger(novelDir) {
+  const log = await readDeleteLedger(novelDir, 'structure');
+  for (const row of log.ledger.receipts) {
+    if (!validDeleteHash(row.fingerprint) || !validCommandId(row.volumeId)
+        || (row.sectionId !== null && !validCommandId(row.sectionId))
+        || !Array.isArray(row.removedFiles) || !row.removedFiles.every(validDeleteName)
+        || new Set(row.removedFiles).size !== row.removedFiles.length
+        || JSON.stringify(row.deletedFiles) !== JSON.stringify(row.removedFiles)
+        || row.structure?.version !== 2 || !Array.isArray(row.structure.volumes)) throw invalidDeleteLedger();
+  }
+  return log;
 }
 
 // Called inside the same project transaction as single-chapter deletion.
 // The confirmed tree and file set are prerequisites, never positional guesses.
 async function deleteStructure(novelDir, request = {}) {
+  return withChapterDeleteLedger(novelDir, chapters => deleteStructureWithLedger(novelDir, request, chapters));
+}
+
+async function deleteStructureWithLedger(novelDir, request, chapters) {
   const { volumeId, sectionId, baseStructure, chapterFiles, commandId } = request;
-  if (request.confirmed !== true || !commandId || !volumeId || !Array.isArray(chapterFiles)) {
+  if (request.confirmed !== true || !validCommandId(commandId) || !validCommandId(volumeId)
+      || (sectionId && !validCommandId(sectionId)) || !Array.isArray(chapterFiles)) {
     throw new Error('删除卷/节需要确认、稳定身份和章节集合');
   }
-  const receiptFile = path.join(ensureNovelLayout(novelDir).mana, 'structure-delete-receipts.json');
+  const { file: receiptFile, ledger, commands } = await readStructureDeleteLedger(novelDir);
   const fingerprint = contentHashExact(JSON.stringify({ volumeId, sectionId, baseStructure, chapterFiles }));
-  const ledger = await readJson(receiptFile, { receipts: [] });
-  const previous = ledger.receipts.find(r => r.commandId === commandId);
-  if (previous) {
-    if (previous.fingerprint !== fingerprint) throw new Error('删除命令 commandId 已用于其他目标');
-    return previous;
-  }
+  const previous = commands.get(commandId);
+  if (previous && previous.fingerprint !== fingerprint) throw commandConflict();
+  if (baseStructure?.version !== 2 || !Array.isArray(baseStructure.volumes)) throw new Error('卷节结构已变化，请重新打开项目后确认删除');
   const metaFile = novelPaths(novelDir).novelMeta;
-  const meta = await readJson(metaFile, null);
-  // Compare the same recovered membership the user saw, for old and v2 projects.
-  // Raw duplicate claims remain an error; recovery must not grant deletion ownership.
-  const rawFiles = (meta?.structure?.volumes || []).flatMap(v => (v.sections || []).flatMap(s => s.chapterFiles || []));
-  if (new Set(rawFiles).size !== rawFiles.length) throw new Error('章节归属冲突，不能删除');
-  const { serializeNovelStructure, restoreNovelStructure } = await import('../../domain/novelStructure.mjs');
-  const currentStructure = meta ? serializeNovelStructure({ volumes: restoreNovelStructure(meta.structure, await listChapterMetas(novelDir)) }) : null;
-  if (!meta || !baseStructure || baseStructure.version !== 2 || JSON.stringify(currentStructure) !== JSON.stringify(baseStructure)) {
-    throw new Error('卷节结构已变化，请重新打开项目后确认删除');
+  let meta, currentStructure = baseStructure;
+  if (!previous) {
+    meta = await require('./novels').readNovelMetadataFile(novelDir);
+    // Compare the same recovered membership the user saw, for old and v2 projects.
+    // Raw duplicate claims remain an error; recovery must not grant deletion ownership.
+    const rawFiles = (meta?.structure?.volumes || []).flatMap(v => (v.sections || []).flatMap(s => s.chapterFiles || []));
+    if (new Set(rawFiles).size !== rawFiles.length) throw new Error('章节归属冲突，不能删除');
+    const { serializeNovelStructure, restoreNovelStructure } = await import('../../domain/novelStructure.mjs');
+    const chapterMetas = await chapterMetasWithGenerations(novelDir, chapters.ledger.generations);
+    currentStructure = meta ? serializeNovelStructure({ volumes: restoreNovelStructure(meta.structure, chapterMetas) }) : null;
+    if (!meta || JSON.stringify(currentStructure) !== JSON.stringify(baseStructure)) {
+      throw new Error('卷节结构已变化，请重新打开项目后确认删除');
+    }
   }
   const volumes = currentStructure.volumes;
   const volume = volumes.find(v => v.id === volumeId);
@@ -2124,17 +2298,34 @@ async function deleteStructure(novelDir, request = {}) {
   }
   const elsewhere = volumes.flatMap(v => v.sections.filter(s => !targetSections.includes(s)).flatMap(s => s.chapterFiles || []));
   if (files.some(f => elsewhere.includes(f))) throw new Error('章节归属冲突，不能删除');
-  const deletedFiles = [];
-  for (const file of files) {
-    const result = await deleteChapter(novelDir, file, { confirmed: true, commandId: `${commandId}:${file}` });
-    if (result.deleted) deletedFiles.push(file);
-  }
   const structure = { ...currentStructure, volumes: sectionId
     ? volumes.map(v => v.id === volumeId ? { ...v, sections: v.sections.filter(s => s.id !== sectionId) } : v)
     : volumes.filter(v => v.id !== volumeId) };
+  if (previous) {
+    if (previous.volumeId !== volumeId || previous.sectionId !== (sectionId || null)
+        || JSON.stringify(previous.removedFiles) !== JSON.stringify(files)
+        || stableSerialize(previous.structure) !== stableSerialize(structure)) throw invalidDeleteLedger();
+    for (const file of files) {
+      const child = chapters.commands.get(`${commandId}:${file}`);
+      if (!chapters.ledger.generations[file] || (child && (!child.deleted || child.name !== file))) throw invalidDeleteLedger();
+    }
+    return previous;
+  }
+  // Only a parent receipt authorizes replay. Preflight the entire batch before
+  // pruning any child receipts, even when a volume has more than 500 chapters.
+  for (const file of files) {
+    if (chapters.commands.has(`${commandId}:${file}`)) throw commandConflict();
+  }
+  const children = [];
+  for (const file of files) {
+    const child = await deleteChapterFile(novelDir, assertChapterName(file), `${commandId}:${file}`, true);
+    if (!child.deleted) throw new Error('删除章节集合已变化，请重新确认');
+    children.push(child);
+  }
+  if (children.length) await appendDeleteReceipts(chapters, children);
   await writeJson(metaFile, { ...meta, structure, updatedAt: new Date().toISOString() });
-  const receipt = { commandId, fingerprint, volumeId, sectionId: sectionId || null, structure, deletedFiles, removedFiles: files, committedAt: new Date().toISOString() };
-  await writeJson(receiptFile, { receipts: [...ledger.receipts, receipt].slice(-500) });
+  const receipt = { commandId, fingerprint, volumeId, sectionId: sectionId || null, structure, deletedFiles: files, removedFiles: files, committedAt: new Date().toISOString() };
+  await writeJson(receiptFile, { ...ledger, receipts: [...ledger.receipts, receipt].slice(-500) });
   return receipt;
 }
 
@@ -2342,58 +2533,59 @@ async function computeNextInsertNameForNovel(novelDir, afterFileName) {
 
 // ---------------- World / lore ----------------
 
+function parsePlacesDocument(text) {
+  if (text === null) return { schemaVersion: 1, places: [] };
+  const document = JSON.parse(text);
+  // Older analysis reviews serialized an absent list as a v1 envelope.
+  if (document?.schemaVersion === 1 && Object.keys(document).every(key => key === 'schemaVersion'
+    || (key === '_factReviewId' && typeof document[key] === 'string' && /^review-[a-f0-9-]+$/u.test(document[key])))) {
+    return { ...document, places: [] };
+  }
+  if (!_isPlainObject(document) || !Array.isArray(document.places)) {
+    throw new Error('world/places.json 必须是包含 places 数组的对象');
+  }
+  return document;
+}
+
+async function readPlacesDocument(np) {
+  return parsePlacesDocument(await readOptionalProjectText(np.root, np.worldPlaces));
+}
+
 async function readWorld(novelDir, { fields = ['lore', 'places'] } = {}) {
   const np = novelPaths(novelDir);
   if (!Array.isArray(fields) || fields.some(field => !['lore','places'].includes(field))) throw new TypeError('Unknown world field');
   const result = {};
-  if (fields.includes('lore')) {
-    result.lore = '';
-    try { result.lore = await fs.readFile(np.worldLore, 'utf8'); }
-    catch (err) { if (err.code !== 'ENOENT') throw err; }
-  }
-  if (fields.includes('places')) {
-    result.places = [];
-    try {
-      const data = await readJson(np.worldPlaces, null);
-      if (data?.places) result.places = data.places;
-    } catch (error) { if (error.code !== 'ENOENT') throw error; }
-  }
+  if (fields.includes('lore')) result.lore = await readOptionalProjectText(np.root, np.worldLore) ?? '';
+  if (fields.includes('places')) result.places = (await readPlacesDocument(np)).places;
   return result;
 }
 
 async function readWorldMeta(novelDir) {
   const np = novelPaths(novelDir);
-  try {
-    const meta = await readJson(np.worldMeta, null);
-    return meta || {};
-  } catch { return {}; }
+  const text = await readOptionalProjectText(np.root, np.worldMeta);
+  return text === null ? {} : JSON.parse(text) || {};
 }
 
-async function writeWorld(novelDir, { lore, places }) {
-  const options = arguments.length >= 3 ? (arguments[2] || {}) : {};
-  if (_hasOwn(options, 'baseLore') || _hasOwn(options, 'basePlaces')) {
-    const current = await readWorld(novelDir);
-    if (_hasOwn(options, 'baseLore')) {
-      const expectedLore = typeof options.baseLore === 'string' ? options.baseLore : '';
-      if ((current?.lore || '') !== expectedLore) {
-        throw new Error('world lore snapshot mismatch: the world changed after it was read. Read it again before overwriting.');
-      }
-    }
-    if (_hasOwn(options, 'basePlaces')) {
-      const expectedPlaces = Array.isArray(options.basePlaces) ? options.basePlaces : [];
-      if (stableSerialize(current?.places || []) !== stableSerialize(expectedPlaces)) {
-        throw new Error('world places snapshot mismatch: the world changed after it was read. Read it again before overwriting.');
-      }
+async function writeWorld(novelDir, { lore, places }, options = {}) {
+  if (lore !== undefined && typeof lore !== 'string') throw new TypeError('world:lore 必须是文本');
+  if (places !== undefined && !Array.isArray(places)) throw new TypeError('world:places 必须是数组');
+  const np = novelPaths(novelDir);
+  const checkLore = _hasOwn(options, 'baseLore');
+  const checkPlaces = _hasOwn(options, 'basePlaces');
+  if (lore !== undefined || checkLore) {
+    const current = await readOptionalProjectText(np.root, np.worldLore) ?? '';
+    if (checkLore && current !== (typeof options.baseLore === 'string' ? options.baseLore : '')) {
+      throw new Error('world lore snapshot mismatch: the world changed after it was read. Read it again before overwriting.');
     }
   }
-  const np = ensureNovelLayout(novelDir);
-  if (typeof lore === 'string') {
-    await storage.writeFile(np.worldLore, lore, 'utf8');
+  const document = places !== undefined || checkPlaces ? await readPlacesDocument(np) : null;
+  if (checkPlaces && stableSerialize(document.places) !== stableSerialize(Array.isArray(options.basePlaces) ? options.basePlaces : [])) {
+    throw new Error('world places snapshot mismatch: the world changed after it was read. Read it again before overwriting.');
   }
-  if (Array.isArray(places)) {
-    await writeJson(np.worldPlaces, { schemaVersion: 1, places });
-  }
-  return readWorld(novelDir);
+  if (lore !== undefined) await storage.writeFile(np.worldLore, lore, 'utf8');
+  if (places !== undefined) await writeJson(np.worldPlaces, { ...document, places });
+  // Single-resource callers verify the affected resource in their own transaction.
+  if (options.readback !== false) return readWorld(novelDir);
 }
 
 function _normalizePlaceKey(value) {
@@ -2518,53 +2710,14 @@ async function applyWorldPatch(novelDir, patch = {}) {
 
 // ---------------- 章节命名规则 ----------------
 
-const CN_NUMS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
-
-/**
- * 数字转中文数字（支持 1~99）
- * @param {number} n
- * @returns {string}
- */
-function toChineseNum(n) {
-  if (n <= 10) return CN_NUMS[n];
-  if (n < 20) return '十' + (n % 10 > 0 ? CN_NUMS[n % 10] : '');
-  const tens = Math.floor(n / 10);
-  const rem = n % 10;
-  return CN_NUMS[tens] + '十' + (rem > 0 ? CN_NUMS[rem] : '');
+async function readChapterNaming(novelDir) {
+  const meta = await require('./novels').readNovelMetadataFile(novelDir);
+  return resolveDirectoryChapterNaming(meta?.chapterNaming);
 }
 
-/**
- * 根据命名规则和序号、标题计算章节显示名。
- * @param {string} rule - 如 "第{n}章"、"Chapter {n}"、"第{cn}章"
- * @param {number} seq - 序号（从1开始）
- * @param {string} [separator] - 分隔符，默认 "："
- * @param {string} [title] - 章节标题
- * @returns {string}
- */
-function computeChapterDisplayName(rule, seq, separator, title) {
-  const sep = separator || '：';
-  let name = rule
-    .replace(/\{cn\}/g, toChineseNum(seq))
-    .replace(/\{n\}/g, String(seq));
-  if (title) name += sep + title;
-  return name;
-}
-
-/**
- * 读取章节命名配置并按 seq 计算显示名。
- * 用于接入 novel.json 中的 per-novel 配置。
- * @param {string} novelDir
- * @param {number} seq - 序号
- * @param {string} [title] - 标题
- * @returns {Promise<string>}
- */
 async function computeDisplayNameForNovel(novelDir, seq, title) {
-  const np = novelPaths(novelDir);
-  const meta = await readJson(np.novelMeta, null);
-  const cfg = meta?.chapterNaming;
-  const rule = (cfg && cfg.rule) ? cfg.rule : '第{n}章';
-  const sep = (cfg && cfg.separator) ? cfg.separator : '：';
-  return computeChapterDisplayName(rule, seq, sep, title);
+  const { rule, separator } = await readChapterNaming(novelDir);
+  return computeChapterDisplayName(rule, seq, separator, title);
 }
 
 /**
@@ -2575,41 +2728,31 @@ async function computeDisplayNameForNovel(novelDir, seq, title) {
 async function listChaptersWithDisplay(novelDir) {
   const chapters = await listChapters(novelDir);
   if (chapters.length === 0) return chapters;
-  const np = novelPaths(novelDir);
-  const meta = await readJson(np.novelMeta, null);
-  const cfg = meta?.chapterNaming;
-  const rule = (cfg && cfg.rule) ? cfg.rule : '第{n}章';
-  const sep = (cfg && cfg.separator) ? cfg.separator : '：';
+  const { rule, separator } = await readChapterNaming(novelDir);
 
-  return chapters.map((ch, idx) => {
-    const seq = idx + 1;
-    // Try to read title from file content
-    let title = '';
-    try {
-      const content = require('node:fs').readFileSync(ch.path, 'utf8');
-      const m = content.match(/^#\s+(.+)/m);
-      if (m) title = m[1].trim();
-    } catch {}
-    return {
-      ...ch,
-      displayName: computeChapterDisplayName(rule, seq, sep, title),
-    };
-  });
+  // Legacy display names use the first H1 anywhere. Keep at most one full
+  // chapter in memory at a time, independently of the 4 KiB tree previews.
+  for (const [idx, chapter] of chapters.entries()) {
+    const content = await readChapterRaw(novelDir, chapter.name);
+    const title = content.match(/^#\s+(.+)/m)?.[1].trim() || '';
+    chapter.displayName = computeChapterDisplayName(rule, idx + 1, separator, title);
+  }
+  return chapters;
 }
 
 module.exports = {
   // characters
   normalizeCharacter,
-  listCharacters, readCharacter, writeCharacter, patchCharacter, deleteCharacter,
+  listCharacters, listCharacterSources, readCharacter, writeCharacter, patchCharacter, deleteCharacter,
   rebuildCharacterIndex, readCharacterIndex, listCharacterIndex,
-  readCharacterMemory, writeCharacterMemory, patchCharacterMemory, normalizeCharacterMemory,
+  readStoredCharacterMemory, readCharacterMemory, writeCharacterMemory, patchCharacterMemory, normalizeCharacterMemory,
   characterMemoryExists, deleteCharacterMemory,
   // assets
   normalizeAsset, listAssets, readAsset, upsertAsset, deleteAsset, grantAsset, revokeAsset, applyAssetPatch, auditAssets,
   // timeline
   timelineEventIdKey, timelineSearchFields, normalizeTimelineEvent, listTimeline, readTimelineStrict, readTimelineEvent, appendTimelineEvent, updateTimelineEvent, replaceTimelineEvent, replaceTimeline, dedupeTimeline, queryTimeline, syncTimelineEventsForChapter,
   // summaries
-  appendSummary, readSummary,
+  appendSummary, readSummary, listSummaryFiles, readStoredSummary, writeStoredSummary,
   // style
   readStyleMemory, appendStyleMemory, writeStyleMemory,
   // chapters
@@ -2617,15 +2760,15 @@ module.exports = {
   writeChapter, writeChapterWithMeta, saveChapterWithRevision, replaceChapterText, applyChapterPatch, computeNextInsertNameForNovel,
   createChapterRevision, listChapterRevisions, readChapterRevision, restoreChapterRevision, deleteChapter, deleteStructure,
   // outlines
-  readOutlineNodes, writeOutlineNodes, writeOutlineNodesToHierarchy,
+  validateOutlineNodes, readOutlineNodes, writeOutlineNodesDocument, writeOutlineNodes, writeOutlineNodesToHierarchy,
   writeHierarchicalOutline,
-  resolveOutlineMasterPath, writeOutlineMaster, readOutlineMaster, readOutlineVolume, readOutlineSection, readOutlineChapter,
-  listOutlineHierarchy,
+  resolveOutlineMasterPath, writeOutlineMaster, readOutlineMaster, readOutlineVolume, readOutlineSection, readOutlineChapter, writeOutlineChapter,
+  listOutlineHierarchy, readOutline,
   // chapter naming
-  computeChapterDisplayName, computeDisplayNameForNovel, toChineseNum,
+  computeChapterDisplayName, computeDisplayNameForNovel, readChapterNaming, toChineseNum,
   listChaptersWithDisplay,
   // world
-  readWorld, writeWorld, applyWorldPatch, readWorldMeta,
+  parsePlacesDocument, readWorld, writeWorld, applyWorldPatch, readWorldMeta,
 };
 
 // One storage boundary for manual saves, imports, and callers such as MCP/LAN.

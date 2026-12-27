@@ -327,3 +327,37 @@ test('opening and closing a project only updates the active project settings', a
   assert.deepEqual(await handlers.get('mana:novel:close')({}), { ok: true, value: true });
   assert.deepEqual(config, { language: 'zh', lastNovelId: null, lastNovelDir: null });
 });
+
+test('stored LAN ports and desktop changes keep their distinct default and clamp behavior', async t => {
+  const { config, file, fs } = await createConfigFixture(t);
+  for (const [port, expected] of [
+    [undefined, 8788], [null, 1024], [0, 1024], ['', 1024], ['bad', 8788],
+    [1023, 1024], ['9090.5', 9090], [65535, 65535], [65536, 65535],
+  ]) {
+    await fs.writeFile(file, JSON.stringify({ lanRemote: { enabled: true, port } }));
+    assert.deepEqual((await config.load()).lanRemote, { enabled: true, port: expected });
+  }
+
+  const Module = require('node:module');
+  const load = Module._load;
+  const handlers = new Map();
+  t.mock.method(Module, '_load', function (name, ...args) {
+    if (name === 'electron') return { ipcMain: { handle: (key, handler) => handlers.set(key, handler) } };
+    if (name === '../lan/remoteServer') return { applyConfig: async ({ port }) => ({ port }) };
+    return load.call(this, name, ...args);
+  });
+  const ipcPath = require.resolve('../src/main/ipc/lanRemote');
+  delete require.cache[ipcPath];
+  t.after(() => { delete require.cache[ipcPath]; });
+  require(ipcPath).registerLanRemoteIpc();
+  for (const [port, expected] of [
+    [undefined, 9123], [null, 9123], [0, 8788], ['', 8788], ['0', 1024],
+    ['bad', 8788], [1024, 1024], ['9050.5', 9050], [65536, 65535],
+  ]) {
+    await config.save({ lanRemote: { enabled: false, port: 9123 } });
+    const result = await handlers.get('mana:lan:setEnabled')({}, { enabled: true, port });
+    assert.equal(result.ok, true);
+    assert.equal(result.value.port, expected);
+    assert.deepEqual((await config.load()).lanRemote, { enabled: true, port: expected });
+  }
+});

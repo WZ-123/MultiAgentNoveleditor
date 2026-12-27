@@ -2,11 +2,10 @@
 // A manual draft carries its original snapshot. The live collection is never a
 // deletion baseline. All validation and writes share the domain transaction.
 const path = require('node:path');
-const fs = require('node:fs/promises');
 const data = require('./novelData');
 const transactions = require('./projectTransactions');
 const { jsonDigest } = require('../jsonDigest');
-const { assertContainedFile } = require('./entityIdentity');
+const { readOptionalProjectText } = require('./entityIdentity');
 const { isDeepStrictEqual: equal } = require('node:util');
 const conflict = () => Object.assign(new Error('资料在编辑后已变化；草稿已保留，请核对最新版本后重试'), { code: 'stale_manual_draft' });
 function entities(items, dataType) {
@@ -84,9 +83,8 @@ async function commitManualDraft(root, request) {
       if (typeof resourcePath !== 'string') throw new Error('缺少大纲资源身份');
       const file = path.resolve(resourcePath), relative = path.relative(path.join(root, 'outlines'), file);
       if (!relative || relative.startsWith('..') || path.isAbsolute(relative) || !file.endsWith('.md')) throw new Error('大纲资源范围不合法');
-      await assertContainedFile(root, file);
       if (['main.md', 'outline.md'].includes(relative) && file !== path.resolve(await data.resolveOutlineMasterPath(root))) throw conflict();
-      current = await fs.readFile(file, 'utf8').catch(e => { if (e.code === 'ENOENT') return ''; throw e; });
+      current = await readOptionalProjectText(root, file) ?? '';
       if (!equal(current, baseline)) throw conflict();
       await transactions.writeFile(file, value);
     } else throw new Error('不支持的草稿资源');

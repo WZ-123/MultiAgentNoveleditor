@@ -336,16 +336,16 @@ echo "$DUP_STAGING_ID" | while read line; do
   esac
 done
 
-# ==== 11. EC-14: Chunked analysis for long texts ====
+# ==== 11. EC-14: Long text staging and native analysis ====
 echo ""
-echo "[11] EC-14: Chunked text analysis"
-node -e "
-const {splitIntoChunks} = require('$ROOT/src/main/import/resultMerger');
+echo "[11] EC-14: Full source transport"
+node --input-type=module -e "
+import staging from '$ROOT/src/main/import/stagingProject.js';
 const text = '中文😀'.repeat(30000);
-const chunks = splitIntoChunks(text, 40000);
-if(chunks.map(c=>c.text).join('') !== text) process.exit(1);
-console.log('LOSSLESS_CHUNKS:'+chunks.length);
-" && PASS "Lossless source chunks" || FAIL "Source chunk transport"
+const { importId } = await staging.createStagingProject({ chapters: [{ title: '', content: text }] });
+const { chapters } = await staging.getStagingProject(importId);
+if (chapters.length !== 1 || chapters[0].content !== text) process.exit(1);
+" && PASS "Long chapter survives staging" || FAIL "Long chapter staging"
 node "$ROOT/test/import-analyzer-cleanup-regression.test.js" && PASS "Native analysis protocol" || FAIL "Native analysis protocol"
 
 # ==== Summary ====

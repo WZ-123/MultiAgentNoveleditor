@@ -1,9 +1,11 @@
 'use strict';
 
+const { safeIpc } = require('./safeIpc');
 const { ipcMain } = require('electron');
 const chatHistory = require('../store/chatHistory');
 const appConfig = require('../store/appConfig');
 const { getCodexSessionService } = require('../codex-runtime');
+const { quotaBytesFromMB } = require('../../domain/storageQuota.mjs');
 const { publicChatThread } = require('../../domain/nativeChatItems.mjs');
 
 function assertThreadMutable(threadId) {
@@ -14,37 +16,28 @@ function assertThreadMutable(threadId) {
   throw error;
 }
 
-function safeIpc(handler) {
-  return async (event, ...args) => {
-    try {
-      return { ok: true, value: publicChatThread(await handler(event, ...args)) };
-    } catch (err) {
-      console.error('[chatHistory ipc]', err);
-      return { ok: false, error: err.message || String(err) };
-    }
-  };
+function historyIpc(handler) {
+  return safeIpc(async (...args) => publicChatThread(await handler(...args)), '[chatHistory ipc]');
 }
 
 function registerChatHistoryIpc() {
-  ipcMain.handle('mana:chatHistory:listThreads', safeIpc(async (_e, { novelId }) => chatHistory.listThreads(novelId)));
+  ipcMain.handle('mana:chatHistory:listThreads', historyIpc(async (_e, { novelId }) => chatHistory.listThreads(novelId)));
 
-  ipcMain.handle('mana:chatHistory:createThread', safeIpc(async (_e, payload) => {
+  ipcMain.handle('mana:chatHistory:createThread', historyIpc(async (_e, payload) => {
     const { title, novelId } = payload || {};
     const cfg = await appConfig.load();
-    const maxBytes = cfg?.storageQuota?.chatHistoryMaxMB
-      ? cfg.storageQuota.chatHistoryMaxMB * 1024 * 1024
-      : 0;
+    const maxBytes = quotaBytesFromMB(cfg?.storageQuota?.chatHistoryMaxMB);
     return chatHistory.createThread({ title, novelId, maxBytes });
   }));
 
-  ipcMain.handle('mana:chatHistory:getThread', safeIpc(async (_e, { threadId }) => {
+  ipcMain.handle('mana:chatHistory:getThread', historyIpc(async (_e, { threadId }) => {
     const thread = await chatHistory.getThread(threadId);
     if (!thread) return null;
     // Include branch (messages from root to currentNode)
     return chatHistory.getThreadView(thread);
   }));
 
-  ipcMain.handle('mana:chatHistory:deleteThread', safeIpc(async (_e, { threadId }) => {
+  ipcMain.handle('mana:chatHistory:deleteThread', historyIpc(async (_e, { threadId }) => {
     assertThreadMutable(threadId);
     await chatHistory.deleteThread(threadId, async thread => {
       if (thread?.codexBinding?.threadId) await getCodexSessionService().archiveThread(thread.codexBinding.threadId);
@@ -52,15 +45,15 @@ function registerChatHistoryIpc() {
     return { ok: true };
   }));
 
-  ipcMain.handle('mana:chatHistory:renameThread', safeIpc(async (_e, { threadId, title }) => {
+  ipcMain.handle('mana:chatHistory:renameThread', historyIpc(async (_e, { threadId, title }) => {
     return chatHistory.renameThread(threadId, title);
   }));
 
-  ipcMain.handle('mana:chatHistory:appendMessage', safeIpc(async (_e, { threadId, message }) => {
+  ipcMain.handle('mana:chatHistory:appendMessage', historyIpc(async (_e, { threadId, message }) => {
     return chatHistory.appendMessage(threadId, message);
   }));
 
-  ipcMain.handle('mana:chatHistory:editMessage', safeIpc(async (_e, { threadId, messageId, text, options }) => {
+  ipcMain.handle('mana:chatHistory:editMessage', historyIpc(async (_e, { threadId, messageId, text, options }) => {
     assertThreadMutable(threadId);
     const thread = await chatHistory.editMessage(threadId, messageId, text, options);
     await getCodexSessionService().reconcileBranchMutation(threadId, messageId);
@@ -68,7 +61,7 @@ function registerChatHistoryIpc() {
   }));
 
   for (const method of ['selectBranch', 'deleteReply', 'undoDelete']) {
-    ipcMain.handle(`mana:chatHistory:${method}`, safeIpc(async (_e, { threadId, messageId, scope, operationId, options }) => {
+    ipcMain.handle(`mana:chatHistory:${method}`, historyIpc(async (_e, { threadId, messageId, scope, operationId, options }) => {
       assertThreadMutable(threadId);
       if (method === 'deleteReply') return chatHistory.deleteReply(threadId, messageId, scope, options);
       if (method === 'undoDelete') return chatHistory.undoDelete(threadId, operationId, options);
@@ -76,7 +69,7 @@ function registerChatHistoryIpc() {
     }));
   }
 
-  ipcMain.handle('mana:chatHistory:revertToNode', safeIpc(async (_e, { threadId, messageId }) => {
+  ipcMain.handle('mana:chatHistory:revertToNode', historyIpc(async (_e, { threadId, messageId }) => {
     assertThreadMutable(threadId);
     const thread = await chatHistory.revertToNode(threadId, messageId);
     await getCodexSessionService().reconcileBranchMutation(threadId, messageId);
@@ -84,9 +77,9 @@ function registerChatHistoryIpc() {
     return { ...thread, branch: chatHistory.getBranch(thread) };
   }));
 
-  ipcMain.handle('mana:chatHistory:getStorageStats', safeIpc(async () => chatHistory.getStorageStats()));
+  ipcMain.handle('mana:chatHistory:getStorageStats', historyIpc(async () => chatHistory.getStorageStats()));
 
-  ipcMain.handle('mana:chatHistory:enforceQuota', safeIpc(async (_e, { maxBytes }) => {
+  ipcMain.handle('mana:chatHistory:enforceQuota', historyIpc(async (_e, { maxBytes }) => {
     return chatHistory.enforceQuota(maxBytes);
   }));
 }

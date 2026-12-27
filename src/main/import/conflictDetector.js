@@ -15,7 +15,8 @@
 const path = require('node:path');
 const fs = require('node:fs').promises;
 const { novelPaths } = require('../store/paths');
-const { readJson, listJsonFiles } = require('../store/jsonStore');
+const { listCharacterFiles } = require('../store/entityIdentity');
+const { readJson } = require('../store/jsonStore');
 
 function editDistance(a, b) {
   const m = a.length, n = b.length;
@@ -82,11 +83,11 @@ async function loadLocalChapterOutline(novelDir) {
 
 async function loadLocalCharacters(novelDir) {
   const np = novelPaths(novelDir);
+  const files = await listCharacterFiles(novelDir);
   try {
     const cards = [];
-    for (const file of await listJsonFiles(np.characters)) {
-      if (file.endsWith('.memory.json')) continue;
-      const card = await readJson(file, null);
+    for (const name of files) {
+      const card = await readJson(path.join(np.characters, name), null);
       if (card && typeof card === 'object' && !Array.isArray(card)) cards.push(card);
     }
     return cards;

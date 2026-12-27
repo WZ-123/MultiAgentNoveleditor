@@ -22,6 +22,87 @@ async function resolveAll(root, reviewId, overrides = {}) {
 (async () => {
   const root = await rootPromise; process.env.MANA_USER_DATA_ROOT = path.join(root, 'user-data');
   try {
+    await test('a write returning from project B joins project A and rolls back only with A', async () => {
+      const storage = require('../src/main/store/projectTransactions');
+      const real = path.join(root, 'nested-real'), alias = path.join(root, 'nested-alias');
+      const a = path.join(real, 'A'), b = path.join(real, 'B');
+      const fileA = path.join(a, 'value'), fileB = path.join(b, 'value');
+      await fs.mkdir(a, { recursive: true });
+      await fs.symlink(real, alias, 'dir');
+      await fs.writeFile(fileA, 'old');
+      const decision = { id: 'independent-B', fingerprint: 'other' };
+      await assert.rejects(storage.transaction(path.join(alias, 'A'), async () => {
+        await storage.transaction(b, async () => {
+          await storage.writeFile(fileB, 'other');
+          await storage.writeFile(fileA, 'leaked');
+          await storage.appendFile(path.join(alias, 'A', 'value'), ' via alias');
+          assert.equal(await storage.read(fileA), 'leaked via alias');
+          return 'committed-B';
+        }, decision);
+        throw new Error('abort A');
+      }), /abort A/);
+      assert.equal(await storage.read(fileA), 'old');
+      assert.equal(await storage.read(fileB), 'other');
+      assert.equal(await storage.transaction(b, () => assert.fail('B must not replay'), decision), 'committed-B');
+    });
+    await test('exclusive permits independent project decisions after a nested transaction closes', async () => {
+      const storage = require('../src/main/store/projectTransactions');
+      const a = path.join(root, 'exclusive-A'), b = path.join(root, 'exclusive-B');
+      const value = path.join(a, 'value');
+      await storage.exclusive(a, async () => {
+        await storage.transaction(a, () => storage.writeFile(value, 'first'));
+        await assert.rejects(storage.transaction(a, async () => {
+          await storage.transaction(b, () => storage.writeFile(value, 'second'));
+          throw new Error('abort second');
+        }), /abort second/);
+        assert.equal(await storage.read(value), 'first');
+      });
+    });
+    await test('registered aliases take precedence, then the closest real root owns the write', async () => {
+      const storage = require('../src/main/store/projectTransactions');
+      const canonical = await fs.realpath(root);
+      const parent = path.join(canonical, 'priority'), alias = path.join(root, 'priority-alias');
+      const child = path.join(parent, 'child');
+      await fs.mkdir(child, { recursive: true });
+      await fs.symlink(parent, alias, 'dir');
+      storage.registerRoot(path.join(alias, 'child'));
+      // The real child is known, but the original path matches the parent registration.
+      await assert.rejects(storage.transaction(parent, async () => {
+        await storage.writeFile(path.join(child, 'value'), 'parent-owned');
+        throw new Error('abort parent');
+      }), /abort parent/);
+      assert.equal(await storage.read(path.join(child, 'value')), null);
+
+      const real = path.join(canonical, 'canonical-only'), secondAlias = path.join(root, 'canonical-alias');
+      await fs.mkdir(path.join(real, 'child'), { recursive: true });
+      await fs.symlink(real, secondAlias, 'dir');
+      storage.registerRoot(secondAlias);
+      storage.registerRoot(path.join(secondAlias, 'child'));
+      await storage.writeFile(path.join(real, 'child', 'value'), 'child-owned');
+      await fs.access(path.join(real, 'child', '.mana', 'transactions'));
+      await assert.rejects(fs.access(path.join(real, '.mana')), { code: 'ENOENT' });
+    });
+    await test('unrelated registered projects do not increase path comparisons on each write', async () => {
+      const storage = require('../src/main/store/projectTransactions');
+      const dir = path.join(root, 'indexed-root'), file = path.join(dir, 'value');
+      await storage.exclusive(dir, async () => {
+        await fs.writeFile(file, 'same');
+        async function comparisons() {
+          const relative = path.relative;
+          let count = 0;
+          path.relative = (...args) => { count++; return relative(...args); };
+          try {
+            await storage.writeFile(file, 'same');
+            await storage.appendFile(file, '');
+            return count;
+          } finally { path.relative = relative; }
+        }
+        await storage.writeFile(file, 'same'); // Register the canonical spelling of temporary-directory aliases.
+        const baseline = await comparisons();
+        for (let i = 0; i < 100; i++) storage.registerRoot(path.join(root, 'history-' + i));
+        assert.equal(await comparisons(), baseline);
+      });
+    });
     await test('ordinary file locks release completed and rejected writes across projects', async () => {
       const { ResourceLockService } = require('../src/main/store/resourceLockService');
       const lockOwners = new Set();
@@ -162,6 +243,77 @@ async function resolveAll(root, reviewId, overrides = {}) {
       assert.deepEqual(await journalBytes(copy), [windowsBytes, originals[1]]);
     });
 
+    await test('reviewed files reject cross-project hard links even when the bytes match; committed plans replay unchanged', async () => {
+      const storage = require('../src/main/store/projectTransactions');
+      const dir = path.join(root, 'review-owner'), other = path.join(root, 'review-other');
+      ensureNovelLayout(dir); ensureNovelLayout(other);
+      const relative = 'chapters/chapter-001.md';
+      const file = path.join(dir, relative), foreign = path.join(other, relative);
+      await fs.writeFile(file, 'old'); await fs.writeFile(foreign, 'old');
+      const plan = { id: 'review-owner', changes: [{ ...await plans.snapshot(dir, relative), after: 'new' }] };
+      await fs.unlink(file); await fs.link(foreign, file);
+      await assert.rejects(plans.snapshot(dir, relative), { code: 'invalid_resource_name' });
+      await assert.rejects(storage.commitPlan(dir, plan), { code: 'invalid_resource_name' });
+      assert.equal(await storage.committedReceipt(dir, plan), null);
+      assert.equal((await fs.stat(file)).nlink, 2);
+      await fs.unlink(file); await fs.writeFile(file, 'old');
+      const receipt = await storage.commitPlan(dir, plan);
+      await fs.unlink(file); await fs.link(foreign, file);
+      assert.deepEqual(await storage.commitPlan(dir, plan), receipt);
+      assert.deepEqual(await storage.committedReceipt(dir, plan), receipt);
+      assert.equal((await fs.stat(file)).nlink, 2);
+      assert.equal(await fs.readFile(foreign, 'utf8'), 'old');
+    });
+    await test('one reviewed target cannot acquire two receipts through different path spellings', async () => {
+      const storage = require('../src/main/store/projectTransactions');
+      const dir = path.join(await fs.realpath(root), 'review-alias'); ensureNovelLayout(dir);
+      const relative = 'chapters/chapter-001.md', file = path.join(dir, relative);
+      await fs.writeFile(file, 'old');
+      const baseline = await plans.snapshot(dir, relative);
+      const aliases = [relative, file, 'chapters/./chapter-001.md', 'chapters/../' + relative];
+      if (await storage.read(path.join(dir, relative.toUpperCase())) === 'old') aliases.push(relative.toUpperCase());
+      if (path.sep === '\\') aliases.push(path.normalize(relative));
+      for (const alias of aliases) {
+        const plan = { id: 'review-alias-' + alias, changes: [
+          { ...baseline, after: 'first' }, { ...baseline, relative: alias, after: 'second' },
+        ] };
+        await assert.rejects(storage.commitPlan(dir, plan), /duplicate plan resource/);
+        assert.equal(await storage.read(file), 'old');
+        assert.equal(await storage.committedReceipt(dir, plan), null);
+      }
+      const absent = ['future.md', 'FUTURE.md'].map(relative => ({ relative, before: null, beforeHash: 'missing', after: relative }));
+      await assert.rejects(storage.commitPlan(dir, { id: 'missing-alias', changes: absent }), /duplicate plan resource/);
+      assert.equal(await storage.read(path.join(dir, 'future.md')), null);
+    });
+    await test('a second reviewed target replaced during a nested commit leaves no earlier write behind', async () => {
+      const storage = require('../src/main/store/projectTransactions');
+      for (const linked of [true, false]) {
+        const dir = path.join(await fs.realpath(root), 'late-change-' + linked); ensureNovelLayout(dir);
+        const one = path.join(dir, 'one'), two = path.join(dir, 'two'), foreign = path.join(root, 'late-foreign');
+        await fs.writeFile(one, 'one'); await fs.writeFile(two, 'two'); await fs.writeFile(foreign, 'two');
+        const plan = { id: 'late-change', changes: [
+          { ...await plans.snapshot(dir, 'one'), after: 'first' },
+          { ...await plans.snapshot(dir, 'two'), after: 'second' },
+        ] };
+        const rename = fs.rename;
+        let injected = false;
+        fs.rename = async (from, to) => {
+          await rename(from, to);
+          if (to !== one || injected) return;
+          injected = true;
+          if (linked) { await fs.unlink(two); await fs.link(foreign, two); }
+          else await fs.writeFile(two, 'outside');
+        };
+        try {
+          await assert.rejects(storage.transaction(dir, () => storage.commitPlan(dir, plan)),
+            { code: linked ? 'invalid_resource_name' : 'stale_import_review' });
+        } finally { fs.rename = rename; }
+        assert.ok(injected);
+        assert.equal(await storage.read(one), 'one');
+        assert.equal(await storage.read(two), linked ? 'two' : 'outside');
+        assert.equal(await storage.read(foreign), 'two');
+      }
+    });
     await test('reviewed UTF-8 plans compare exact bytes and preserve replacement characters and BOMs', async () => {
       const dir = path.join(root, 'exact-before-bytes'); ensureNovelLayout(dir);
       const file = path.join(dir, 'replacement.txt');
@@ -240,6 +392,144 @@ async function resolveAll(root, reviewId, overrides = {}) {
       const reviewer=require('../src/main/import/nativeEvidenceReview').createEvidenceReview({name:'目标角色'});
       assert.ok(await reviewer.inspect({text:JSON.stringify({sources:[],sourceFacts:[{value:'她是世袭国王。',evidence:[{sourceId:'missing',quote:'从未担任国王'}]}]}),webEvidence:{blocks:[]}},0),'raw quotation presence is never a completed semantic review');
     });
+    await test('review reads, decisions and completion reject a mismatched identity, state or damaged ledger', async () => {
+      const dir = path.join(root, 'review-id'); ensureNovelLayout(dir);
+      const relative = 'world/lore.md', lore = path.join(dir, relative);
+      await fs.writeFile(lore, '作者原稿');
+      const input = () => ({ kind: 'analysis', fields: [], plan: { changes: [] } });
+      const change = { ...await plans.snapshot(dir, relative), after: '未授权覆盖' };
+      const record = await reviews.create(dir, { ...input(), plan: { changes: [change] } });
+      const file = path.join(dir, '.mana/reviews', record.id + '.json');
+      const original = await fs.readFile(file);
+      async function blocked() {
+        const before = await fs.readFile(file);
+        await assert.rejects(reviews.get(dir, record.id));
+        await assert.rejects(reviews.list(dir));
+        await assert.rejects(reviews.decide(dir, record.id, {}));
+        await assert.rejects(reviews.finish(dir, record.id, true));
+        assert.deepEqual(await fs.readFile(file), before);
+        assert.equal(await fs.readFile(lore, 'utf8'), '作者原稿');
+      }
+      for (const patch of [
+        { id: 'review-deadbeef' }, { plan: { ...record.plan, id: 'review-deadbeef' } }, { root },
+        { state: 'commited' }, { state: 'committed' }, { state: 'superseded' },
+      ]) {
+        await fs.writeFile(file, JSON.stringify({ ...record, ...patch }));
+        await blocked();
+      }
+      await fs.writeFile(file, Buffer.concat([Buffer.from('{"extra":"'), Buffer.from([255]), Buffer.from('",'), original.subarray(1)]));
+      await blocked();
+      await fs.writeFile(file, original);
+      const foreign = path.join(root, 'other-ledger.json');
+      await fs.link(file, foreign);
+      await blocked();
+      await assert.rejects(reviews.create(dir, input()));
+      assert.deepEqual(await fs.readdir(path.dirname(file)), [path.basename(file)]);
+      await fs.unlink(file);
+      await fs.symlink(foreign, file);
+      await blocked();
+      assert.deepEqual(await fs.readFile(foreign), original);
+    });
+    await test('an analysis cannot finish through an invalid summary or skip its missing named review', async () => {
+      const dir = path.join(root, 'review-summary'); ensureNovelLayout(dir);
+      const relative = 'world/lore.md', lore = path.join(dir, relative);
+      const summary = path.join(dir, '.mana/analysis-summary.json');
+      const record = await reviews.create(dir, { kind: 'analysis', fields: [], plan: { changes: [
+        { ...await plans.snapshot(dir, relative), after: '候选' },
+      ] } });
+      const file = path.join(dir, '.mana/reviews', record.id + '.json');
+      const original = await fs.readFile(file);
+      async function blocked() {
+        const raw = await fs.readFile(summary);
+        for (const approved of [true, false]) await assert.rejects(reviews.finish(dir, record.id, approved));
+        assert.deepEqual(await fs.readFile(summary), raw);
+        assert.deepEqual(await fs.readFile(file), original);
+        await assert.rejects(fs.access(lore), { code: 'ENOENT' });
+      }
+      for (const raw of ['null', '[]', '{broken', '{"reviewId":"review-deadbeef"}', Buffer.from([255])]) {
+        await fs.writeFile(summary, raw);
+        await blocked();
+      }
+      await fs.writeFile(summary, JSON.stringify({ reviewId: record.id, reviewState: 'review' }));
+      const other = path.join(root, 'foreign-summary');
+      await fs.link(summary, other);
+      await blocked();
+      await fs.unlink(other);
+      await fs.unlink(file);
+      await assert.rejects(reviews.list(dir));
+      await assert.rejects(reviews.get(dir, record.id));
+      await fs.writeFile(file, original);
+      assert.equal((await reviews.finish(dir, record.id, true)).state, 'committed');
+      assert.deepEqual(await reviews.list(dir), []);
+    });
+    await test('review aliases share one owner, superseded and promoted histories stay closed', async () => {
+      const dir = path.join(root, 'review-real'), alias = path.join(root, 'review-alias-dir');
+      ensureNovelLayout(dir); await fs.symlink(dir, alias, 'dir');
+      const input = () => ({ kind: 'analysis', fields: [], plan: { changes: [] } });
+      const old = await reviews.create(alias, input());
+      const next = await reviews.create(dir, input());
+      assert.equal((await reviews.get(dir, old.id)).state, 'superseded');
+      assert.deepEqual((await reviews.list(alias)).map(r => r.id), [next.id]);
+      const saved = await reviews.finish(alias, next.id, true);
+      assert.equal(saved.receipt.planId, next.id);
+      const target = path.join(root, 'review-promoted'); ensureNovelLayout(target);
+      const file = path.join(target, '.mana/reviews', next.id + '.json');
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      const raw = JSON.stringify({ ...saved, schemaVersion: 1, root: target, sourceRoot: saved.root });
+      await fs.writeFile(file, raw);
+      assert.equal((await reviews.get(target, next.id)).sourceRoot, saved.root);
+      assert.equal((await reviews.finish(target, next.id, true)).state, 'committed');
+      assert.equal(await fs.readFile(file, 'utf8'), raw);
+      await fs.writeFile(file, JSON.stringify({ ...saved, root: target, receipt: { ...saved.receipt, planId: old.id } }));
+      await assert.rejects(reviews.get(target, next.id));
+    });
+    await test('analysis decisions cannot delete or replace chapter, author hints or other source baselines', async () => {
+      const dir = path.join(root, 'analysis-sources'); ensureNovelLayout(dir);
+      await fs.mkdir(path.join(dir, 'sources'), { recursive: true });
+      const changes = [];
+      for (const relative of ['chapters/chapter-001.md', 'sources/analysis-hints.md', 'sources/reference.json', 'world/lore.md']) {
+        const text = relative.endsWith('.json') ? '{"name":"原始引用"}' : '作者原文';
+        await fs.writeFile(path.join(dir, relative), text);
+        changes.push({ ...await plans.snapshot(dir, relative), after: text });
+      }
+      const input = { kind: 'analysis', fields: [], plan: { changes } };
+      const review = await reviews.create(dir, input);
+      const file = path.join(dir, '.mana/reviews', review.id + '.json');
+      const original = await fs.readFile(file, 'utf8');
+      async function blocked(record) {
+        const serialized = JSON.stringify(record);
+        await fs.writeFile(file, serialized);
+        await assert.rejects(reviews.finish(dir, review.id, true), { code: 'stale_import_review' });
+        assert.equal(await fs.readFile(file, 'utf8'), serialized);
+        for (const change of changes) assert.equal(await fs.readFile(path.join(dir, change.relative), 'utf8'), change.before);
+      }
+      for (const [i, change] of changes.entries()) {
+        const record = JSON.parse(original);
+        for (const after of (change.relative === 'world/lore.md' ? [null] : [null, '{"name":"错误覆盖"}'])) {
+          record.plan.changes[i].after = after;
+          await blocked(record);
+          await assert.rejects(reviews.create(dir, { ...input, plan: record.plan }), { code: 'stale_import_review' });
+        }
+      }
+      const edited = JSON.parse(original);
+      edited.fields = [{ id: 'name', relative: 'sources/reference.json', keys: ['name'], candidates: [{ value: '越权修改' }] }];
+      edited.decisions.name = 0;
+      await blocked(edited);
+      await fs.writeFile(file, original);
+      assert.equal((await reviews.finish(dir, review.id, true)).receipt.written, 0);
+    });
+    await test('analysis output cards must match their registered file identities', async () => {
+      const dir = path.join(root, 'analysis-ids'); ensureNovelLayout(dir);
+      const changes = [];
+      for (const [type, fileName] of [['characters', identity.characterFileName], ['factions', identity.entityFileName]]) {
+        const id = '测试:实体';
+        const change = { ...await plans.snapshot(dir, type + '/' + fileName(id)), after: JSON.stringify({ id, name: '甲' }) };
+        changes.push(change);
+        await assert.rejects(reviews.create(dir, { kind: 'analysis', fields: [], plan: { changes: [{ ...change, after: '{"id":"another"}' }] } }), { code: 'stale_import_review' });
+      }
+      const review = await reviews.create(dir, { kind: 'analysis', fields: [], plan: { changes } });
+      assert.equal((await reviews.finish(dir, review.id, true)).receipt.written, 2);
+    });
     await test('persisted decisions survive a fresh process; unresolved and stale reviews cannot commit', async () => {
       const dir = path.join(root, 'review'); ensureNovelLayout(dir);
       const relative = 'characters/a.json';
@@ -264,6 +554,116 @@ async function resolveAll(root, reviewId, overrides = {}) {
       return { directory, document, options, journalFile };
     };
 
+    await test('recovery rejects damaged intents and linked files without touching any bytes', async () => {
+      const storage = require('../src/main/store/projectTransactions');
+      const { directory, document, journalFile } = await makeInvalidJournalSource(storage, 'invalid-intents');
+      const original = JSON.parse(await fs.readFile(journalFile));
+      original.state = 'writing';
+      const mutations = [
+        tx => { tx.state = 'commited'; },
+        tx => { tx.entries[0].state = 'unknown'; },
+        tx => { tx.entries[0].state = 'restored'; },
+        tx => { tx.entries[0].encoding = 'hex'; },
+        tx => { tx.entries[0].before = '@' + tx.entries[0].before.slice(1); },
+        tx => { tx.entries[0].after += ' '; },
+        tx => { tx.entries[0].before = {}; },
+        tx => { delete tx.entries[0].after; },
+        tx => { tx.entries[0].relative = path.resolve(tx.root, 'document.txt'); },
+        tx => { tx.entries[0].relative = 'C:\\foreign\\document.txt'; },
+        tx => { tx.entries[0].relative = './document.txt'; },
+        tx => { tx.entries[0].relative = '../outside.txt'; },
+        tx => { tx.entries[0].relative = path.relative(directory, journalFile); },
+      ];
+      async function blocked() {
+        const bytes = await fs.readFile(journalFile);
+        await assert.rejects(storage.exclusive(directory, () => assert.fail('must not enter')), { code: 'recovery_required' });
+        assert.deepEqual(await fs.readFile(journalFile), bytes);
+        assert.equal(await storage.read(document), 'after');
+      }
+      for (const mutate of mutations) {
+        const tx = structuredClone(original);
+        mutate(tx);
+        await fs.writeFile(journalFile, JSON.stringify(tx));
+        await blocked();
+      }
+      await fs.writeFile(journalFile, JSON.stringify(original));
+      for (const file of [journalFile, document]) {
+        const other = path.join(root, 'linked-' + path.basename(file));
+        await fs.link(file, other);
+        await blocked();
+        assert.equal((await fs.stat(file)).nlink, 2);
+        await fs.unlink(other);
+      }
+    });
+    await test('a conflict in the earliest entry or a later journal stops the whole recovery before writes', async () => {
+      const storage = require('../src/main/store/projectTransactions');
+      const dir = path.join(root, 'preflight'); ensureNovelLayout(dir);
+      const a = path.join(dir, 'a'), b = path.join(dir, 'b');
+      await storage.transaction(dir, async () => {
+        await storage.writeFile(a, 'first');
+        await storage.writeFile(b, 'second');
+      }, { id: 'preflight' });
+      const journal = path.join(dir, '.mana', 'transactions', storage.hash('preflight') + '.json');
+      const tx = JSON.parse(await fs.readFile(journal)); tx.state = 'writing';
+      const raw = JSON.stringify(tx);
+      await fs.writeFile(journal, raw);
+      await fs.writeFile(a, 'author edit');
+      await assert.rejects(storage.recover(tx.root), { code: 'recovery_required' });
+      assert.equal(await storage.read(a), 'author edit');
+      assert.equal(await storage.read(b), 'second');
+      assert.equal(await storage.read(journal), raw);
+      await fs.writeFile(a, 'first');
+      const later = path.join(path.dirname(journal), 'z.json');
+      await fs.writeFile(later, Buffer.from([0xff]));
+      await assert.rejects(storage.recover(tx.root), { code: 'recovery_required' });
+      assert.equal(await storage.read(journal), raw);
+      assert.equal(await storage.read(b), 'second');
+    });
+    await test('legacy text, repeated writes, binary deletion and interrupted undo recover idempotently', async () => {
+      const storage = require('../src/main/store/projectTransactions');
+      const parent = path.join(root, 'undo-alias');
+      await fs.symlink(await fs.realpath(root), parent, 'dir');
+      const dir = path.join(parent, 'repeat-recovery'); ensureNovelLayout(dir);
+      const a = path.join(dir, 'a'), b = path.join(dir, 'b');
+      const binary = Buffer.from([0, 255, 128]);
+      await fs.writeFile(a, '原稿'); await fs.writeFile(b, binary);
+      await storage.transaction(dir, async () => {
+        await storage.writeFile(a, '中稿');
+        await storage.writeFile(a, '新稿');
+        await storage.writeFile(b, null);
+      }, { id: 'repeat' });
+      const journal = path.join(dir, '.mana', 'transactions', storage.hash('repeat') + '.json');
+      const tx = JSON.parse(await fs.readFile(journal)); tx.state = 'writing';
+      tx.entries[0] = { relative: 'a', before: '原稿', after: '中稿', state: 'applied' };
+      tx.entries[2].state = 'intent';
+      const broken = structuredClone(tx);
+      broken.entries[0].after = '别的版本';
+      await fs.writeFile(journal, JSON.stringify(broken));
+      await assert.rejects(storage.recover(dir), { code: 'recovery_required' });
+      assert.equal(await storage.read(a), '新稿');
+      assert.equal(await storage.read(b), null);
+      const canonicalA = await fs.realpath(a);
+      for (const deleted of [false, true]) {
+        if (!deleted) await fs.writeFile(b, binary);
+        else await fs.unlink(b);
+        await fs.writeFile(a, '新稿'); await fs.writeFile(journal, JSON.stringify(tx));
+        const rename = fs.rename;
+        fs.rename = async (from, to) => {
+          await rename(from, to);
+          if (to === canonicalA) throw new Error('undo interrupted after rename');
+        };
+        try { await assert.rejects(storage.recover(dir), /undo interrupted/); }
+        finally { fs.rename = rename; }
+        assert.equal(await storage.read(a), '中稿');
+        assert.deepEqual(await fs.readFile(b), binary);
+        await storage.recover(dir);
+        assert.equal(await storage.read(a), '原稿');
+        const closed = await storage.read(journal);
+        assert.equal(JSON.parse(closed).state, 'rolled_back');
+        await storage.recover(dir);
+        assert.equal(await storage.read(journal), closed);
+      }
+    });
     await test('prepared and writing journals reject a fresh identity without recovering either root', async () => {
       const transactions = require('../src/main/store/projectTransactions');
       const source = await makeInvalidJournalSource(transactions, 'invalid-state-source');

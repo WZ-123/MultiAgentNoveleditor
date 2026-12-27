@@ -1,5 +1,5 @@
 'use strict';
-const { sourceDependencies, currentSources, consumeSources, sourceBoundary, restoreReplaySourceBoundary, refreshReplaySources } = require('./roleplaySources');
+const { currentSources, consumeSources, sourceBoundary, restoreReplaySourceBoundary, refreshReplaySources } = require('./roleplaySources');
 const { permanentFailure, recordPage, summary } = require('./roleplayProgress');
 const { requiresRoleplayCandidate } = require('./writingScope');
 const crypto=require('node:crypto');

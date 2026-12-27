@@ -66,6 +66,46 @@ function analysisValue(request,world={}) {
    assert.deepEqual((await data.readCharacterMemory(entry.dir,'a')).factsKnown,[{id:'own',summary:'自己的事实'}]);
    assert.deepEqual((await data.readCharacterMemory(entry.dir,'b')).factsKnown,[]);
   });
+  await test('invalid analysis inputs stop before provider creation or checkpoint changes', async () => {
+   const provider = require('../src/main/codex-runtime/nativeProvider');
+   const create = provider.createNativeCodexProvider;
+   let calls = 0;
+   provider.createNativeCodexProvider = async () => { calls++; throw new Error('unexpected provider creation'); };
+   try {
+    const analyzer = require('../src/main/import/analysisJobs');
+    const dir = path.join(root, 'analysis-inputs');
+    for (const sub of ['chapters', 'sources', '.mana']) await fs.mkdir(path.join(dir, sub), { recursive: true });
+    const chapter = 'chapters/chapter-001.md';
+    const original = '起始正文';
+    await fs.writeFile(path.join(dir, chapter), original);
+    const outside = path.join(root, 'outside.json');
+    const payload = Buffer.from('{"note":"外书"}');
+    await fs.writeFile(outside, payload);
+    const invalid = Buffer.concat([Buffer.from('{"note":"'), Buffer.from([255]), Buffer.from('"}')]);
+    const failures = [];
+    for (const rel of [chapter, 'sources/analysis-hints.md', '.mana/analysis-progress.json', '.mana/analysis-summary.json', '.mana/analysis-commit.json']) {
+     const target = path.join(dir, rel);
+     if (rel === chapter) await fs.unlink(target);
+     for (const [kind, link] of [['hard', fs.link], ['symbolic', fs.symlink], ['invalid', null]]) {
+      if (link) await link(outside, target);
+      else await fs.writeFile(target, invalid);
+      const error = await analyzer.startAnalyses(dir).then(() => null, e => e);
+      if (error?.code !== (link ? 'invalid_resource_name' : 'invalid_utf8_resource')) failures.push([rel, kind, error?.message]);
+      assert.deepEqual(await fs.readFile(target), link ? payload : invalid);
+      await fs.unlink(target);
+     }
+     if (rel === chapter) await fs.writeFile(target, original);
+    }
+    assert.deepEqual(failures, []);
+    const signal = AbortSignal.abort(new Error('cancelled by caller'));
+    await assert.rejects(analyzer.startAnalyses(dir, { abortSignal: signal }), /cancelled by caller/);
+    assert.equal(calls, 0);
+    assert.deepEqual(await fs.readdir(path.join(dir, '.mana')), []);
+    assert.deepEqual(await fs.readFile(outside), payload);
+   } finally {
+    provider.createNativeCodexProvider = create;
+   }
+  });
   await test('an unreadable complete opinion source stops analysis without a producer call or success checkpoint',async()=>{
    const dir=path.join(root,'unreadable');await fs.mkdir(path.join(dir,'chapters'),{recursive:true});await fs.mkdir(path.join(dir,'sources'));
    await fs.writeFile(path.join(dir,'chapters','chapter-001.md'),'正文');
@@ -74,6 +114,96 @@ function analysisValue(request,world={}) {
    try {await assert.rejects(require('../src/main/import/analysisJobs').startAnalyses(dir),error=>error.code==='EACCES');}finally{fs.readFile=read;}
    await assert.rejects(fs.stat(path.join(dir,'.mana','analysis-source.txt')),e=>e.code==='ENOENT');
    await assert.rejects(fs.stat(path.join(dir,'.mana','analysis-progress.json')),e=>e.code==='ENOENT');
+  });
+  await test('resume cannot apply a pending review when the summary loses its review ID', async () => {
+   const staging = require('../src/main/import/stagingStorage');
+   const saga = new (require('../src/main/import/importSaga').ImportSagaService)();
+   const { importId } = await staging.createStagingProject({ chapters: [{ title: '第一章', content: '故事正文' }], metadata: {} });
+   const dir = path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging', importId);
+   const { runId } = await saga.get(importId);
+   const records = require('../src/main/import/reviewRecords');
+   const { snapshot } = require('../src/main/import/resourcePlan');
+   const relative = 'outlines/outline.md';
+   const target = path.join(dir, relative);
+   const proposal = { ...await snapshot(dir, relative), after: '待审大纲' };
+   const plan = { id: 'analysis-123456', state: 'prepared', changes: [proposal] };
+   const fields = records.fieldsForChanges(plan.changes, { analysisMarkdown: { [relative]: { citations: [] } } });
+   const review = await records.create(dir, { kind: 'analysis', fields, plan });
+   const file = path.join(dir, '.mana/analysis-summary.json');
+   const summary = { chunkCount: 1, status: 'partial', reviewState: 'review', domains: [{ taskId: 'outline', status: 'complete' }] };
+   await fs.writeFile(path.join(dir, '.mana/analysis-commit.json'), JSON.stringify(plan));
+   await fs.writeFile(file, JSON.stringify(summary));
+   assert.equal((await saga.resume(runId)).state, 'analyzing');
+   const resumed = await saga.resume(runId);
+   assert.equal((await snapshot(dir, relative)).before, proposal.before);
+   assert.equal(resumed.state, 'review');
+   assert.equal(resumed.analysisResult.reviewId, review.id);
+   assert.equal(await fs.readFile(file, 'utf8'), JSON.stringify(summary));
+   await records.decide(dir, review.id, { [fields[0].id]: 0 });
+   const approved = await records.finish(dir, review.id, true);
+   assert.equal(await fs.readFile(target, 'utf8'), proposal.after);
+   await fs.writeFile(target, '作者确认后改写');
+   const analyzer = require('../src/main/import/analysisJobs');
+   assert.equal((await analyzer.startAnalyses(dir)).recovered, true);
+   assert.deepEqual((await analyzer.finalizeAnalyses(dir)).receipt, approved.receipt);
+   assert.equal(await fs.readFile(target, 'utf8'), '作者确认后改写');
+   await fs.writeFile(file, JSON.stringify({ ...summary, reviewId: 'review-aaaa' }));
+   await assert.rejects(analyzer.startAnalyses(dir), { code: 'recovery_required' });
+  });
+  await test('an unapproved plan needs explicit reanalysis and never writes the proposed files', async () => {
+   const staging = require('../src/main/import/stagingStorage');
+   const saga = new (require('../src/main/import/importSaga').ImportSagaService)();
+   const { importId } = await staging.createStagingProject({ chapters: [{ title: '新章', content: '正文' }], metadata: {} });
+   const dir = path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging', importId);
+   const { runId } = await saga.get(importId);
+   const { snapshot } = require('../src/main/import/resourcePlan');
+   const target = await snapshot(dir, 'outlines/outline.md');
+   const plan = { id: 'analysis-123456', state: 'prepared', changes: [{ ...target, after: '旧计划内容' }] };
+   await fs.writeFile(path.join(dir, '.mana/analysis-commit.json'), JSON.stringify(plan));
+   await fs.writeFile(path.join(dir, '.mana/analysis-summary.json'), JSON.stringify({ status: 'complete', chunkCount: 1 }));
+   const runtime = require('../src/main/codex-runtime'), service = runtime.getCodexSessionService(), original = service.runOneShot;
+   let calls = 0;
+   service.runOneShot = async request => { calls++; return nativeAnalysisReply(request, analysisValue(request)); };
+   try {
+    const blocked = await saga.resume(runId);
+    assert.equal(blocked.error?.code, 'recovery_required');
+    assert.equal(calls, 0);
+    await saga.analyzeImport(runId, { forceDomains: ['outline'] });
+    const reviewed = await saga.resume(runId);
+    assert.equal(reviewed.state, 'review');
+    assert.ok(reviewed.analysisResult.reviewId);
+    assert.ok(calls > 0);
+    assert.equal((await snapshot(dir, target.relative)).before, target.before);
+   } finally { service.runOneShot = original; await runtime.disposeCodexSessionService(); }
+  });
+  await test('nested and standalone analysis commits recover receipts without replaying over new work', async () => {
+   const storage = require('../src/main/store/projectTransactions');
+   const analyzer = require('../src/main/import/analysisJobs');
+   const { commitPlan, snapshot } = require('../src/main/import/resourcePlan');
+   for (const nested of [false, true]) {
+    const dir = path.join(root, 'committed-analysis-' + nested);
+    const relative = 'outlines/main.md';
+    await fs.mkdir(path.join(dir, 'outlines'), { recursive: true });
+    const plan = { id: 'analysis-987654', state: 'prepared', changes: [{ ...await snapshot(dir, relative), after: '已保存' }] };
+    const summary = { status: 'complete', chunkCount: 1 };
+    const receipt = nested
+     ? await storage.transaction(dir, () => commitPlan(dir, plan, async () => {}))
+     : await storage.commitPlan(dir, plan);
+    if (nested) summary.receipt = receipt;
+    const commit = path.join(dir, '.mana/analysis-commit.json');
+    const file = path.join(dir, '.mana/analysis-summary.json');
+    await fs.writeFile(commit, JSON.stringify(plan));
+    await fs.writeFile(file, JSON.stringify(summary));
+    await fs.writeFile(path.join(dir, relative), '后续作者修改');
+    assert.equal((await analyzer.startAnalyses(dir)).recovered, true);
+    assert.deepEqual((await analyzer.finalizeAnalyses(dir)).receipt, receipt);
+    assert.equal(await fs.readFile(file, 'utf8'), JSON.stringify(summary));
+    assert.equal(await fs.readFile(commit, 'utf8'), JSON.stringify(plan));
+    assert.equal(await fs.readFile(path.join(dir, relative), 'utf8'), '后续作者修改');
+    plan.changes[0].after = '错误计划';
+    await fs.writeFile(commit, JSON.stringify(plan));
+    await assert.rejects(analyzer.startAnalyses(dir), { code: 'recovery_required' });
+   }
   });
   await test('old prompt checkpoints are not reused after the analysis contract changes',async()=>{
    const dir=path.join(root,'checkpoint');await fs.mkdir(path.join(dir,'chapters'),{recursive:true});await fs.mkdir(path.join(dir,'.mana'));
@@ -94,15 +224,27 @@ function analysisValue(request,world={}) {
   await test('world replacement candidates project reviewed choices with frozen derived baselines',async()=>{
    const runtime=require('../src/main/codex-runtime'),service=runtime.getCodexSessionService(),original=service.runOneShot;
    const analyzer=require('../src/main/import/analysisJobs'),reviews=require('../src/main/import/reviewStore');
-   try {for(const mode of ['accept','concurrent','old-plan','reject']){
+   try {for(const mode of ['accept','concurrent','old-plan','reject','group','item']){
     const dir=path.join(root,'world-'+mode);await require('../src/main/store/paths').ensureNovelLayout(dir);
     await fs.writeFile(path.join(dir,'chapters','chapter-001.md'),'片段。'.repeat(15000));
     const originalMeta=JSON.stringify({schemaVersion:2,rules:'规则甲'});await fs.writeFile(path.join(dir,'world/meta.json'),originalMeta);await fs.writeFile(path.join(dir,'world/lore.md'),'原有手写正文\n');
-    let calls=0;service.runOneShot=async request=>{calls++;return nativeAnalysisReply(request,analysisValue(request,{rules:'规则乙',isFanwork:null}));};
+    const placesFile=path.join(dir,'world/places.json');
+    const originalPlaces='{"schemaVersion":3, "places":[{"name":"旧城"}], "custom":true}\n';
+    const withPlaces=mode==='group'||mode==='item';
+    if(mode==='reject'||withPlaces)await fs.writeFile(placesFile,originalPlaces);
+    const proposal={rules:'规则乙',isFanwork:null};
+    if(withPlaces)proposal.places=[{name:'渡口',description:'新渡船'}];
+    if(mode==='item')proposal.places[0].evidence={name:{quote:'片段。'},description:{quote:'片段。'}};
+    let calls=0;service.runOneShot=async request=>{calls++;return nativeAnalysisReply(request,analysisValue(request,proposal));};
     await analyzer.startAnalyses(dir,{concurrency:1});const result=await analyzer.finalizeAnalyses(dir);assert.equal(calls,14,'five paired domains plus three style observations and one independent verifier');
     let review=await reviews.get(dir,result.reviewId);assert.ok(review.plan.changes.some(c=>c.relative==='world/lore.md'&&c.before==='原有手写正文\n'));
     const rules=review.fields.find(f=>f.keys?.at(-1)==='rules');assert.ok(rules,'new rules require explicit review against the frozen original');assert.equal(rules.originalValue,'规则甲');assert.equal(rules.candidates[0].value,'规则乙');
-    const choices=Object.fromEntries(review.fields.map(f=>[f.id,mode==='reject'?'reject':0]));await reviews.decide(dir,review.id,choices);
+    if(withPlaces){
+     const locations=review.fields.filter(f=>f.keys[0]==='places');
+     assert.deepEqual(locations.map(f=>f.keys.join('.')),mode==='group'?['places']:['places','places.0.name','places.0.description']);
+     assert.deepEqual(locations[0].originalValue,[{name:'旧城'}]);
+    }
+    const choices=Object.fromEntries(review.fields.map(f=>[f.id,mode==='reject'||(mode==='item'&&f.keys.at(-1)==='description')?'reject':0]));await reviews.decide(dir,review.id,choices);
     if(mode==='concurrent')await fs.writeFile(path.join(dir,'world/lore.md'),'审阅期间的新正文');
     if(mode==='old-plan'){
      const file=path.join(dir,'.mana/reviews',review.id+'.json');review=JSON.parse(await fs.readFile(file,'utf8'));review.plan.changes=review.plan.changes.filter(c=>c.relative!=='world/lore.md');await fs.writeFile(file,JSON.stringify(review));
@@ -111,7 +253,19 @@ function analysisValue(request,world={}) {
      await assert.rejects(reviews.finish(dir,review.id,true),e=>e.code==='stale_import_review');
      assert.equal(await fs.readFile(path.join(dir,'world/lore.md'),'utf8'),mode==='concurrent'?'审阅期间的新正文':'原有手写正文\n');
      assert.equal(await fs.readFile(path.join(dir,'world/meta.json'),'utf8'),originalMeta,'failed commit must preserve the actual original metadata bytes');
-    }else{await reviews.finish(dir,review.id,true);assert.equal((await data.readWorld(dir)).lore,mode==='reject'?'原有手写正文\n':'## 世界规则\n\n规则乙');}
+    }else{
+     const committed=await reviews.finish(dir,review.id,true);
+     assert.equal((await data.readWorld(dir)).lore,mode==='reject'?'原有手写正文\n':'## 世界规则\n\n规则乙');
+     assert.equal(committed.receipt.resources.find(item=>item.path==='world/places.json').changed,withPlaces);
+     if(withPlaces){
+      const saved=JSON.parse(await fs.readFile(placesFile,'utf8'));
+      assert.equal(saved.custom,true);assert.equal(saved.schemaVersion,3);
+      assert.deepEqual(saved.places[0],{name:'旧城'});assert.equal(saved.places[1].name,'渡口');
+      assert.equal(saved.places[1].description,mode==='group'?'新渡船':undefined);
+      assert.deepEqual(saved.places,(await data.readWorldMeta(dir)).places);
+     }else if(mode==='reject')assert.equal(await fs.readFile(placesFile,'utf8'),originalPlaces);
+     else await assert.rejects(fs.access(placesFile),{code:'ENOENT'});
+    }
    }}finally{service.runOneShot=original;await runtime.disposeCodexSessionService();}
   });
   await test('completed ending refresh reaches current conversation, durable message, restart and direct continuation without inference',async()=>{

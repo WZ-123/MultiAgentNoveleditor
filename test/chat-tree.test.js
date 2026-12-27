@@ -14,6 +14,44 @@ async function main() {
   const pass = name => { checks.push(name); console.log('PASS ' + name); };
   let service;
   try {
+    const legacyTree = {
+      messages: [
+        { id: 'u', role: 'user', parentId: 'missing' },
+        { id: 'a', role: 'assistant', parentId: 'u' },
+        { id: 'hidden', role: 'assistant', parentId: 'u', deletedBy: 'op', deletedScope: 'message' },
+        { id: 'b', role: 'assistant', parentId: 'u' },
+        { id: 'next', role: 'user', parentId: 'hidden' },
+      ],
+    };
+    const orphanPath = tree.view(legacyTree).branch;
+    assert.deepEqual(orphanPath.map(item => item.id), ['u', 'next']);
+    assert.deepEqual(orphanPath[0].tree.availableReplies, ['a', 'b']);
+    assert.deepEqual(orphanPath.map(item => item.tree.deleteCount), [4, 1]);
+    tree.selectVersion(legacyTree, 'b');
+    const selected = tree.view(legacyTree).branch;
+    assert.deepEqual(selected[0].tree.availableReplies, []);
+    assert.deepEqual(selected[1].tree.versions, ['a', 'b']);
+    assert.equal(selected[1].tree.sourceUserId, 'u');
+    legacyTree.messages[0].parentId = 'b';
+    assert.throws(() => tree.view(legacyTree), /循环/u);
+    assert.equal(tree.descendants(legacyTree, 'u').size, 5);
+    pass('orphan paths, hidden replies, sibling order and cycles survive reindexing');
+
+    const length = 12000;
+    const longThread = {
+      messages: Array.from({ length }, (_, i) => ({
+        id: 'm' + i, parentId: i ? 'm' + (i - 1) : null, role: i % 2 ? 'assistant' : 'user',
+      })),
+      currentNodeId: null,
+    };
+    tree.selectVersion(longThread, 'm0');
+    const longBranch = tree.view(longThread).branch;
+    assert.equal(longBranch.length, length);
+    assert.equal(longBranch[0].tree.deleteCount, length);
+    assert.equal(longBranch[length / 2].tree.deleteCount, length / 2);
+    assert.equal(longBranch.at(-1).tree.deleteCount, 1);
+    pass('deep conversation selection and visible subtree counts stay iterative');
+
     const thread = await history.createThread({ novelId: 'project-a' });
     const read = async () => history.getThreadView(await history.getThread(thread.id));
     const opts = async () => ({ novelId: 'project-a', expectedRevision: (await read()).revision });
@@ -28,7 +66,23 @@ async function main() {
     assert.deepEqual(view.branch.map(m => m.id), ['u1', 'a-new']);
     assert.deepEqual(view.branch[1].tree.versions, ['a1', 'a-new']);
     assert.deepEqual(view.messages.slice(0, 4), original);
+
+    const file = path.join(require('../src/main/store/paths').paths().root, 'chat-threads', thread.id + '.json');
+    const legacy = {
+      pendingRoleplayWorkflow: { id: 'old-scene', roles: ['甲', '乙'] },
+      pendingChapterTransaction: { id: 'old-draft', chapterId: 'chapter-1' },
+    };
+    await fs.writeFile(file, JSON.stringify({ ...await history.getThread(thread.id), ...legacy }));
+    await history.renameThread(thread.id, '旧会话改名');
+    const renamed = await history.getThread(thread.id);
+    assert.equal(renamed.title, '旧会话改名');
+    assert.deepEqual(renamed.pendingRoleplayWorkflow, legacy.pendingRoleplayWorkflow);
+    assert.deepEqual(renamed.pendingChapterTransaction, legacy.pendingChapterTransaction);
     await history.selectBranch(thread.id, 'a1', await opts());
+    const switched = await history.getThread(thread.id);
+    assert.equal(switched.pendingRoleplayWorkflow, null);
+    assert.equal(switched.pendingChapterTransaction, null);
+    pass('rename preserves legacy pending state and changing branches invalidates it');
     assert.deepEqual((await read()).branch.map(m => m.id), ['u1', 'a1', 'u2', 'a2']);
     await history.selectBranch(thread.id, 'a-new', await opts());
     assert.deepEqual((await read()).branch.map(m => m.id), ['u1', 'a-new']);
@@ -121,6 +175,9 @@ async function main() {
     await service._finalizeRun(service.activeRuns.get('regen'), { type: 'turn_completed', runId: 'regen', conversationId: runtimeThread.id });
     let runtimeHistory = await history.getThread(runtimeThread.id);
     assert.equal(runtimeHistory.messages.filter(m => m.role === 'user').length, 2);
+    assert.equal(runtimeHistory.selectedRunId, 'regen');
+    assert.equal(runtimeHistory.pendingRoleplayWorkflow, null);
+    assert.equal(runtimeHistory.pendingChapterTransaction, null);
     await history.selectBranch(runtimeThread.id, 'ra');
     assert.equal((await service.getConversationState({ conversationId: runtimeThread.id })).run, null);
     pass('production runtime reserves once, truncates context, uses a fresh task and scopes conversation state');

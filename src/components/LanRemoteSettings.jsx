@@ -1,73 +1,73 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Copy, Power, RefreshCw, RotateCw, ShieldCheck, Wifi } from 'lucide-react';
-
-const DEFAULT_PORT = 8788;
-
-function statusPort(status) {
-  return status?.configured?.port || status?.port || DEFAULT_PORT;
-}
-
-function statusEnabled(status) {
-  return status?.configured?.enabled === true || status?.running === true;
-}
+import { DEFAULT_PORT, MAX_PORT, MIN_PORT } from '../domain/lanPort.mjs';
 
 export function LanRemoteSettings() {
   const mana = typeof window !== 'undefined' ? window.mana : null;
   const [status, setStatus] = useState(null);
-  const [port, setPort] = useState(DEFAULT_PORT);
+  const [portDraft, setPortDraft] = useState(null);
+  const running = status?.running === true;
+  const enabled = status?.configured?.enabled === true;
+  const isLanRemote = mana?.isLanRemote === true;
+  const configuredPort = status?.configured?.port || status?.port || DEFAULT_PORT;
+  const port = running ? status.port || configuredPort : portDraft ?? configuredPort;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState('');
 
-  const loadStatus = useCallback(async () => {
-    if (!mana?.lanRemote?.getStatus) return;
+  const latestRead = useRef(0);
+  const reading = useRef(false);
+  const writing = useRef(false);
+  const [readError, setReadError] = useState('');
+
+  const loadStatus = useCallback(async (automatic = false) => {
+    if (!mana?.lanRemote?.getStatus || writing.current || (automatic && reading.current)) return;
+    const request = ++latestRead.current;
+    reading.current = true;
     try {
       const next = await mana.lanRemote.getStatus();
+      if (request !== latestRead.current) return;
       setStatus(next);
-      setPort(statusPort(next));
-      setError('');
+      setReadError('');
     } catch (err) {
-      setError(err?.message || String(err));
+      if (request === latestRead.current) setReadError(err?.message || String(err));
+    } finally {
+      if (request === latestRead.current) reading.current = false;
     }
   }, [mana]);
 
   useEffect(() => {
     loadStatus();
-    const timer = window.setInterval(() => {
-      loadStatus();
-    }, 5000);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(() => loadStatus(true), 5000);
+    return () => {
+      window.clearInterval(timer);
+      latestRead.current++;
+    };
   }, [loadStatus]);
 
-  const onToggle = useCallback(async () => {
-    if (!mana?.lanRemote?.setEnabled) return;
+  const changeStatus = async (apply, submittedPort = false) => {
+    if (isLanRemote || writing.current) return;
+    latestRead.current++;
+    reading.current = false;
+    writing.current = true;
+    let refreshAfterFailure = false;
     setBusy(true);
     setError('');
+    setReadError('');
     try {
-      const nextEnabled = !statusEnabled(status);
-      const next = await mana.lanRemote.setEnabled(nextEnabled, port);
+      const next = await apply();
       setStatus(next);
-      setPort(statusPort(next));
+      if (submittedPort) setPortDraft(null);
     } catch (err) {
       setError(err?.message || String(err));
+      // The host persists the setting before starting the listener, which can fail.
+      refreshAfterFailure = true;
     } finally {
+      writing.current = false;
       setBusy(false);
+      if (refreshAfterFailure) void loadStatus();
     }
-  }, [mana, port, status]);
-
-  const onRotateCode = useCallback(async () => {
-    if (!mana?.lanRemote?.rotateCode) return;
-    setBusy(true);
-    setError('');
-    try {
-      const next = await mana.lanRemote.rotateCode();
-      setStatus(next);
-    } catch (err) {
-      setError(err?.message || String(err));
-    } finally {
-      setBusy(false);
-    }
-  }, [mana]);
+  };
 
   const onCopy = useCallback(async (text, key) => {
     try {
@@ -79,12 +79,9 @@ export function LanRemoteSettings() {
     }
   }, []);
 
-  const running = status?.running === true;
-  const enabled = statusEnabled(status);
   const addresses = Array.isArray(status?.addresses) ? status.addresses : [];
   const hostnames = Array.isArray(status?.hostnames) ? status.hostnames : [];
   const accessCode = status?.accessCode || '';
-  const isLanRemote = mana?.isLanRemote === true;
   const primaryUrl = status?.primaryUrl || hostnames[0]?.url || addresses[0]?.url || '';
   const ipv4Url = addresses[0]?.url || '';
   const lanTestUrl = addresses[0]?.testUrl || (primaryUrl ? `${primaryUrl}/api/lan/status` : '');
@@ -134,11 +131,11 @@ export function LanRemoteSettings() {
           <span className="text-gray-500">监听端口</span>
           <input
             type="number"
-            min={1024}
-            max={65535}
+            min={MIN_PORT}
+            max={MAX_PORT}
             value={port}
             disabled={running || busy || isLanRemote}
-            onChange={(event) => setPort(Number(event.target.value) || DEFAULT_PORT)}
+            onChange={(event) => setPortDraft(event.target.value)}
             className="bg-vscode-sidebar border border-vscode-panel-border rounded px-2 py-1.5 text-gray-200 disabled:opacity-60"
           />
         </label>
@@ -147,27 +144,38 @@ export function LanRemoteSettings() {
           <button
             type="button"
             disabled={busy}
-            onClick={loadStatus}
+            onClick={() => loadStatus()}
             className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-vscode-panel-border text-gray-200 hover:bg-vscode-list-hoverBackground disabled:opacity-50"
           >
             <RotateCw size={13} />
             刷新状态
           </button>
-          <button
-            type="button"
-            disabled={busy || isLanRemote}
-            onClick={onToggle}
-            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded text-white disabled:opacity-60 ${
-              running ? 'bg-rose-700 hover:bg-rose-600' : 'bg-blue-700 hover:bg-blue-600'
-            }`}
-          >
-            <Power size={13} />
-            {running ? '关闭遥控' : '开启遥控'}
-          </button>
+          {!running && (
+            <button
+              type="button"
+              disabled={busy || isLanRemote || !status || port === ''}
+              onClick={() => changeStatus(() => mana.lanRemote.setEnabled(true, Number(port)), true)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded text-white disabled:opacity-60 bg-blue-700 hover:bg-blue-600"
+            >
+              <Power size={13} />
+              开启遥控
+            </button>
+          )}
+          {(running || enabled) && (
+            <button
+              type="button"
+              disabled={busy || isLanRemote}
+              onClick={() => changeStatus(() => mana.lanRemote.setEnabled(false))}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded text-white disabled:opacity-60 bg-rose-700 hover:bg-rose-600"
+            >
+              <Power size={13} />
+              关闭遥控
+            </button>
+          )}
           <button
             type="button"
             disabled={busy || !running || isLanRemote}
-            onClick={onRotateCode}
+            onClick={() => changeStatus(() => mana.lanRemote.rotateCode())}
             className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-vscode-panel-border text-gray-200 hover:bg-vscode-list-hoverBackground disabled:opacity-50"
           >
             <RefreshCw size={13} />
@@ -308,9 +316,9 @@ export function LanRemoteSettings() {
         </div>
       ) : null}
 
-      {error ? (
+      {error || readError ? (
         <div className="text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded p-2">
-          {error}
+          {error || readError}
         </div>
       ) : null}
     </div>

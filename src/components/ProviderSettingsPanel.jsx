@@ -66,51 +66,142 @@ export function ProviderSettingsPanel() {
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [credential, setCredential] = useState(null);
-  const operationRef = useRef(null);
-  const loggingIn = useRef(false);
-  const subscriptionRefreshing = useRef(false);
-  const refresh = async () => { const next = await mana.modelConfig.snapshot(); setState(next); return next; };
+  const ui = useRef({ snapshot: state, pending: 0, reads: {} }).current;
+  // Unversioned reads belong to the last request for that resource. A progress
+  // event can also supersede a pending read of the current setup.
+  const latest = async (key, load, apply) => {
+    const request = ui.reads[key] = {};
+    try {
+      const result = await load();
+      if (ui.reads[key] === request) return apply(result);
+    } catch (cause) {
+      if (ui.reads[key] === request) throw cause;
+    }
+  };
+  const adopt = (next) => {
+    if (!ui.closed && next.revision >= ui.snapshot.revision) {
+      ui.snapshot = next;
+      setState(next);
+    }
+    return ui.snapshot;
+  };
+  const refresh = async () => {
+    const request = ui.reads.config = mana.modelConfig.snapshot();
+    try {
+      const next = await request;
+      // On equal revisions, only the newer read knows current credential health.
+      return ui.reads.config === request || next.revision > ui.snapshot.revision ? adopt(next) : ui.snapshot;
+    } catch (cause) {
+      if (ui.reads.config === request) throw cause;
+      return ui.snapshot;
+    }
+  };
+  const refreshAttempts = () => latest('attempts', () => mana.modelConfig.querySetup(), setOperations);
+  const report = (cause) => { if (!ui.closed) setError(cause.message || String(cause)); };
   const act = async (fn) => {
+    ui.pending++;
     setBusy(true); setError(''); setMessage('');
-    try { return await fn(); } catch (cause) { setError(cause.message || String(cause)); await refresh().catch(() => {}); return null; } finally { setBusy(false); }
+    try { return await fn(); }
+    catch (cause) {
+      if (!ui.closed) { report(cause); await refresh().catch(() => {}); }
+      return null;
+    } finally {
+      ui.pending--;
+      if (!ui.pending && !ui.closed) setBusy(false);
+    }
   };
-  const useOperation = (next) => {
-    operationRef.current = next?.id || null; setOperation(next);
-    setSelected(next?.modelId || ''); setEffort(next?.reasoningEffort || ''); setCapabilities(null);
+  const selectModel = (id, level) => {
+    ui.choice = {};
+    setSelected(id); setEffort(level); setCapabilities(null);
   };
-  const refreshSubscription = async () => {
-    if (subscriptionRefreshing.current) return;
-    subscriptionRefreshing.current = true;
+  const openOperation = (next) => {
+    ui.reads.detail = null;
+    ui.operation = next;
+    setOperation(next);
+    selectModel(next?.modelId || '', next?.reasoningEffort || '');
+  };
+  const updateOperation = (next) => {
+    const prior = ui.operation;
+    if (!prior || next?.id !== prior.id || prior.status === 'complete' || next.updatedAt < prior.updatedAt) return;
+    ui.reads.detail = null;
+    ui.operation = next;
+    setOperation(next);
+    if (next.status === 'awaiting_model' && prior.status !== 'awaiting_model') selectModel(next.modelId, next.reasoningEffort || '');
+    if (next.status === 'complete') { setCapabilities(null); setMessage('模型已启用，后续聊天将使用此模型。'); }
+  };
+  const refreshSubscription = async (choice = ui.choice) => {
+    if (ui.subscription) return;
+    const request = ui.subscription = {};
     try {
       const fresh = await refresh();
+      if (request !== ui.subscription) return;
       await mana.codex.refreshSubscriptionModels(fresh.revision);
+      if (request !== ui.subscription) return;
       const next = await refresh();
+      if (request !== ui.subscription || choice !== ui.choice) return;
       const connection = next.connections.find((item) => item.kind === 'codexSubscription');
-      const selectedId = next.activeSelection?.connectionId === connection?.id ? next.activeSelection.modelId : connection?.models.find((model) => model.isDefault)?.id || connection?.models[0]?.id || '';
-      setSelected(selectedId);
-      setEffort(next.activeSelection?.connectionId === connection?.id ? next.activeSelection.reasoningEffort || '' : highestReasoningEffort(connection?.models.find((model) => model.id === selectedId)) || '');
-      setLogin(null); setMessage('订阅模型已加载，请选择后使用。当前模型未切换。');
-    } finally { subscriptionRefreshing.current = false; }
+      if (!connection) return;
+      const active = next.activeSelection?.connectionId === connection.id ? next.activeSelection : null;
+      const model = connection.models.find(item => item.isDefault) || connection.models[0];
+      selectModel(active?.modelId || model?.id || '', active ? active.reasoningEffort || '' : highestReasoningEffort(model) || '');
+      setMessage('订阅模型已加载，请选择后使用。当前模型未切换。');
+    } finally { if (request === ui.subscription) ui.subscription = null; }
   };
+  const readAccount = () => latest('account', () => mana.codex.accountStatus(), ({ account }) => {
+    setAccount(account);
+    if (account?.type !== 'chatgpt') {
+      ui.reads.limits = ui.subscription = null;
+      setLimits(null);
+      return;
+    }
+    if (ui.login) {
+      const { choice } = ui.login;
+      ui.login = null;
+      setLogin(null);
+      return act(() => refreshSubscription(choice));
+    }
+  });
+  const loginAccount = mode => act(async () => {
+    ui.reads.account = null;
+    const intent = ui.login = { choice: ui.choice };
+    try {
+      const result = await mana.codex.accountLogin(mode);
+      if (ui.login === intent) setLogin(result);
+    } catch (cause) {
+      if (ui.login === intent) { ui.login = null; throw cause; }
+    }
+  });
+  const cancelLogin = () => act(async () => {
+    const intent = ui.login;
+    await mana.codex.accountCancel(login.loginId);
+    if (ui.login === intent) { ui.login = null; setLogin(null); }
+  });
+  const logout = () => act(async () => {
+    await mana.codex.accountLogout();
+    if (ui.closed) return;
+    ui.reads.account = ui.reads.limits = ui.login = ui.subscription = null;
+    setLogin(null); setAccount(null); setLimits(null);
+    await refresh();
+  });
   useEffect(() => {
-    refresh().catch((cause) => setError(cause.message));
-    mana.modelConfig.querySetup().then(setOperations).catch((cause) => setError(cause.message));
-    mana.codex.accountStatus().then((result) => setAccount(result.account)).catch(() => {});
-    const changed = mana.modelConfig.onChanged(() => { refresh().catch(() => {}); mana.modelConfig.querySetup().then(setOperations).catch(() => {}); });
-    const progress = mana.modelConfig.onSetupProgress((next) => {
-      if (operationRef.current !== next.id) return;
-      setOperation(next);
-      if (next.status === 'awaiting_model') { setSelected(next.modelId); setEffort(next.reasoningEffort || ''); }
-      if (next.status === 'complete') { setCapabilities(null); setMessage('模型已启用，后续聊天将使用此模型。'); }
+    ui.closed = false;
+    const reload = () => {
+      refresh().catch(report);
+      refreshAttempts().catch(report);
+    };
+    reload();
+    readAccount().catch(() => {});
+    const changed = mana.modelConfig.onChanged(reload);
+    const progress = mana.modelConfig.onSetupProgress(updateOperation);
+    const events = mana.codex.onEvent(event => {
+      if (['account_login_completed', 'account_updated'].includes(event.type)) readAccount().catch(report);
     });
-    const events = mana.codex.onEvent((event) => {
-      if (!['account_login_completed', 'account_updated'].includes(event.type)) return;
-      mana.codex.accountStatus().then(async (result) => {
-        setAccount(result.account);
-        if (loggingIn.current && result.account?.type === 'chatgpt') { loggingIn.current = false; await act(refreshSubscription); }
-      }).catch((cause) => setError(cause.message));
-    });
-    return () => { changed?.(); progress?.(); events?.(); };
+    return () => {
+      ui.closed = true;
+      ui.reads = {};
+      ui.login = ui.subscription = ui.operation = null;
+      changed?.(); progress?.(); events?.();
+    };
   }, []);
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
   useEffect(() => {
@@ -130,8 +221,10 @@ export function ProviderSettingsPanel() {
   const subscription = state.connections.find((item) => item.kind === 'codexSubscription');
   const chosen = (method === 'subscription' ? subscription?.models : operation?.candidate?.models)?.find((item) => item.id === selected);
   const begin = (connection = null, credentialId = '', templates = state.templates) => {
+    const choice = ui.choice;
     if (!connection && !templates.length) return act(async () => {
       const fresh = await refresh();
+      if (ui.closed || choice !== ui.choice) return;
       if (!fresh.templates.length) throw new Error('模型服务模板尚未加载，请重试');
       return begin(null, credentialId, fresh.templates);
     });
@@ -140,54 +233,63 @@ export function ProviderSettingsPanel() {
       const url = new URL(connection.baseUrl); Object.entries(connection.queryParams || {}).forEach(([key, value]) => url.searchParams.set(key, value));
       Object.assign(next, { connectionId: connection.id, credentialId: connection.credentialId, name: connection.name, inputUrl: url.toString(), templateId: connection.templateId, authMode: connection.auth.mode === 'bearer' ? 'bearer' : 'custom', customHeaderName: connection.auth.headerName || '' });
     } else { next.inputUrl = templates.find((item) => item.id === next.templateId)?.baseUrl || ''; next.credentialId = credentialId; }
-    setDraft(next); useOperation(null); setAdding(true); setMethod('api'); setError(''); setMessage(''); setManualId(''); return next;
+    setDraft(next); openOperation(null); setAdding(true); setMethod('api'); setError(''); setMessage(''); setManualId(''); return next;
   };
   const chooseSaved = (connection, model) => act(async () => {
     const nextDraft = begin(connection);
     if (!['ok', 'manual'].includes(connection.discovery?.status)) { setMessage('此旧连接需要先检测地址，再验证使用。'); return; }
+    const choice = ui.choice;
     const targets = await mana.modelConfig.previewConnection(nextDraft);
+    if (ui.closed || choice !== ui.choice) return;
     const fresh = await refresh();
-    operationRef.current = nextDraft.id;
-    const next = await mana.modelConfig.startSetup({ ...nextDraft, useSaved: true, modelId: model.id, reasoningEffort: fresh.activeSelection?.connectionId === connection.id && fresh.activeSelection?.modelId === model.id ? fresh.activeSelection.reasoningEffort || '' : '', expectedRevision: fresh.revision, approvedCandidateUrls: targets.candidates.filter((item) => item.origin === new URL(connection.baseUrl).origin).map((item) => item.modelsUrl) });
-    useOperation(next);
-    await refresh();
+    if (ui.closed || choice !== ui.choice) return;
+    await startAttempt(nextDraft, { useSaved: true, modelId: model.id, reasoningEffort: fresh.activeSelection?.connectionId === connection.id && fresh.activeSelection?.modelId === model.id ? fresh.activeSelection.reasoningEffort || '' : '', expectedRevision: fresh.revision, approvedCandidateUrls: targets.candidates.filter((item) => item.origin === new URL(connection.baseUrl).origin).map((item) => item.modelsUrl) });
   });
   const resume = (next) => {
-    setAdding(true); setMethod('api'); setError('');
-    setDraft({ ...newDraft(), ...next, connectionId: next.originalConnection?.id || '', apiKey: '' }); useOperation(next);
+    setAdding(true); setMethod('api'); setError(''); setMessage(''); setManualId('');
+    setDraft({ ...newDraft(), ...next, connectionId: next.originalConnection?.id || '', apiKey: '' }); openOperation(next);
   };
   const discard = (item) => act(async () => {
     await mana.modelConfig.discardSetup(item.id);
-    if (operationRef.current === item.id) { useOperation(null); setAdding(false); }
-    setOperations(await mana.modelConfig.querySetup());
-    await refresh();
+    if (ui.closed) return;
+    if (ui.operation?.id === item.id) { openOperation(null); setAdding(false); }
+    await Promise.all([refreshAttempts(), refresh()]);
+    if (ui.closed) return;
     setMessage(`已删除“${item.name}”的配置尝试，当前使用的模型未改变。`);
   });
   const editAgain = () => {
     setDraft({ ...draft, id: createModelSetupId(), credentialId: operation?.credentialId || draft.credentialId, apiKey: '' });
-    useOperation(null); setError('');
+    openOperation(null); setError('');
+  };
+  const queryAttempt = id => latest('detail', () => mana.modelConfig.querySetup(id), updateOperation);
+  const startAttempt = async (input, options) => {
+    ui.operation = { id: input.id };
+    const initial = ui.operation;
+    const next = await mana.modelConfig.startSetup({ ...input, ...options });
+    if (ui.operation?.id !== input.id || next.id !== input.id) return;
+    setDraft(prior => prior.id === input.id ? { ...prior, apiKey: '', credentialId: next.credentialId } : prior);
+    if (ui.operation === initial) openOperation(next);
+    if (!options.useSaved && ui.operation?.status !== 'complete') await queryAttempt(input.id);
+    if (!ui.closed) await refresh();
   };
   const detect = () => act(async () => {
-    operationRef.current = draft.id;
     const origin = new URL(draft.inputUrl).origin;
     const approvedCandidateUrls = preview.candidates.filter((item) => item.origin === origin || crossOrigins.includes(item.origin)).map((item) => item.modelsUrl);
-    const next = await mana.modelConfig.startSetup({ ...draft, expectedRevision: state.revision, approvedCandidateUrls });
-    useOperation(next); setDraft((prior) => ({ ...prior, apiKey: '', credentialId: next.credentialId }));
-    const latest = await mana.modelConfig.querySetup(next.id); if (latest) useOperation(latest);
-    await refresh();
+    await startAttempt(draft, { expectedRevision: state.revision, approvedCandidateUrls });
   });
   const verify = (chatOnly = false, interruptActive = false) => act(async () => {
     const next = await mana.modelConfig.retrySetup({ id: operation.id, modelId: selected, reasoningEffort: effort, capabilities: capabilities || undefined, manualModelId: manualId || undefined, chatOnly, interruptActive });
-    setOperation(await mana.modelConfig.querySetup(next.id));
+    if (ui.operation?.id === next.id && ui.operation.status !== 'complete') await queryAttempt(next.id);
   });
+  const cancel = () => act(() => latest('detail', () => mana.modelConfig.cancelSetup(operation.id), updateOperation));
   const activateSubscription = () => act(async () => {
     let next;
     try { next = await mana.modelConfig.setActive(subscription.id, selected, chosen?.capabilities.reasoningEfforts.includes(effort) ? effort : null, state.revision); }
     catch (cause) {
-      if (cause.code !== 'codex_turn_active' || !window.confirm('当前写作任务仍在运行。取消当前任务并切换模型？')) throw cause;
-      const fresh = await refresh(); next = await mana.modelConfig.setActive(subscription.id, selected, chosen?.capabilities.reasoningEfforts.includes(effort) ? effort : null, fresh.revision, true);
+      if (ui.closed || cause.code !== 'codex_turn_active' || !window.confirm('当前写作任务仍在运行。取消当前任务并切换模型？')) throw cause;
+      const fresh = await refresh(); if (ui.closed) return; next = await mana.modelConfig.setActive(subscription.id, selected, chosen?.capabilities.reasoningEfforts.includes(effort) ? effort : null, fresh.revision, true);
     }
-    setState(next); setMessage('订阅模型已启用。');
+    if (adopt(next) === next) setMessage('订阅模型已启用。');
   });
   return <div data-testid="responses-config-v8" className="h-full overflow-y-auto p-4 text-gray-200 sm:p-5"><div className="mx-auto max-w-4xl space-y-4">
     <header className="flex items-center justify-between gap-3"><div><h2 className="text-lg font-semibold">模型配置</h2><p className="mt-1 text-xs text-gray-500">连接服务，选择模型，即可开始写作。</p></div><Button primary disabled={locked} onClick={() => begin()}><Plus size={14} />添加模型服务</Button></header>
@@ -195,24 +297,24 @@ export function ProviderSettingsPanel() {
     {state.selectionNotice && <p role="status" className="text-xs text-amber-300">{state.selectionNotice}</p>}
     {!adding && error && <p role="alert" className="text-xs text-rose-300">{error}</p>}{message && <p role="status" className="text-xs text-emerald-300">{message}</p>}
     {adding && <section data-testid="setup-editor" className={`${cardClass} space-y-4 border-blue-500/20`}><div className="flex items-center justify-between"><h3 className="text-sm font-medium">{draft?.connectionId ? '编辑模型服务' : '添加模型服务'}</h3><Button aria-label="关闭配置" disabled={locked} onClick={() => setAdding(false)}><X size={14} /></Button></div>
-      <div className="flex gap-2"><Button disabled={locked || !!operation} primary={method === 'api'} onClick={() => { setMethod('api'); setSelected(''); }}>API 接入</Button><Button disabled={locked || !!operation} primary={method === 'subscription'} onClick={() => { setMethod('subscription'); setSelected(subscription?.models.find((model) => model.id === state.activeSelection?.modelId)?.id || subscription?.models.find((model) => model.id === 'gpt-5.6-luna')?.id || subscription?.models[0]?.id || ''); setEffort('medium'); }}>订阅登录</Button></div>
+      <div className="flex gap-2"><Button disabled={locked || !!operation} primary={method === 'api'} onClick={() => { setMethod('api'); selectModel('', ''); }}>API 接入</Button><Button disabled={locked || !!operation} primary={method === 'subscription'} onClick={() => { setMethod('subscription'); selectModel(subscription?.models.find((model) => model.id === state.activeSelection?.modelId)?.id || subscription?.models.find((model) => model.id === 'gpt-5.6-luna')?.id || subscription?.models[0]?.id || '', 'medium'); }}>订阅登录</Button></div>
       {error && <p data-testid="provider-settings-error" role="alert" className="rounded-lg bg-rose-500/10 p-3 text-xs text-rose-200">{error}</p>}
-      {method === 'subscription' ? <div data-testid="codex-subscription-setup" className="space-y-3"><p className="text-xs text-gray-400">{account?.type === 'chatgpt' ? `已登录 ${account.email || 'ChatGPT'}` : '使用 ChatGPT 订阅登录，完成后自动加载可选模型。'}</p><div className="flex flex-wrap gap-2">{account?.type !== 'chatgpt' ? ['browser', 'device'].map((mode) => <Button key={mode} disabled={busy} primary={mode === 'browser'} onClick={() => act(async () => { loggingIn.current = true; setLogin(await mana.codex.accountLogin(mode)); })}>{mode === 'browser' ? '浏览器登录' : '设备码登录'}</Button>) : <><Button disabled={busy} onClick={() => act(refreshSubscription)}><RefreshCw size={13} />刷新列表</Button><Button disabled={busy} onClick={() => act(async () => setLimits(await mana.codex.accountRateLimits()))}>查看额度</Button><Button disabled={busy} onClick={() => act(async () => { await mana.codex.accountLogout(); setAccount(null); setLimits(null); await refresh(); })}>退出登录</Button></>}</div>{login && <div className="rounded-lg bg-white/5 p-3 text-xs">{login.userCode ? `设备验证码：${login.userCode}` : '请在浏览器完成登录。'}<Button onClick={() => act(async () => { await mana.codex.accountCancel(login.loginId); setLogin(null); loggingIn.current = false; })}>取消登录</Button></div>}{limits && <div className="text-xs text-gray-400">{Object.entries(limits.rateLimitsByLimitId || { 订阅: limits.rateLimits || limits }).map(([key, value]) => <div key={key}>{key}：{value.primary?.usedPercent != null ? `已使用 ${value.primary.usedPercent}%` : '暂无额度数据'}</div>)}</div>}{subscription && account?.type === 'chatgpt' && <><ModelList models={subscription.models} selected={selected} subscription onSelect={(model) => { setSelected(model.id); setEffort(highestReasoningEffort(model) || ''); }} /><EffortPicker model={chosen} value={effort} onChange={setEffort} disabled={busy} allowCustom={false} /><Button primary disabled={busy || !selected} onClick={activateSubscription}>使用此模型</Button></>}</div> : <>
+      {method === 'subscription' ? <div data-testid="codex-subscription-setup" className="space-y-3"><p className="text-xs text-gray-400">{account?.type === 'chatgpt' ? `已登录 ${account.email || 'ChatGPT'}` : '使用 ChatGPT 订阅登录，完成后自动加载可选模型。'}</p><div className="flex flex-wrap gap-2">{account?.type !== 'chatgpt' ? ['browser', 'device'].map((mode) => <Button key={mode} disabled={busy} primary={mode === 'browser'} onClick={() => loginAccount(mode)}>{mode === 'browser' ? '浏览器登录' : '设备码登录'}</Button>) : <><Button disabled={busy} onClick={() => act(refreshSubscription)}><RefreshCw size={13} />刷新列表</Button><Button disabled={busy} onClick={() => act(() => latest('limits', () => mana.codex.accountRateLimits(), setLimits))}>查看额度</Button><Button disabled={busy} onClick={logout}>退出登录</Button></>}</div>{login && <div className="rounded-lg bg-white/5 p-3 text-xs">{login.userCode ? `设备验证码：${login.userCode}` : '请在浏览器完成登录。'}<Button onClick={cancelLogin}>取消登录</Button></div>}{limits && <div className="text-xs text-gray-400">{Object.entries(limits.rateLimitsByLimitId || { 订阅: limits.rateLimits || limits }).map(([key, value]) => <div key={key}>{key}：{value.primary?.usedPercent != null ? `已使用 ${value.primary.usedPercent}%` : '暂无额度数据'}</div>)}</div>}{subscription && account?.type === 'chatgpt' && <><ModelList models={subscription.models} selected={selected} subscription onSelect={(model) => { selectModel(model.id, highestReasoningEffort(model) || ''); }} /><EffortPicker model={chosen} value={effort} onChange={setEffort} disabled={busy} allowCustom={false} /><Button primary disabled={busy || !selected} onClick={activateSubscription}>使用此模型</Button></>}</div> : <>
       {!operation && draft && <div className="space-y-3"><div className="grid gap-3 sm:grid-cols-2"><label className="text-xs text-gray-400">模型服务<select aria-label="模型服务" value={draft.templateId} onChange={(event) => { const template = state.templates.find((item) => item.id === event.target.value); setDraft({ ...draft, templateId: event.target.value, inputUrl: template?.baseUrl || '' }); }} className={fieldClass}><option value="auto">自定义地址（自动识别）</option>{state.templates.filter((item) => item.baseUrl).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label className="text-xs text-gray-400">供应商 URL<input aria-label="供应商 URL" value={draft.inputUrl} onChange={(event) => setDraft({ ...draft, inputUrl: event.target.value })} placeholder="https://api.example.com/v1" className={fieldClass} /></label></div>
       <label className="block text-xs text-gray-400">API 凭据<select aria-label="API 凭据" value={draft.credentialId} onChange={(event) => setDraft({ ...draft, credentialId: event.target.value, apiKey: '' })} className={fieldClass}><option value="">输入新的 API Key</option>{state.credentials.map((item) => <option key={item.id} value={item.id} disabled={!item.secretStatus?.readable}>{item.name}{item.secretStatus?.readable ? '（已保存）' : '（不可用）'}</option>)}</select></label>{!draft.credentialId && <label className="block text-xs text-gray-400">API Key<input aria-label="API Key" type="password" autoComplete="off" value={draft.apiKey} onChange={(event) => setDraft({ ...draft, apiKey: event.target.value })} className={fieldClass} /></label>}
       <details className="text-xs text-gray-400"><summary className="cursor-pointer py-2">高级连接设置</summary><div className="grid gap-3 sm:grid-cols-2"><label>连接名称<input aria-label="连接名称" placeholder="按服务地址自动命名" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} className={fieldClass} /></label><label>认证方式<select aria-label="认证方式" value={draft.authMode} onChange={(event) => setDraft({ ...draft, authMode: event.target.value })} className={fieldClass}><option value="auto">自动检测</option><option value="bearer">Bearer</option><option value="x-api-key">x-api-key</option><option value="api-key">api-key</option><option value="custom">自定义 Header</option></select></label>{draft.authMode === 'custom' && <label>Header 名称<input aria-label="Header 名称" value={draft.customHeaderName} onChange={(event) => setDraft({ ...draft, customHeaderName: event.target.value })} className={fieldClass} /></label>}</div></details>
       {preview && <div data-testid="discovery-preview" className="space-y-1 rounded-lg bg-black/20 p-3 text-[11px] text-gray-400"><p>接入协议：{preview.protocol === 'responses' ? 'Responses' : preview.protocol === 'chat-completions' ? 'Chat Completions' : 'Anthropic Messages'} · {preview.template.plan === 'coding' ? 'Coding 套餐' : preview.template.plan === 'token' ? 'Token 套餐' : '普通 API'}。地址与 Key 须属于同一套餐及地区，官方地址不代表已实测。</p>{preview.template.note && <p>{preview.template.note}</p>}{preview.template.sourceUrl && <p className="break-all">官方说明：{preview.template.sourceUrl}</p>}{!preview.runtimeCompatible && <p data-testid="provider-protocol-warning" className="text-amber-300">{preview.compatibilityMessage}</p>}<p>模型列表检测地址：</p>{preview.candidates.map((item) => <div key={item.modelsUrl} className="break-all">{item.origin !== new URL(draft.inputUrl).origin ? <label><input type="checkbox" checked={crossOrigins.includes(item.origin)} onChange={(event) => setCrossOrigins(event.target.checked ? [...crossOrigins, item.origin] : crossOrigins.filter((origin) => origin !== item.origin))} /> 单独确认其他域名：{item.modelsUrl}</label> : item.modelsUrl}</div>)}{preview.candidates.map(item => <p key={item.generationUrl} className="break-all">{preview.runtimeCompatible ? '文本与工具验证地址' : '供应商生成地址（当前不可验证）'}：{item.generationUrl}</p>)}{preview.insecureHttp && <p className="text-amber-300">此 HTTP 地址会明文传输 Key。</p>}</div>}
       <Button primary disabled={busy || !preview || !preview.runtimeCompatible || (!draft.credentialId && !draft.apiKey.trim())} onClick={detect}>检测模型</Button></div>}
-      {operation && <div data-testid="setup-progress" className="space-y-3"><div className="flex flex-wrap items-center gap-2 text-xs"><strong>{stages[operation.stage] || operation.stage}</strong><span className="text-gray-500">{running ? `进行中 · ${Math.max(0, Math.floor((now - (operation.stageStartedAt || operation.startedAt)) / 1000))} 秒` : operation.status === 'complete' ? '已完成' : '可继续'}</span>{running && <Button onClick={() => act(async () => setOperation(await mana.modelConfig.cancelSetup(operation.id)))}>取消</Button>}</div><div className="flex flex-wrap gap-2 text-[10px] text-gray-500">{['discover', 'select', 'responses', 'tools', 'activate'].map((stage) => <span key={stage} className={operation.stage === stage ? 'text-blue-300' : ''}>{stages[stage]}</span>)}</div>
+      {operation && <div data-testid="setup-progress" className="space-y-3"><div className="flex flex-wrap items-center gap-2 text-xs"><strong>{stages[operation.stage] || operation.stage}</strong><span className="text-gray-500">{running ? `进行中 · ${Math.max(0, Math.floor((now - (operation.stageStartedAt || operation.startedAt)) / 1000))} 秒` : operation.status === 'complete' ? '已完成' : '可继续'}</span>{running && <Button onClick={cancel}>取消</Button>}</div><div className="flex flex-wrap gap-2 text-[10px] text-gray-500">{['discover', 'select', 'responses', 'tools', 'activate'].map((stage) => <span key={stage} className={operation.stage === stage ? 'text-blue-300' : ''}>{stages[stage]}</span>)}</div>
       {operation.error && <p role="alert" className="rounded-lg bg-amber-500/10 p-3 text-xs text-amber-200">{operation.error}</p>}
-      {operation.candidate && <><p className="break-all text-[11px] text-gray-500">{operation.candidate.baseUrl}</p><p className="text-xs text-gray-400">{operation.recommended ? '已预选服务推荐模型，你可以改选。' : '按模型 ID 排序预选首项，不代表质量推荐。'}</p><fieldset disabled={locked || operation.status === 'complete'}><ModelList models={operation.candidate.models} selected={selected} onSelect={(model) => { setSelected(model.id); setCapabilities(null); setEffort(highestReasoningEffort(model) || ''); }} /><EffortPicker model={chosen} value={effort} onChange={setEffort} disabled={locked} /><Capabilities model={capabilities ? { ...chosen, capabilities } : chosen} onChange={setCapabilities} disabled={locked} effort={effort} dirty={!!capabilities} /></fieldset></>}
+      {operation.candidate && <><p className="break-all text-[11px] text-gray-500">{operation.candidate.baseUrl}</p><p className="text-xs text-gray-400">{operation.recommended ? '已预选服务推荐模型，你可以改选。' : '按模型 ID 排序预选首项，不代表质量推荐。'}</p><fieldset disabled={locked || operation.status === 'complete'}><ModelList models={operation.candidate.models} selected={selected} onSelect={(model) => { selectModel(model.id, highestReasoningEffort(model) || ''); }} /><EffortPicker model={chosen} value={effort} onChange={setEffort} disabled={locked} /><Capabilities model={capabilities ? { ...chosen, capabilities } : chosen} onChange={setCapabilities} disabled={locked} effort={effort} dirty={!!capabilities} /></fieldset></>}
       {operation.status === 'complete' && <Button primary disabled={locked} onClick={() => { const connection = state.connections.find((item) => item.id === operation.connectionId); const model = connection?.models.find((item) => item.id === selected); if (connection && model) chooseSaved(connection, model); }}>修改模型 / 参数</Button>}
       {!running && operation.status !== 'complete' && <div className="space-y-3">{!operation.candidate && <div className="rounded-lg border border-white/10 p-3"><p className="mb-2 text-xs text-gray-400">列表接口不可用？可手动填写模型 ID，填写模型 ID 后仍需通过实际文本和工具验证；不会据此认定连接成功。</p><p className="mb-2 break-all text-[11px] text-gray-500">{operation.inputUrl}</p><input aria-label="手动模型 ID" placeholder="供应商提供的模型 ID" value={manualId} onChange={(event) => setManualId(event.target.value)} className={fieldClass} /></div>}<div className="flex flex-wrap gap-2"><Button primary disabled={busy || (!!operation.candidate && !selected) || operation.errorCode === 'model_config_stale'} onClick={() => verify(false)}>{operation.candidate ? operation.stage === 'tools' ? '重试工具验证' : '验证并使用' : manualId ? '确认地址并添加模型' : '重试检测'}</Button>{operation.status === 'awaiting_chat' && <Button disabled={busy} onClick={() => verify(true)}>仅用于聊天</Button>}{operation.errorCode === 'codex_turn_active' && operation.stage === 'activate' && <Button disabled={busy} onClick={() => { if (window.confirm('取消当前写作任务并切换模型？')) verify(false, true); }}>中断任务并切换</Button>}<Button disabled={busy} onClick={editAgain}>修改接入信息</Button></div>{operation.status === 'awaiting_chat' && <p className="text-xs text-amber-300">文本已通过，小说工具失败。仅聊天不会开放小说资料读取、改写和写入；点击后才切换模型。</p>}</div>}
       </div>}
       </>}
     </section>}
-    <section className="space-y-3"><h3 className="text-sm font-medium">已保存的服务 <span className="text-gray-500">{state.connections.length}</span></h3>{!state.connections.length && <p className={`${cardClass} text-xs text-gray-500`}>还没有保存的服务。添加后可以随时切换模型。</p>}{state.connections.map((connection) => <details key={connection.id} className={cardClass}><summary className="flex cursor-pointer list-none items-center gap-2"><ChevronDown size={14} className="shrink-0 text-gray-500" /><span className="min-w-0 flex-1 break-all text-sm">{connection.name}<span className="mt-1 block text-[10px] text-gray-500">{connection.models.length} 个模型{activeConnection?.id === connection.id ? ` · 当前：${activeModel?.name}` : ''}</span></span>{activeConnection?.id === connection.id && <Check size={14} className="shrink-0 text-emerald-400" />}</summary><div className="mt-3 space-y-3">{connection.endpointCompatibility?.runtimeCompatible === false && <p className="text-xs text-amber-300">{connection.endpointCompatibility.compatibilityMessage}</p>}<ModelList models={connection.models} selected={activeConnection?.id === connection.id ? activeModel?.id : ''} subscription={connection.kind === 'codexSubscription'} onSelect={(model) => { if (connection.kind === 'codexSubscription') { setAdding(true); setMethod('subscription'); useOperation(null); setSelected(model.id); setEffort(highestReasoningEffort(model) || ''); } else { chooseSaved(connection, model); } }} /><RoleplaySettingsEditor connection={connection} revision={state.revision} onSaved={setState} disabled={locked} /><div className="flex gap-2"><Button disabled={locked} onClick={() => connection.kind === 'api' ? begin(connection) : (setAdding(true), setMethod('subscription'), useOperation(null))}>编辑 / 刷新模型</Button><Button disabled={locked} onClick={() => { if (window.confirm(`删除服务“${connection.name}”？`)) act(async () => { await mana.modelConfig.deleteConnection(connection.id, state.revision); await refresh(); }); }}>删除服务</Button></div></div></details>)}</section>
+    <section className="space-y-3"><h3 className="text-sm font-medium">已保存的服务 <span className="text-gray-500">{state.connections.length}</span></h3>{!state.connections.length && <p className={`${cardClass} text-xs text-gray-500`}>还没有保存的服务。添加后可以随时切换模型。</p>}{state.connections.map((connection) => <details key={connection.id} className={cardClass}><summary className="flex cursor-pointer list-none items-center gap-2"><ChevronDown size={14} className="shrink-0 text-gray-500" /><span className="min-w-0 flex-1 break-all text-sm">{connection.name}<span className="mt-1 block text-[10px] text-gray-500">{connection.models.length} 个模型{activeConnection?.id === connection.id ? ` · 当前：${activeModel?.name}` : ''}</span></span>{activeConnection?.id === connection.id && <Check size={14} className="shrink-0 text-emerald-400" />}</summary><div className="mt-3 space-y-3">{connection.endpointCompatibility?.runtimeCompatible === false && <p className="text-xs text-amber-300">{connection.endpointCompatibility.compatibilityMessage}</p>}<ModelList models={connection.models} selected={activeConnection?.id === connection.id ? activeModel?.id : ''} subscription={connection.kind === 'codexSubscription'} onSelect={(model) => { if (connection.kind === 'codexSubscription') { setAdding(true); setMethod('subscription'); openOperation(null); selectModel(model.id, highestReasoningEffort(model) || ''); } else { chooseSaved(connection, model); } }} /><RoleplaySettingsEditor connection={connection} revision={state.revision} onSaved={adopt} disabled={locked} /><div className="flex gap-2"><Button disabled={locked} onClick={() => connection.kind === 'api' ? begin(connection) : (setAdding(true), setMethod('subscription'), openOperation(null))}>编辑 / 刷新模型</Button><Button disabled={locked} onClick={() => { if (window.confirm(`删除服务“${connection.name}”？`)) act(async () => { await mana.modelConfig.deleteConnection(connection.id, state.revision); await refresh(); }); }}>删除服务</Button></div></div></details>)}</section>
     {pendingOperations.length > 0 && <details data-testid="pending-setups" className={cardClass}><summary className="cursor-pointer text-sm">配置尝试（{pendingOperations.length}）</summary><p className="mt-3 text-xs text-gray-400">这些是上次未完成的检测或验证记录，不影响当前使用的模型。不需要时可以删除；本次新建且未被使用的 Key 也会一并清理。</p><div className="mt-3 space-y-3">{pendingOperations.map((item) => <div key={item.id} data-setup-id={item.id} className="flex flex-wrap items-center gap-2 border-t border-white/10 pt-3 text-xs"><div className="min-w-0 flex-1"><p className="break-all text-gray-200">{item.name}{item.modelId ? ` · ${item.modelId}` : ''}</p><p className="mt-1 text-gray-400">{setupStateText(item)} · {stages[item.stage] || item.stage}</p>{item.error && item.status !== 'cancelled' && <p className="mt-1 break-words text-amber-300">{item.error}</p>}</div><Button disabled={locked} onClick={() => resume(item)}>继续配置</Button><Button disabled={locked || ['running', 'cancelling'].includes(item.status)} onClick={() => discard(item)}>删除记录</Button></div>)}</div></details>}
-    <details className={cardClass}><summary className="cursor-pointer text-sm">高级：API 凭据管理</summary><p className="mt-2 text-xs text-gray-500">Key 可供多个连接复用。轮换后需重新验证；引用中的凭据不可删除。</p><div className="mt-3 space-y-2">{state.credentials.map((item) => <div key={item.id} className="flex flex-wrap items-center gap-2 text-xs"><span className="min-w-0 flex-1 break-all">{item.name} · {item.connectionCount} 个连接</span><Button disabled={locked || !item.secretStatus?.readable} onClick={() => begin(null, item.id)}>复用 Key</Button><Button disabled={locked} onClick={() => setCredential({ id: item.id, name: item.name, apiKey: '', expectedRevision: state.revision })}>改名 / 轮换</Button><Button disabled={locked || item.connectionCount > 0} onClick={() => act(async () => { await mana.modelConfig.deleteCredential(item.id, state.revision); await refresh(); })}>删除</Button></div>)}</div>{credential && <div className="mt-3 space-y-2"><input aria-label="凭据名称" value={credential.name} onChange={(event) => setCredential({ ...credential, name: event.target.value })} className={fieldClass} /><input aria-label="新 API Key" type="password" placeholder="留空保持原 Key" value={credential.apiKey} onChange={(event) => setCredential({ ...credential, apiKey: event.target.value })} className={fieldClass} /><Button disabled={busy} onClick={() => act(async () => { await mana.modelConfig.saveCredential(credential, credential.expectedRevision); setCredential(null); await refresh(); setMessage(credential.apiKey.trim() ? '凭据已保存，关联模型需重新验证。' : '凭据名称已保存。'); })}>保存凭据</Button></div>}</details>
+    <details className={cardClass}><summary className="cursor-pointer text-sm">高级：API 凭据管理</summary><p className="mt-2 text-xs text-gray-500">Key 可供多个连接复用。轮换后需重新验证；引用中的凭据不可删除。</p><div className="mt-3 space-y-2">{state.credentials.map((item) => <div key={item.id} className="flex flex-wrap items-center gap-2 text-xs"><span className="min-w-0 flex-1 break-all">{item.name} · {item.connectionCount} 个连接</span><Button disabled={locked || !item.secretStatus?.readable} onClick={() => begin(null, item.id)}>复用 Key</Button><Button disabled={locked} onClick={() => setCredential({ id: item.id, name: item.name, apiKey: '', expectedRevision: state.revision })}>改名 / 轮换</Button><Button disabled={locked || item.connectionCount > 0} onClick={() => act(async () => { await mana.modelConfig.deleteCredential(item.id, state.revision); await refresh(); })}>删除</Button></div>)}</div>{credential && <div className="mt-3 space-y-2"><input aria-label="凭据名称" value={credential.name} onChange={(event) => setCredential({ ...credential, name: event.target.value })} className={fieldClass} /><input aria-label="新 API Key" type="password" placeholder="留空保持原 Key" value={credential.apiKey} onChange={(event) => setCredential({ ...credential, apiKey: event.target.value })} className={fieldClass} /><Button disabled={busy} onClick={() => act(async () => { await mana.modelConfig.saveCredential(credential, credential.expectedRevision); if (ui.closed) return; setCredential(null); await refresh(); if (!ui.closed) setMessage(credential.apiKey.trim() ? '凭据已保存，关联模型需重新验证。' : '凭据名称已保存。'); })}>保存凭据</Button></div>}</details>
   </div></div>;
 }

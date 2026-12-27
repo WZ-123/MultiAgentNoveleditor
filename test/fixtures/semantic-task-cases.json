@@ -198,6 +198,7 @@
   "世界观脏稿冲突：把群山城邦改为沙漠城邦": {"operation": "edit", "savePolicy": "project", "writingMode": "none", "targetResourceRefs": ["world:lore"]},
   "去 AI 味：对当前章节做最小改写": {"operation": "edit", "savePolicy": "project", "writingMode": "de_ai", "targetResourceRefs": ["chapter:chapter-001.md"]},
   "拒绝测试：提议再次覆盖当前章节": {"operation": "edit", "savePolicy": "project", "writingMode": "ordinary", "targetResourceRefs": ["chapter:chapter-001.md"]},
+  "混合修改：把资产 asset:a 的名称改为青铜钥匙，其他字段保持原样，并把 chapter-005.md 改为“林澈收好青铜钥匙。”，一起确认后保存。": {"operation": "edit", "savePolicy": "project", "writingMode": "ordinary", "targetResourceRefs": ["asset:a", "chapter:chapter-005.md"]},
   "保存后停止：先保存一处，再继续下一处": {"operation": "write", "savePolicy": "project", "writingMode": "continuous"},
   "继续未完成任务：任务新章范围验收": {"continueTask": true},
   "连续创作三个完整场景，每个场景自然收束后保存，并在同一回合继续。": {"operation": "write", "savePolicy": "project", "writingMode": "continuous"},

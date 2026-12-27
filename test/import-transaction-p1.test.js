@@ -45,6 +45,224 @@ async function run() {
   const failures = [];
   async function check(name, fn) { try { await fn(); console.log('PASS ' + name); } catch (error) { failures.push({ name, error }); console.error('FAIL ' + name + '\n' + error.stack); } }
   try {
+    const storage = require('../src/main/import/stagingStorage');
+    const stagingRoot = path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging');
+    await check('staging preview refuses foreign chapters, invalid bytes and partial lists after I/O failure', async () => {
+      const { importId } = await staging.createStagingProject({ chapters: ['甲', '乙', '丙'].map(content => ({ content })) });
+      const dir = path.join(stagingRoot, importId), middle = path.join(dir, 'chapters/chapter-002.md');
+      const foreign = path.join(temp, 'other-book.md');
+      await fs.writeFile(foreign, '外书私稿');
+      await fs.unlink(middle);
+      await fs.link(foreign, middle);
+      await assert.rejects(staging.getStagingProject(importId), /hard links/);
+      await fs.unlink(middle);
+      await fs.writeFile(middle, Buffer.from([0xff]));
+      await assert.rejects(staging.getStagingProject(importId), { code: 'invalid_utf8' });
+      await fs.writeFile(middle, '乙');
+      const original = fs.readFile;
+      fs.readFile = async (file, ...args) => {
+        if (file === middle) throw Object.assign(new Error('read failed'), { code: 'EIO' });
+        return original(file, ...args);
+      };
+      try { await assert.rejects(staging.getStagingProject(importId), { code: 'EIO' }); }
+      finally { fs.readFile = original; }
+      assert.deepEqual((await staging.getStagingProject(importId)).chapters.map(c => c.content), ['甲', '乙', '丙']);
+    });
+    await check('staging preview keeps original sorted cards, master precedence and independent optional files', async () => {
+      const { importId } = await staging.createStagingProject({ chapters: [] });
+      const dir = path.join(stagingRoot, importId);
+      const write = (file, value) => fs.writeFile(path.join(dir, file), value);
+      const first = { id: 'legacy:id', name: '甲', custom: { extra: true } }, last = { name: '乙' };
+      await write('characters/c.json', JSON.stringify(last));
+      await write('characters/a.json', JSON.stringify(first));
+      await write('characters/a.memory.json', '{"characterId":"legacy:id"}');
+      await write('characters/b.json', '{');
+      await assert.rejects(staging.getStagingProject(importId), SyntaxError);
+      await write('characters/b.json', JSON.stringify(first));
+      await assert.rejects(staging.getStagingProject(importId), { code: 'ambiguous_entity_identity' });
+      await fs.unlink(path.join(dir, 'characters/b.json'));
+      await fs.unlink(path.join(dir, 'world/lore.md'));
+      await write('world/places.json', '{"places":[{"name":"旧城"}]}');
+      await write('outlines/000-other.md', '分卷');
+      await write('outlines/main.md', '旧总纲');
+      const preview = await staging.getStagingProject(importId);
+      assert.deepEqual(preview.characters, [first, last]);
+      assert.deepEqual(preview.world, { lore: '', places: [{ name: '旧城' }] });
+      assert.equal(preview.outline, '旧总纲');
+      assert.equal(preview.worldMeta, null);
+      assert.equal(preview.analysis, null);
+      await write('outlines/outline.md', '');
+      assert.equal((await staging.getStagingProject(importId)).outline, '');
+      await fs.unlink(path.join(dir, 'style/memory.md'));
+      await fs.symlink(path.join(dir, 'outlines/main.md'), path.join(dir, 'style/memory.md'));
+      await assert.rejects(staging.getStagingProject(importId), /symlink/);
+    });
+    await check('staging status never changes a foreign or unreadable project or its registry row', async () => {
+      const { importId, novelMeta } = await staging.createStagingProject({ chapters: [] });
+      const file = path.join(stagingRoot, importId, 'novel.json');
+      const registry = path.join(stagingRoot, 'staging-registry.json');
+      const before = await fs.readFile(registry);
+      for (const invalid of [JSON.stringify({ ...novelMeta, id: 'foreign' }), Buffer.from([0xff])]) {
+        await fs.writeFile(file, invalid);
+        await assert.rejects(staging.getStagingProject(importId));
+        await assert.rejects(storage.updateStagingStatus(importId, 'merged'));
+        await assert.rejects(storage.markDiscarded(importId));
+        assert.deepEqual(await fs.readFile(file), Buffer.from(invalid));
+        assert.deepEqual(await fs.readFile(registry), before);
+      }
+      await fs.writeFile(file, JSON.stringify(novelMeta));
+      assert.equal(await storage.markDiscarded(importId), true);
+      assert.equal((await staging.getStagingProject(importId)).novelMeta.importMeta.status, 'discarded');
+    });
+    for (const name of ['chapter', 'attachment', 'utf8', 'metadata', 'cards', 'review', 'manifest']) {
+      await check('promotion rechecks staged material after preview and before registration: ' + name, async () => {
+        const target = path.join(temp, 'unsafe-' + name);
+        const { run, saga } = await ready(target);
+        const root = path.join(stagingRoot, run.importId);
+        assert.equal((await staging.getStagingProject(run.importId)).chapters[0].content, '完整用户原文');
+        const foreign = path.join(temp, 'private-' + name);
+        await fs.writeFile(foreign, '外书私稿');
+        const chapter = path.join(root, 'chapters/chapter-001.md');
+        if (name === 'chapter') { await fs.unlink(chapter); await fs.link(foreign, chapter); }
+        if (name === 'attachment') await fs.link(foreign, path.join(root, 'sources/photo.bin'));
+        if (name === 'utf8') await fs.writeFile(chapter, Buffer.from([0xff]));
+        if (name === 'metadata') {
+          const file = path.join(root, 'novel.json');
+          const meta = JSON.parse(await fs.readFile(file));
+          await fs.writeFile(file, JSON.stringify({ ...meta, id: 'another-id' }));
+        }
+        if (name === 'cards') {
+          for (const file of ['first', 'last']) await fs.writeFile(path.join(root, 'characters', file + '.json'), '{"id":"same"}');
+        }
+        if (name === 'review') {
+          const review = await reviews.create(root, { kind: 'analysis', fields: [], plan: { changes: [] } });
+          await reviews.finish(root, review.id, false);
+          const file = path.join(root, '.mana/reviews', review.id + '.json');
+          await fs.link(file, path.join(temp, 'foreign-ledger'));
+        }
+        const copy = fs.copyFile;
+        if (name === 'manifest') fs.copyFile = async (from, to, ...args) => {
+          await copy(from, to, ...args);
+          if (from === chapter) { await fs.unlink(to); await fs.link(foreign, to); }
+        };
+        try { await assert.rejects(staging.promoteToNovel(run.importId, { dir: target })); }
+        finally { fs.copyFile = copy; }
+        assert.ok(!(await saga.store.get(run.runId)).commitDecision);
+        assert.equal((await novels.listNovels()).some(entry => entry.dir === target), false);
+        await assert.rejects(fs.stat(target), { code: 'ENOENT' });
+        assert.equal(await fs.readFile(foreign, 'utf8'), '外书私稿');
+      });
+    }
+    await check('promotion keeps opaque attachments and closed reviews without reading the original chapter again', async () => {
+      const target = path.join(temp, 'opaque-source');
+      const { run } = await ready(target);
+      const source = path.join(stagingRoot, run.importId);
+      const bytes = Buffer.from([0xff, 0, 0x80]);
+      await fs.writeFile(path.join(source, 'sources/attachment.json'), bytes);
+      const review = await reviews.create(source, { kind: 'analysis', fields: [], plan: { changes: [] } });
+      await reviews.finish(source, review.id, false);
+      const read = fs.readFile;
+      let reads = 0;
+      fs.readFile = async (file, ...args) => {
+        if (file === path.join(source, 'chapters/chapter-001.md')) reads++;
+        return read(file, ...args);
+      };
+      try { await staging.promoteToNovel(run.importId, { dir: target }); }
+      finally { fs.readFile = read; }
+      assert.equal(reads, 0);
+      assert.deepEqual(await fs.readFile(path.join(target, 'sources/attachment.json')), bytes);
+      const closed = await reviews.get(target, review.id);
+      assert.equal(closed.sourceRoot, source);
+      assert.equal(closed.state, 'cancelled');
+    });
+    await check('staging cleanup preserves uncertain ownership and rechecks after authoritative cancellation', async () => {
+      const prior = process.env.MANA_USER_DATA_ROOT;
+      process.env.MANA_USER_DATA_ROOT = path.join(temp, 'cleanup');
+      try {
+        const root = path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging');
+        const registry = path.join(root, 'staging-registry.json');
+        const readRegistry = async () => JSON.parse(await fs.readFile(registry));
+        const cases = new Map();
+        const names = ['missing', 'no-meta', 'foreign', 'duplicate', 'invalid-date', 'renewed', 'replaced', 'attachment', 'wrong-run', 'linked', 'registered', 'current', 'valid'];
+        for (const name of names) {
+          const { importId } = await staging.createStagingProject({ chapters: [{ content: name }] });
+          cases.set(importId, name);
+        }
+        const db = await readRegistry();
+        for (const row of [...db.projects]) {
+          const name = cases.get(row.id), dir = path.join(root, row.id), file = path.join(dir, 'novel.json');
+          if (name === 'current') continue;
+          const meta = JSON.parse(await fs.readFile(file));
+          if (name === 'duplicate') db.projects.push({ ...row });
+          row.importedAt = meta.importMeta.importedAt = new Date(0).toISOString();
+          row.expiresAt = meta.importMeta.expiresAt = name === 'invalid-date' ? 'oops' : new Date(1000).toISOString();
+          if (name === 'foreign') meta.id = 'different-id';
+          await fs.writeFile(file, JSON.stringify(meta));
+          if (name === 'attachment') await fs.writeFile(path.join(dir, 'private.md'), '作者另存稿');
+          if (name === 'linked') await fs.link(file, path.join(temp, 'linked-meta'));
+          if (name === 'registered') await novels.importExistingNovel(dir);
+          if (name === 'no-meta') await fs.unlink(file);
+          if (name === 'missing') await fs.rm(dir, { recursive: true });
+        }
+        await fs.writeFile(registry, JSON.stringify(db));
+        const called = [];
+        const result = await storage.cleanupExpiredProjects(async id => {
+          const name = cases.get(id);
+          called.push(name);
+          if (name === 'renewed') {
+            const current = await readRegistry();
+            current.projects.find(p => p.id === id).expiresAt = new Date(Date.now() + 60000).toISOString();
+            await fs.writeFile(registry, JSON.stringify(current));
+          }
+          if (name === 'replaced') {
+            const dir = path.join(root, id);
+            await fs.rename(dir, dir + '-old');
+            await fs.cp(dir + '-old', dir, { recursive: true });
+          }
+          return { state: 'cancelled', importId: name === 'wrong-run' ? 'other' : id };
+        });
+        assert.equal(result.deleted, 1);
+        const remaining = (await readRegistry()).projects;
+        assert.equal(remaining.length, db.projects.length - 1);
+        for (const [id, name] of cases) {
+          assert.equal(remaining.some(p => p.id === id), name !== 'valid', name);
+          const chapter = path.join(root, id, 'chapters/chapter-001.md');
+          if (['missing', 'valid'].includes(name)) await assert.rejects(fs.stat(path.join(root, id)), { code: 'ENOENT' });
+          else assert.equal(await fs.readFile(chapter, 'utf8'), name);
+        }
+        for (const name of ['foreign', 'duplicate', 'invalid-date', 'no-meta', 'registered', 'current']) assert.ok(!called.includes(name), name);
+      } finally { process.env.MANA_USER_DATA_ROOT = prior; }
+    });
+    await check('staging cleanup retains a failed cancellation, removes confirmed discards and is repeatable', async () => {
+      const prior = process.env.MANA_USER_DATA_ROOT;
+      process.env.MANA_USER_DATA_ROOT = path.join(temp, 'cleanup-discard');
+      try {
+        const { importId } = await staging.createStagingProject({ chapters: [{ content: '旧书' }] });
+        await staging.discardStagingProject(importId);
+        await assert.rejects(storage.cleanupExpiredProjects(async () => { throw new Error('cancel failed'); }), /cancel failed/);
+        assert.equal((await staging.getStagingProject(importId)).chapters[0].content, '旧书');
+        assert.deepEqual(await staging.cleanupExpiredProjects(), { deleted: 1 });
+        assert.equal(await staging.getStagingProject(importId), null);
+        assert.deepEqual(await staging.cleanupExpiredProjects(), { deleted: 0 });
+      } finally { process.env.MANA_USER_DATA_ROOT = prior; }
+    });
+    await check('staging cleanup only owns analyzed cards matching a committed receipt', async () => {
+      const prior = process.env.MANA_USER_DATA_ROOT;
+      process.env.MANA_USER_DATA_ROOT = path.join(temp, 'cleanup-reviewed');
+      try {
+        for (const modified of [true, false]) {
+          const { run } = await ready(path.join(temp, 'discard-' + modified));
+          const root = path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging', run.importId);
+          const changes = [{ ...await plans.snapshot(root, 'characters/test.json'), after: '{"id":"test","name":"甲"}' }];
+          const review = await reviews.create(root, { kind: 'analysis', fields: [], plan: { changes } });
+          await reviews.finish(root, review.id, true);
+          await staging.discardStagingProject(run.importId);
+          if (modified) await fs.writeFile(path.join(root, 'characters/test.json'), '{"name":"作者新增"}');
+          assert.equal((await staging.cleanupExpiredProjects()).deleted, modified ? 0 : 1);
+          if (modified) assert.equal((await staging.getStagingProject(run.importId)).characters[0].name, '作者新增');
+        }
+      } finally { process.env.MANA_USER_DATA_ROOT = prior; }
+    });
     await check('nested storage scopes keep their own journal when addressed through a parent path alias', async () => {
       const storage = require('../src/main/store/projectTransactions');
       const real = path.join(temp, 'real-parent'), alias = path.join(temp, 'alias-parent');
@@ -83,6 +301,55 @@ async function run() {
       for (const original of oldPlaces) assert.deepEqual(after.find((p) => p.id === original.id), original);
       assert.equal(after.some((p) => p.id === 'new'), false);
       assert.deepEqual(JSON.parse(await fs.readFile(path.join(root, 'world/places.json'))).places, after);
+    });
+    await check('legacy reviewed v1 places omit an empty list without authorizing damaged data', async () => {
+      const root = path.join(temp, 'legacy-places'); ensureNovelLayout(root);
+      const file = path.join(root, 'world/places.json');
+      const legacy = { schemaVersion: 1, _factReviewId: 'review-1234' };
+      await fs.writeFile(file, '{"schemaVersion":1}');
+      assert.deepEqual((await data.readWorld(root)).places, []);
+      const raw = JSON.stringify(legacy);
+      await fs.writeFile(file, raw);
+      assert.deepEqual((await data.readWorld(root)).places, []);
+      assert.equal(await fs.readFile(file, 'utf8'), raw);
+      await data.writeWorld(root, { places: [{ name: '旧城' }] });
+      assert.deepEqual(JSON.parse(await fs.readFile(file)), { ...legacy, places: [{ name: '旧城' }] });
+      assert.throws(() => require('../src/main/import/worldSchema').normalizeWorld({ places: null }), /places/);
+      for (const damaged of [{}, { schemaVersion: 2 }, { schemaVersion: 1, place: [] }, { schemaVersion: 1, _factReviewId: null },
+        { schemaVersion: 1, places: null }, { schemaVersion: 1, places: {} }]) {
+        await fs.writeFile(file, JSON.stringify(damaged));
+        await assert.rejects(data.readWorld(root), /places/);
+        await assert.rejects(data.writeWorld(root, { places: [] }), /places/);
+        assert.equal(await fs.readFile(file, 'utf8'), JSON.stringify(damaged));
+      }
+    });
+    await check('places review uses the frozen document, preserves extensions and retains unmentioned places', async () => {
+      const root = path.join(temp, 'review-places'); ensureNovelLayout(root);
+      const file = path.join(root, 'world/places.json');
+      const old = [{ name: '渡口', custom: true }, { name: '旧城' }];
+      const document = { schemaVersion: 3, extension: { owner: '用户', _analysisNotes: '原有批注' }, places: old };
+      const raw = JSON.stringify(document) + '\n';
+      await fs.writeFile(file, raw);
+      const proposed = [{ name: '渡口', description: '新渡船' }, { name: '新城' }];
+      async function prepare() {
+        const world = { places: proposed, _analysisCandidates: { places: [{ value: proposed }] } };
+        const changes = [{ ...await plans.snapshot(root, 'world/meta.json'), after: JSON.stringify(world) },
+          { ...await plans.snapshot(root, 'world/places.json'), after: JSON.stringify({ places: proposed }) }];
+        return reviews.create(root, { kind: 'analysis', fields: reviews.fieldsForChanges(changes), plan: { changes } });
+      }
+      const rejected = await prepare();
+      assert.deepEqual(rejected.fields[0].originalValue, old);
+      await approve(root, rejected, () => true);
+      assert.equal(await fs.readFile(file, 'utf8'), raw);
+      const accepted = await prepare();
+      await approve(root, accepted, () => false);
+      const expected = [{ ...old[0], description: '新渡船' }, old[1], proposed[1]];
+      assert.deepEqual(JSON.parse(await fs.readFile(file)), { ...document, places: expected, _factReviewId: accepted.id });
+      assert.deepEqual((await data.readWorldMeta(root)).places, expected);
+      const stale = await prepare();
+      await fs.writeFile(file, raw);
+      await assert.rejects(approve(root, stale, () => false), { code: 'stale_import_review' });
+      assert.equal(await fs.readFile(file, 'utf8'), raw);
     });
     await check('promotion interrupted after target rename resumes the same operation and receipt', async () => {
       const target = path.join(temp, 'crash-target');

@@ -25,8 +25,20 @@ function singleDeletionLimit(totalBytes, oldestBytes) {
 }
 
 module.exports = async function runStorageQuotaContract() {
+  const { quotaBytesFromMB, quotaMBForSave } = require('../src/domain/storageQuota.mjs');
+  for (const invalid of [true, false, [1], {}, null, undefined, NaN, Infinity, '', '  ', 'bad']) {
+    assert.equal(quotaBytesFromMB(invalid), 0);
+    assert.throws(() => quotaMBForSave(invalid), TypeError);
+  }
+  for (const disabled of [0, -1, Number.MAX_VALUE]) assert.equal(quotaBytesFromMB(disabled), 0);
+  assert.equal(quotaBytesFromMB('1.5'), 1572864);
+  assert.equal(quotaBytesFromMB(1), 1048576);
+  assert.equal(quotaMBForSave('12.9'), 12);
+  assert.equal(quotaMBForSave(1), 10);
+
   const history = require('../src/main/store/chatHistory');
   const offline = require('../src/main/store/offlineLog');
+  const { syncEntry } = require('../src/main/sync/offlineSync');
   const root = process.env.MANA_USER_DATA_ROOT;
   const chatDir = path.join(root, 'chat-threads');
   const logDir = path.join(root, 'offline-logs');
@@ -41,7 +53,7 @@ module.exports = async function runStorageQuotaContract() {
   for (let index = 0; index < 3; index++) {
     const novelId = `book${index}`;
     const entry = await offline.appendEntry({ type: 'style', novelId, persistence: 'local_committed', payload: { text: '临时内容'.repeat(900) } });
-    await offline.syncEntry(novelId, entry.id);
+    await syncEntry(novelId, entry.id);
     entries.push(entry);
     if (index < 2) await new Promise(resolve => setTimeout(resolve, 10));
   }
@@ -52,7 +64,7 @@ module.exports = async function runStorageQuotaContract() {
     const { totalBytes } = await store.getStorageStats();
     const justBelow = Math.ceil(totalBytes / 0.95);
     assert.ok(totalBytes < justBelow && totalBytes > Math.floor(justBelow * 0.9));
-    await assertNoDeletion(store, dir, [justBelow, totalBytes, String(totalBytes), 'not-a-number', NaN, Infinity, -Infinity, 0, -1, '', null, undefined]);
+    await assertNoDeletion(store, dir, [justBelow, totalBytes, String(totalBytes), true, [1], 'not-a-number', NaN, Infinity, -Infinity, 0, -1, '', null, undefined]);
   }
 
   const chatStats = await history.getStorageStats();

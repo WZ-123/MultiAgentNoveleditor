@@ -272,8 +272,8 @@ class ImportSagaService {
     const target = await this.novels.pathsFor(novelId);
     if (options.novelDir && path.resolve(options.novelDir) !== path.resolve(target.root)) throw errorWithCode('import merge target mismatch', 'import_target_mismatch');
     const prepare = this.merge.prepareSession || this.merge.createMergeSession;
-    const session = await prepare(path.join(this.stagingRoot, run.importId), novelId, target.root);
-    await this._command(run.runId, 'mergePrepared', { novelId, ...session, targetDir: require('../store/projectTransactions').canonicalRoot(target.root) }, { expectedRevision: run.revision });
+    const session = await prepare(path.join(this.stagingRoot, run.importId), novelId, target.root, { sharedCharacters: options.sharedCharacters, boundId: run.mergeSessionId });
+    await this._command(run.runId, 'mergePrepared', { novelId, sessionId: session.sessionId, summary: session.summary, targetDir: require('../store/projectTransactions').canonicalRoot(target.root) }, { expectedRevision: run.revision });
     return session;
   }
   _assertSessionBinding(run, sessionId) {
@@ -312,7 +312,7 @@ class ImportSagaService {
   async resolveSession(sessionId, itemId, decision, options = {}) {
     const { run, session } = await this._sessionRun(sessionId);
     await this.resolveConflict(run.runId, { itemId, decision, ...options, expectedSessionId: session.id });
-    return (await this.merge.getMergeSession(sessionId)).items.find((item) => item.id === itemId);
+    return (await this.merge.getMergeSession(sessionId, options)).items.find((item) => item.id === itemId);
   }
   async resetSession(sessionId, itemId) {
     const { run, session } = await this._sessionRun(sessionId);

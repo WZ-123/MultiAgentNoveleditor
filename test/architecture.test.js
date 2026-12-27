@@ -9,9 +9,24 @@ const imports = readImports(`
   export { x as y } from '@/domain/shared';
   function optional() { return require('./b.cjs'); }
   const load = () => import('./c.jsx');
+  function local(module) { module.require('./not-a-dependency'); }
+  loader.require('./other-object');
+  module[method]('./dynamic');
   const sample = "import('./not-code')";
 `, 'fixture');
 assert.deepEqual(imports.map(item => item.name).sort(), ['./a.mjs', './b.cjs', './c.jsx', '@/domain/shared']);
+assert.deepEqual(readImports(`
+  module[\`require\`](\`./host\`);
+  function injected(require) { require('fs'); }
+  function local(module) { module[\`require\`]('./fake'); }
+  { const require = loader; require('./shadowed'); }
+  module[\`require\${suffix}\`]('./dynamic');
+  return require('./real');
+`, '/main.js'), [
+  { name: './host', commonjs: true },
+  { name: './real', commonjs: true },
+]);
+assert.throws(() => readImports('\nconst =', 'invalid.js'), /invalid\.js:2 /);
 assert.deepEqual(cyclicEdges(new Map([
   ['a', ['b']], ['b', ['c']], ['c', ['a', 'c', 'leaf']], ['leaf', []],
 ].map(([name, deps]) => [name, new Set(deps)]))), ['a → b', 'b → c', 'c → a', 'c → c']);
@@ -69,6 +84,21 @@ try {
     'src/app.jsx': "import '@/domain/core'; import '@scope/renderer-only/subpath'; import 'shared-package/subpath'; import 'renderer-dev-only/subpath'; import 'node:fs'; import './main/host'; import './choice'; import './main/policy.json'; import '@/domain/schema'",
     'src/main/policy.json': '{}',
     'src/domain/schema.json': '[]',
+    'src/assets.jsx': "import './choice.js?raw'; import '@/domain/schema.json?url'; import '/src/main/host.js?raw'; import './absent.txt?url'; import './choice.mjs?v=2'; import '/preload.js#entry'",
+    'src/main/store/records.js': [
+      "require('../../domain/core.mjs'); require('../events/clientEvents'); require('../jsonDigest');",
+      "require('../ipc/entry'); require('../lan/entry'); require('../mcp/entry');",
+      "require('../codex-runtime/entry'); require('../sync/entry'); import('../import/entry.js');",
+    ].join('\n'),
+    'src/main/events/clientEvents.js': '',
+    'src/main/jsonDigest.js': '',
+    'src/main/ipc/entry.js': '',
+    'src/main/lan/entry.js': '',
+    'src/main/mcp/entry.js': '',
+    'src/main/codex-runtime/entry.js': '',
+    'src/main/sync/entry.js': '',
+    'src/main/import/entry.js': '',
+    'src/main/load.js': "module.require('./host'); module['require']('undeclared'); module.require('./host.js?raw')",
     'src/choice.mjs': '',
     'src/choice.js': '',
     'relay-worker/src/index.js': "import '../../src/domain/core.mjs'",
@@ -92,18 +122,31 @@ try {
   assert.ok(graph.get('src/app.jsx').has('src/domain/schema.json'));
   assert.ok(graph.get('src/app.jsx').has('src/choice.mjs'));
   assert.ok(graph.get('src/main/host.js').has('src/domain/core.mjs'));
+  assert.deepEqual(graph.get('src/assets.jsx'), new Set(['src/choice.mjs', 'preload.js']));
+  assert.deepEqual(graph.get('src/main/load.js'), new Set(['src/main/host.js']));
+  const storeDeps = graph.get('src/main/store/records.js');
+  for (const dep of ['src/domain/core.mjs', 'src/main/events/clientEvents.js', 'src/main/jsonDigest.js']) {
+    assert.ok(storeDeps.has(dep), dep);
+  }
   assert.deepEqual(violations.sort(), [
     'relay-worker/src/index.js → src/domain/core.mjs',
     'src/app.jsx → @scope/renderer-only/subpath (renderer-only production dependency)',
     'src/app.jsx → node:fs',
     'src/app.jsx → src/main/host.js',
     'src/app.jsx → src/main/policy.json',
+    'src/assets.jsx → missing ./absent.txt?url',
+    'src/assets.jsx → preload.js',
+    'src/assets.jsx → src/main/host.js',
     'src/domain/core.mjs → react/jsx-runtime',
     'src/domain/core.mjs → src/main/host.js',
     'src/domain/core.mjs → undeclared-package/subpath',
     'src/main/host.js → json5/lib/parse',
     'src/main/host.js → missing ../domain/core',
     'src/main/host.js → missing @/domain/core.mjs',
+    'src/main/load.js → missing ./host.js?raw',
+    'src/main/load.js → undeclared',
+    ...['codex-runtime', 'import', 'ipc', 'lan', 'mcp', 'sync'].map(service =>
+      'src/main/store/records.js → src/main/' + service + '/entry.js'),
   ]);
 } finally {
   fs.rmSync(root, { recursive: true, force: true });

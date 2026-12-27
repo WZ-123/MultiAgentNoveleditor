@@ -3,10 +3,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 async function runStructureSearchUi(win) {
-  win.webContents.on('console-message', event => { if (event.level >= 2) console.log('RENDERER', event.message); });
+  win.webContents.on('console-message', event => { if (event.level >= 2 || ['warning', 'error'].includes(event.level)) console.log('RENDERER', event.message); });
   const novels = require('../src/main/store/novels'), data = require('../src/main/store/novelData');
   const search = require('../src/main/search/searchEngine');
-  const originalSearch = search.searchNovel, originalDelete = data.deleteStructure, originalDisplay = data.computeChapterDisplayName;
+  const originalSearch = search.searchNovel, originalDelete = data.deleteStructure, originalList = data.listChapterMetas;
   const root = process.env.MANA_USER_DATA_ROOT;
   const out = path.resolve('artifacts/data-import-safety-audit/structure-search-2026-10-20/ui'); await fs.mkdir(out, { recursive: true });
   const js = async (fn, ...args) => { const result = await win.webContents.executeJavaScript(`(async () => { try { return {value: await (${fn.toString()})(...${JSON.stringify(args)})}; } catch(e) { return {error: e.stack}; } })()`); if(result.error) throw new Error(result.error); return result.value; };
@@ -127,11 +127,21 @@ async function runStructureSearchUi(win) {
     data.deleteStructure = async () => { throw Object.assign(new Error('rollback blocked'), { code: 'recovery_required', recoveryError: '外部版本冲突' }); };
     await click('[data-volume-id="v1"] button[title="删除卷"]'); await wait(async () => (await text()).includes('自动恢复遇到外部修改'), 'recovery failure absent');
     assert.equal(await js(() => !!document.querySelector('[data-volume-id="v1"]')), true); await shot('recovery-conflict-notice'); pass('incomplete_recovery_is_explicit');
-    data.deleteStructure = originalDelete;
-    data.computeChapterDisplayName = () => { throw new Error('注入名称刷新失败'); };
+    data.deleteStructure = async (...args) => {
+      const receipt = await originalDelete(...args);
+      data.listChapterMetas = async () => { throw new Error('注入名称刷新失败'); };
+      return receipt;
+    };
     await click('[data-volume-id="v1"] button[title="删除卷"]'); await wait(() => js(() => !document.querySelector('[data-volume-id="v1"]')), 'volume still visible');
     await wait(async () => (await text()).includes('删除已完成，显示名称刷新失败'), 'post-commit warning absent');
-    data.computeChapterDisplayName = originalDisplay; pass('post_commit_refresh_failure_does_not_claim_delete_failed');
+    assert.ok((await text()).includes('注入名称刷新失败'));
+    await shot('volume-deleted-refresh-warning');
+    data.deleteStructure = originalDelete;
+    data.listChapterMetas = originalList;
+    await click('[title="从磁盘刷新章节列表"]');
+    await wait(() => js(() => document.querySelector('[data-chapter-file="chapter-002.md"]')?.textContent.includes('第1章')), 'remaining chapter was not reindexed after retry');
+    await wait(async () => !(await text()).includes('删除已完成，显示名称刷新失败'), 'stale delete warning after successful refresh');
+    pass('post_commit_refresh_failure_does_not_claim_delete_failed');
     await assert.rejects(fs.access(path.join(a.dir, 'chapters/chapter-001.md'))); assert.equal(await data.readChapter(a.dir, 'chapter-002.md'), '保留正文'); await shot('volume-deleted'); pass('volume_delete_commits_files_and_ui');
     await click('[data-volume-id="v3"] button[title="删除卷"]'); await wait(() => js(() => !document.querySelector('[data-volume-id="v3"]')), 'empty volume remains'); pass('empty_volume_delete');
     await click('[data-section-id="s2"] button[title="删除节"]'); await wait(() => js(() => !document.querySelector('[data-section-id="s2"]')), 'section remains'); await assert.rejects(fs.access(path.join(a.dir, 'chapters/chapter-002.md'))); pass('section_delete_commits_files_and_ui');
@@ -140,6 +150,6 @@ async function runStructureSearchUi(win) {
     await fs.writeFile(path.join(out, 'receipt.json'), JSON.stringify({ checks, passed: true, muted: win.webContents.isAudioMuted(), at: new Date().toISOString() }, null, 2));
     console.log(`TEST_SUMMARY ${checks}/${checks} passed, 0 failed`); console.log('TEST_DONE'); return { failed: 0 };
   } catch (e) { await fs.writeFile(path.join(out, 'failure.txt'), e.stack || String(e)); await shot('failure').catch(error => console.error('SCREENSHOT_FAILED', error.message)); throw e; }
-  finally { search.searchNovel = originalSearch; data.deleteStructure = originalDelete; data.computeChapterDisplayName = originalDisplay; }
+  finally { search.searchNovel = originalSearch; data.deleteStructure = originalDelete; data.listChapterMetas = originalList; }
 }
 module.exports = { runStructureSearchUi };

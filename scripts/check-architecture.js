@@ -10,16 +10,19 @@ const projectRoot = path.resolve(__dirname, '..');
 const sourceExtensions = ['.js', '.jsx', '.mjs', '.cjs'];
 const viteExtensions = ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.json'];
 
-function visitSource(source, file, inspect) {
+function visitSource(source, file, inspect, withScope = false) {
   let ast;
   try {
-    ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module', ecmaFeatures: { jsx: true, globalReturn: true } });
+    ast = parse(source, {
+      ecmaVersion: 'latest', sourceType: 'module', ecmaFeatures: { jsx: true, globalReturn: true },
+      range: withScope, loc: withScope, tokens: withScope, comment: withScope,
+    });
   } catch (error) {
     throw new Error(file + ':' + error.lineNumber + ' ' + error.message, { cause: error });
   }
   function visit(node, parent) {
     if (!node) return;
-    inspect(node, parent);
+    inspect(node, parent, ast);
     for (const key of VisitorKeys[node.type] || []) {
       const child = node[key];
       if (Array.isArray(child)) child.forEach(item => visit(item, node));
@@ -29,19 +32,40 @@ function visitSource(source, file, inspect) {
   visit(ast);
 }
 
+// Reuse Espree's tree, including its support for top-level returns in host files.
+// Scope analysis is only needed for possible CommonJS calls.
+function globalIdentifiers(source, ast) {
+  const { Linter, SourceCode } = require('eslint');
+  const linter = new Linter();
+  linter.verify(new SourceCode(source, ast), {}, { allowInlineConfig: false });
+  return new Set(linter.getSourceCode().scopeManager.globalScope.through.map(ref => ref.identifier));
+}
+
+function staticString(node) {
+  return node?.type === 'TemplateLiteral' && !node.expressions.length
+    ? node.quasis[0].value.cooked : node?.value;
+}
+
 function readImports(source, file) {
+  let globals;
   const imports = [];
-  visitSource(source, file, node => {
+  visitSource(source, file, (node, parent, ast) => {
     let specifier;
     if (['ImportDeclaration', 'ExportNamedDeclaration', 'ExportAllDeclaration', 'ImportExpression'].includes(node.type)) {
       specifier = node.source;
-    } else if (node.type === 'CallExpression' && node.callee.type === 'Identifier' && node.callee.name === 'require') {
+    } else if (node.type === 'CallExpression') {
+      const { callee } = node;
+      const direct = callee.type === 'Identifier' && callee.name === 'require';
+      const member = callee.type === 'MemberExpression' && callee.object.name === 'module'
+        && (callee.computed ? staticString(callee.property) : callee.property.name) === 'require';
+      if (!direct && !member) return;
+      globals ??= globalIdentifiers(source, ast);
+      if (!globals.has(direct ? callee : callee.object)) return;
       [specifier] = node.arguments;
     }
-    const name = specifier?.type === 'TemplateLiteral' && !specifier.expressions.length
-      ? specifier.quasis[0].value.cooked : specifier?.value;
+    const name = staticString(specifier);
     if (typeof name === 'string') imports.push({ name, commonjs: node.type === 'CallExpression' });
-  });
+  }, true);
   return imports;
 }
 
@@ -56,7 +80,8 @@ function resolveLocal(file, name, commonjs, root) {
   const full = path.resolve(root, file);
   // Shared domain modules must also load in Node. Vite resolution is renderer-only.
   if (layer(file) === 'renderer' && !commonjs) {
-    const base = name.startsWith('@/') ? path.join(root, 'src', name.slice(2)) : path.resolve(path.dirname(full), name);
+    const local = name.startsWith('@/') ? '/src/' + name.slice(2) : name;
+    const base = local.startsWith('/') ? path.join(root, local) : path.resolve(path.dirname(full), local);
     return [base, ...viteExtensions.map(ext => base + ext), ...viteExtensions.map(ext => path.join(base, 'index' + ext))]
       .find(candidate => fs.statSync(candidate, { throwIfNoEntry: false })?.isFile());
   }
@@ -109,7 +134,11 @@ function buildGraph(directory = projectRoot) {
       continue;
     }
     for (const { name, commonjs } of readImports(source, file)) {
-      if (!name.startsWith('.') && !name.startsWith('@/')) {
+      const vite = owner === 'renderer' && !commonjs;
+      const reference = commonjs ? name : name.split(/[?#]/u, 1)[0];
+      const fromRoot = vite && name.startsWith('/') && (reference.startsWith('/src/')
+        || reference.startsWith('/relay-worker/') || entries.includes(reference.slice(1)));
+      if (!name.startsWith('.') && !name.startsWith('@/') && !fromRoot) {
         const parts = name.split('/');
         const packageName = name.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
         const hostOnly = isBuiltin(name) || name === 'electron' || name.startsWith('electron/');
@@ -128,7 +157,7 @@ function buildGraph(directory = projectRoot) {
         }
         continue;
       }
-      const resolved = resolveLocal(file, name, commonjs, root);
+      const resolved = resolveLocal(file, reference, commonjs, root);
       if (!resolved) {
         violations.push(file + ' → missing ' + name);
         continue;
@@ -141,8 +170,13 @@ function buildGraph(directory = projectRoot) {
         }
         continue;
       }
-      deps.add(dep);
-      if (owner !== layer(dep) && !(layer(dep) === 'domain' && ['renderer', 'host'].includes(owner))) {
+      // Vite embeds the text or a URL. Check the layer without inventing a runtime cycle.
+      const query = name.slice(reference.length).split('#', 1)[0];
+      const asset = vite && /[?&](?:raw|url)(?:&|$)/u.test(query);
+      if (!asset) deps.add(dep);
+      const storeImportsService = file.startsWith('src/main/store/')
+        && /^src\/main\/(?:ipc|lan|mcp|codex-runtime|sync|import)\//u.test(dep);
+      if (storeImportsService || (owner !== layer(dep) && !(layer(dep) === 'domain' && ['renderer', 'host'].includes(owner)))) {
         violations.push(file + ' → ' + dep);
       }
     }

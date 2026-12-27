@@ -3,31 +3,77 @@
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
-const { readJson, writeJson } = require('../store/jsonStore');
+const { writeJson } = require('../store/jsonStore');
+const { novelPaths } = require('../store/paths');
+const { assertContainedFile, readProjectText, readOptionalProjectText, characterFileName, entityFileName } = require('../store/entityIdentity');
 const storage = require('../store/projectTransactions');
-const { commitPlan } = require('./resourcePlan');
+const { commitPlan, conflict } = require('./resourcePlan');
+const validId = id => typeof id === 'string' && /^review-[a-f0-9-]+$/u.test(id);
+const summaryFile = root => path.join(root, '.mana', 'analysis-summary.json');
+function mismatch() {
+  return Object.assign(new Error('review target mismatch'), { code: 'recovery_required' });
+}
 function file(root, id) {
-  if (!/^review-[a-f0-9-]+$/u.test(id)) throw new Error('invalid review id');
+  if (!validId(id)) throw new Error('invalid review id');
   return path.join(root, '.mana', 'reviews', `${id}.json`);
 }
-async function create(root, input) {
-  const review = { ...input, schemaVersion: 2, id: `review-${randomUUID()}`, root: path.resolve(root), state: 'review', decisions: {}, createdAt: new Date().toISOString() };
-  review.fields = require('./reviewOperations').bindFields(review.plan.changes, review.fields);
-  review.plan.id = review.id;
-  await writeJson(file(root, review.id), review);
-  if (review.kind === 'analysis') {
-    for (const prior of await list(root)) if (prior.id !== review.id && prior.kind === 'analysis') {
-      await writeJson(file(root, prior.id), { ...prior, state: 'superseded', supersededBy: review.id });
-    }
-  }
+function parseReview(text, root, id) {
+  const review = JSON.parse(text);
+  if (review?.id !== id || review.plan?.id !== id || ![1, 2].includes(review.schemaVersion)
+    || typeof review.root !== 'string' || !path.isAbsolute(review.root) || storage.canonicalRoot(review.root) !== root
+    || !['review', 'committed', 'cancelled', 'superseded'].includes(review.state)
+    || !Array.isArray(review.plan.changes) || !Array.isArray(review.fields)
+    || !review.decisions || typeof review.decisions !== 'object' || Array.isArray(review.decisions)) throw mismatch();
+  if (review.state === 'committed' ? review.receipt?.planId !== id : review.receipt || review.committedAt) throw mismatch();
+  if (review.state === 'superseded' ? !validId(review.supersededBy) || review.supersededBy === id : review.supersededBy) throw mismatch();
+  if (review.sourceRoot && review.state === 'review') throw mismatch();
   return review;
 }
 async function readReview(root, id) {
-  const review = await readJson(file(root, id), null);
-  if (!review || review.root !== path.resolve(root)) throw new Error('review target mismatch');
-  return review;
+  return parseReview(await readProjectText(root, file(root, id)), root, id);
 }
-async function get(root, id) { return storage.transaction(root, () => readReview(root, id)); }
+async function readSummary(root) {
+  const text = await readOptionalProjectText(root, summaryFile(root));
+  if (text === null) return {};
+  const summary = JSON.parse(text);
+  if (!summary || typeof summary !== 'object' || Array.isArray(summary)
+    || (Object.hasOwn(summary, 'reviewId') && !validId(summary.reviewId))) throw mismatch();
+  return summary;
+}
+// Analysis plans also carry read-only source snapshots for stale checks.
+// Check the proposed bytes at creation and the actual result after decisions.
+function assertAnalysisChanges(root, changes) {
+  const p = novelPaths(root);
+  const relativeToRoot = file => path.relative(root, file).split(path.sep).join('/');
+  const outputs = new Set([p.worldMeta, p.worldLore, p.worldPlaces, p.timelineEvents,
+    p.outlineMaster, p.outlineMain, p.styleMemory].map(relativeToRoot));
+  for (const { relative, before, after } of changes) {
+    if (after === before) continue;
+    if (typeof after !== 'string') throw conflict(relative);
+    if (outputs.has(relative)) continue;
+    const directory = path.posix.dirname(relative);
+    const fileName = directory === relativeToRoot(p.characters) ? characterFileName
+      : directory === relativeToRoot(p.factions) ? entityFileName : null;
+    if (!fileName) throw conflict(relative);
+    for (const value of [before, after]) {
+      if (value !== null && relative !== directory + '/' + fileName(JSON.parse(value).id)) throw conflict(relative);
+    }
+  }
+}
+async function create(root, input) {
+  return storage.transaction(root, async tx => {
+    if (input.kind === 'analysis') assertAnalysisChanges(tx.root, input.plan.changes);
+    const prior = input.kind === 'analysis' ? await pendingReviews(tx.root) : [];
+    const review = { ...input, schemaVersion: 2, id: `review-${randomUUID()}`, root: path.resolve(root), state: 'review', decisions: {}, createdAt: new Date().toISOString() };
+    review.fields = require('./reviewOperations').bindFields(review.plan.changes, review.fields);
+    review.plan.id = review.id;
+    await writeJson(file(tx.root, review.id), review);
+    for (const old of prior) if (old.kind === 'analysis') {
+      await writeJson(file(tx.root, old.id), { ...old, state: 'superseded', supersededBy: review.id });
+    }
+    return review;
+  });
+}
 function timelineSources(event, sources = []) {
   const existing = new Set(sources.map(source => JSON.stringify(source)));
   const expanded = Object.entries(event?._analysisCandidates || {}).filter(([field]) => field !== 'id').flatMap(([, candidates]) => candidates.flatMap(candidate => candidate.sources || []));
@@ -38,27 +84,34 @@ function timelineSources(event, sources = []) {
   })];
 }
 async function presentReview(root, id) {
-  const review = await get(root, id);
+  const review = await storage.transaction(root, tx => readReview(tx.root, id));
   // Older ledgers already contain the checked field sources inside the event
   // candidate. Expose those saved records without rewriting the ledger.
   for (const field of review.fields) if (field.jsonl) for (const candidate of field.candidates) candidate.sources = timelineSources(candidate.value, candidate.sources || []);
   return review;
 }
+async function pendingReviews(root) {
+  const directory = path.join(root, '.mana', 'reviews');
+  const names = await assertContainedFile(root, directory) ? await fs.readdir(directory) : [];
+  const { reviewId } = await readSummary(root);
+  let found = false;
+  const pending = [];
+  for (const name of names.filter(n => n.endsWith('.json'))) {
+    const review = await readReview(root, name.slice(0, -5));
+    if (review.id === reviewId && review.kind === 'analysis') found = true;
+    if (review.state === 'review') pending.push(review);
+  }
+  if (reviewId && !found) throw mismatch();
+  return pending.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
 async function list(root) {
-  return storage.transaction(root, async () => {
-    let names; try { names = await fs.readdir(path.join(root, '.mana', 'reviews')); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
-    const reviews = [];
-    for (const name of names.filter((n) => n.endsWith('.json'))) {
-      const r = await get(root, name.slice(0, -5));
-      if (r.state === 'review') reviews.push(r);
-    }
-    return reviews.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  });
+  return storage.transaction(root, tx => pendingReviews(tx.root));
 }
 function valueAt(object, keys) { return keys.reduce((v, k) => v?.[k], object); }
 async function decide(root, id, decisions) {
-  return storage.transaction(root, async () => {
-    const review = await get(root, id);
+  return storage.transaction(root, async tx => {
+    root = tx.root;
+    const review = await readReview(root, id);
     if (review.state !== 'review') throw new Error(review.state === 'cancelled' ? 'review was cancelled' : 'review is closed');
     for (const [key, choice] of Object.entries(decisions || {})) {
       const field = review.fields.find((f) => f.id === key);
@@ -69,13 +122,16 @@ async function decide(root, id, decisions) {
   });
 }
 async function finish(root, id, approved) {
-  return storage.transaction(root, async () => {
-    const review = await get(root, id);
+  return storage.transaction(root, async tx => {
+    root = tx.root;
+    const review = await readReview(root, id);
     if (review.state === 'committed') return review;
     if (review.state !== 'review') throw new Error(review.state === 'cancelled' ? 'review was cancelled' : 'review is closed');
+    const summary = review.kind === 'analysis' ? await readSummary(root) : null;
+    if (summary?.reviewId && summary.reviewId !== id) throw mismatch();
     if (!approved) {
       review.state = 'cancelled'; await writeJson(file(root, id), review);
-      if (review.kind === 'analysis') { const f = path.join(root, '.mana', 'analysis-summary.json'); const summary = await readJson(f, {}); await writeJson(f, { ...summary, reviewState: 'cancelled', characters: 0, factions: 0, timeline: 0, lore: 0, outline: 0, style: 0 }); }
+      if (summary) await writeJson(summaryFile(root), { ...summary, reviewState: 'cancelled', characters: 0, factions: 0, timeline: 0, lore: 0, outline: 0, style: 0 });
       return review;
     }
     if (review.kind === 'style-regeneration') {
@@ -89,34 +145,54 @@ async function finish(root, id, approved) {
         if (JSON.stringify(current) !== JSON.stringify(review.sourceFiles)) throw Object.assign(new Error('审阅后章节列表已变化，请重新总结'), { code: 'stale_import_review' });
       }
     }
-    if (review.kind === 'regeneration') {
-      for (const source of review.sourceBaselines || []) {
-        if ((await require('./resourcePlan').snapshot(root, source.relative)).beforeHash !== source.beforeHash) throw Object.assign(new Error(`审阅后资源已变化：${source.relative}`), { code: 'stale_import_review' });
-      }
-      const allowed = new Set([...review.files, ...review.plan.changes.map((c) => path.basename(c.relative))]);
-      const current = (await fs.readdir(path.join(root, 'characters'))).filter((n) => n.endsWith('.json') && !n.endsWith('.memory.json'));
-      if (current.some((n) => !allowed.has(n))) throw Object.assign(new Error('审阅期间新增了角色，请重新准备候选'), { code: 'stale_import_review' });
-    }
     if (review.fields.some((f) => !(f.id in review.decisions))) throw Object.assign(new Error('请逐项确认或拒绝所有候选事实'), { code: 'unresolved_facts' });
     const plan = structuredClone(review.plan);
     const rejectedIdentities = new Set(review.fields.filter((f) => f.identity && review.decisions[f.id] === 'reject').map((f) => f.group || f.relative));
     for (const change of plan.changes) if (rejectedIdentities.has(change.group || change.relative)) change.after = change.before;
     require('./reviewOperations').apply(plan, review.fields, review.decisions, rejectedIdentities);
+    // Pending older reviews may bind an ID to another author's file by basename.
+    if (review.kind === 'regeneration' || review.kind === 'enrichment') {
+      const { listCharacterSources, normalizeCharacter } = require('../store/novelData');
+      const current = await listCharacterSources(root);
+      if (review.kind === 'regeneration') {
+        const allowed = new Set([...review.files, ...plan.changes.map(c => path.basename(c.relative))]);
+        const hashes = new Map(Array.from(current.values(), ({ baseline }) => [baseline.relative, baseline.beforeHash]));
+        for (const source of review.sourceBaselines || []) {
+          if (hashes.get(source.relative) !== source.beforeHash) throw conflict(source.relative);
+        }
+        for (const relative of hashes.keys()) if (!allowed.has(path.basename(relative))) throw conflict(relative);
+      }
+      const removals = new Set(plan.changes.filter(c => c.after === null).map(c => c.relative));
+      for (const change of plan.changes) {
+        if (rejectedIdentities.has(change.group)) continue;
+        const owner = current.get(change.group)?.baseline.relative;
+        if (change.after !== null && owner && owner !== change.relative && !removals.has(owner)) throw conflict(change.relative);
+        for (const text of [change.before, change.after]) {
+          if (text !== null && (!change.group || normalizeCharacter(JSON.parse(text), { stored: true })?.id !== change.group)) {
+            throw conflict(change.relative);
+          }
+        }
+      }
+    }
     if (review.kind === 'analysis') {
       const meta = plan.changes.find((c) => c.relative === 'world/meta.json');
       if (meta) {
         const world = JSON.parse(meta.after);
-        if (Array.isArray(world.places)) world.places = world.places.filter(Boolean);
-        meta.after = JSON.stringify(world, null, 2);
         const lore = plan.changes.find((c) => c.relative === 'world/lore.md');
         const places = plan.changes.find((c) => c.relative === 'world/places.json');
         const prior = JSON.parse(meta.before || '{}');
         const loreUnchanged = ['lore', 'timeSetting', 'location', 'society', 'rules'].every((key) => (world[key] || '') === (prior[key] || ''));
-        const placesUnchanged = JSON.stringify(world.places || []) === JSON.stringify(prior.places || []);
+        const document = places && require('../store/novelData').parsePlacesDocument(places.before);
+        const placesApproved = review.fields.some(f => f.relative === meta.relative && f.keys[0] === 'places' && review.decisions[f.id] !== 'reject');
+        if (document && !placesApproved) world.places = document.places;
+        else if (Array.isArray(world.places)) world.places = world.places.filter(Boolean);
+        meta.after = JSON.stringify(world, null, 2);
+        const placesUnchanged = JSON.stringify(world.places ?? []) === JSON.stringify(document?.places ?? prior.places ?? []);
         if ((!lore && !loreUnchanged) || (!places && !placesUnchanged)) throw Object.assign(new Error('世界观审阅缺少正文版本基线，请重新分析后审阅'), { code: 'stale_import_review' });
         if (lore) lore.after = loreUnchanged
           ? lore.before : require('./worldSchema').worldLore(world);
-        if (places) places.after = JSON.stringify({ schemaVersion: 1, places: world.places }, null, 2);
+        if (places) places.after = placesUnchanged
+          ? places.before : JSON.stringify({ ...document, places: world.places }, null, 2);
       }
     }
     for (const c of plan.changes) if (c.after && c.relative.endsWith('.jsonl')) c.after = c.after.split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter(Boolean).map((v) => JSON.stringify(v)).join('\n') + '\n';
@@ -136,7 +212,10 @@ async function finish(root, id, approved) {
     for (const c of plan.changes) {
       if (!c.after || c.after === c.before) continue;
       if (c.relative.endsWith('.json')) {
-        const object = confirmed(JSON.parse(c.after)); object._factReviewId = review.id;
+        const parsed = JSON.parse(c.after);
+        const object = c.relative === 'world/places.json'
+          ? { ...parsed, places: confirmed(parsed.places) } : confirmed(parsed);
+        object._factReviewId = review.id;
         c.after = JSON.stringify(object, null, 2);
       } else if (c.relative.endsWith('.jsonl')) {
         const originals = require('./reviewOperations').parse(c, true);
@@ -148,22 +227,21 @@ async function finish(root, id, approved) {
       }
     }
     // Final bytes are determined only by the persisted decisions and baselines.
+    if (review.kind === 'analysis') assertAnalysisChanges(root, plan.changes);
     review.receipt = await commitPlan(root, plan, async () => {});
     review.state = 'committed'; review.committedAt = new Date().toISOString();
     await writeJson(file(root, id), review);
     if (review.kind === 'analysis') {
-      const summaryFile = path.join(root, '.mana', 'analysis-summary.json');
-      const summary = await readJson(summaryFile, {});
       summary.reviewState = 'committed'; summary.receipt = review.receipt;
       summary.status = summary.domains?.every((d) => d.status === 'complete') ? 'complete' : 'partial';
       const data = require('../store/novelData');
       summary.characters = (await data.listCharacters(root)).length;
       summary.timeline = (await data.listTimeline(root)).length;
-      const world = await data.readWorld(root); summary.lore = world.lore.length;
+      const world = await data.readWorld(root, { fields: ['lore'] }); summary.lore = world.lore.length;
       summary.style = require('./styleProfile').readProfile(await data.readStyleMemory(root)).body.length;
       summary.outline = (await data.readOutlineMaster(root)).length;
       summary.factions = (await fs.readdir(path.join(root, 'factions'))).filter((n) => n.endsWith('.json')).length;
-      await writeJson(summaryFile, summary);
+      await writeJson(summaryFile(root), summary);
     }
     await require('../store/novelData').rebuildCharacterIndex(root);
     return review;

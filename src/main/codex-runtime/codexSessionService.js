@@ -18,7 +18,7 @@ const chatRuns = require('../store/chatRuns');
 const skillsStore = require('../store/skills');
 const novels = require('../store/novels');
 const { paths } = require('../store/paths');
-const { bodyChineseCharacterCount, chineseCharacterCount, listResourceDescriptors, readResource } = require('../mcp/novelResources');
+const { bodyChineseCharacterCount, chineseCharacterCount, listChapterResourceRefs, readResource } = require('../mcp/novelResources');
 const { applyPrepared, prepareChanges } = require('../mcp/mutationService');
 const { CodexProcessManager } = require('./processManager');
 const { createDeepSeekNoReasoningBridge } = require('./deepseekNoReasoningBridge');
@@ -181,7 +181,7 @@ function validateNativeFileChanges(workspaceRoot, value) {
 }
 async function novelBodyCjk(entry) {
   if (!entry) return 0;
-  const refs = (await listResourceDescriptors(entry)).filter((item) => item.kind === 'chapter').map((item) => item.resourceRef);
+  const refs = await listChapterResourceRefs(entry);
   const resources = await Promise.all(refs.map((resourceRef) => readResource(entry, resourceRef).catch(() => null)));
   return resources.filter(Boolean).reduce((sum, resource) => sum + bodyChineseCharacterCount(resource.content), 0);
 }
@@ -1483,8 +1483,9 @@ class CodexSessionService extends EventEmitter {
       return this._rejectNativeApproval(run, itemId, error);
     }
     let candidateReview;
+    const preview = [];
     try {
-      candidateReview=await candidateDelivery.reviewNativeCandidate(this,run,evidence);
+      candidateReview=await candidateDelivery.reviewNativeCandidate(this,run,evidence,{ preview });
       if(candidateReview?.decision==='revise') {
         run.reviewRejectedItems ||= new Set();run.reviewRejectedItems.add(itemId);
         throw contractError('candidate_revision_required：独立候选审查要求修订。'+JSON.stringify({summary:candidateReview.summary,issues:candidateReview.report.issues,reviews:candidateReview.report.reviews}),'candidate_revision_required');
@@ -1528,6 +1529,7 @@ class CodexSessionService extends EventEmitter {
         arguments: {
           reason: params.reason || 'Codex 原生 apply_patch 将修改受控小说镜像；确认后由宿主原子写入真实小说。',
           nativeChanges,
+          ...(preview.length ? { preview } : {}),
           candidateReview,
         },
       });
