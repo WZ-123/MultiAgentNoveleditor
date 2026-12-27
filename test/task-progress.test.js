@@ -93,3 +93,10 @@ test('private run logs stay local and retain redaction of internal reasoning', a
   assert.deepEqual(entries[0].data, { candidates: ['private draft'] });
   assert.deepEqual(entries[1].data, { redacted: true, charCount: 21 });
 });
+
+test('a synchronous IPC failure releases the progress listener', async () => {
+  const { api, ipcRenderer } = await openFrame();
+  ipcRenderer.invoke = () => { throw new Error('frame unavailable'); };
+  assert.throws(() => api.import.resume('run', () => {}), /frame unavailable/);
+  assert.equal(ipcRenderer.listenerCount('mana:task:progress'), 0);
+});
