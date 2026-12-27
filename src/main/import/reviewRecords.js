@@ -4,7 +4,8 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 const { writeJson } = require('../store/jsonStore');
-const { assertContainedFile, readProjectText, readOptionalProjectText } = require('../store/entityIdentity');
+const { novelPaths } = require('../store/paths');
+const { assertContainedFile, readProjectText, readOptionalProjectText, characterFileName, entityFileName } = require('../store/entityIdentity');
 const storage = require('../store/projectTransactions');
 const { commitPlan, conflict } = require('./resourcePlan');
 const validId = id => typeof id === 'string' && /^review-[a-f0-9-]+$/u.test(id);
@@ -39,8 +40,29 @@ async function readSummary(root) {
     || (Object.hasOwn(summary, 'reviewId') && !validId(summary.reviewId))) throw mismatch();
   return summary;
 }
+// Analysis plans also carry read-only source snapshots for stale checks.
+// Check the proposed bytes at creation and the actual result after decisions.
+function assertAnalysisChanges(root, changes) {
+  const p = novelPaths(root);
+  const relativeToRoot = file => path.relative(root, file).split(path.sep).join('/');
+  const outputs = new Set([p.worldMeta, p.worldLore, p.worldPlaces, p.timelineEvents,
+    p.outlineMaster, p.outlineMain, p.styleMemory].map(relativeToRoot));
+  for (const { relative, before, after } of changes) {
+    if (after === before) continue;
+    if (typeof after !== 'string') throw conflict(relative);
+    if (outputs.has(relative)) continue;
+    const directory = path.posix.dirname(relative);
+    const fileName = directory === relativeToRoot(p.characters) ? characterFileName
+      : directory === relativeToRoot(p.factions) ? entityFileName : null;
+    if (!fileName) throw conflict(relative);
+    for (const value of [before, after]) {
+      if (value !== null && relative !== directory + '/' + fileName(JSON.parse(value).id)) throw conflict(relative);
+    }
+  }
+}
 async function create(root, input) {
   return storage.transaction(root, async tx => {
+    if (input.kind === 'analysis') assertAnalysisChanges(tx.root, input.plan.changes);
     const prior = input.kind === 'analysis' ? await pendingReviews(tx.root) : [];
     const review = { ...input, schemaVersion: 2, id: `review-${randomUUID()}`, root: path.resolve(root), state: 'review', decisions: {}, createdAt: new Date().toISOString() };
     review.fields = require('./reviewOperations').bindFields(review.plan.changes, review.fields);
@@ -205,6 +227,7 @@ async function finish(root, id, approved) {
       }
     }
     // Final bytes are determined only by the persisted decisions and baselines.
+    if (review.kind === 'analysis') assertAnalysisChanges(root, plan.changes);
     review.receipt = await commitPlan(root, plan, async () => {});
     review.state = 'committed'; review.committedAt = new Date().toISOString();
     await writeJson(file(root, id), review);

@@ -483,6 +483,53 @@ async function resolveAll(root, reviewId, overrides = {}) {
       await fs.writeFile(file, JSON.stringify({ ...saved, root: target, receipt: { ...saved.receipt, planId: old.id } }));
       await assert.rejects(reviews.get(target, next.id));
     });
+    await test('analysis decisions cannot delete or replace chapter, author hints or other source baselines', async () => {
+      const dir = path.join(root, 'analysis-sources'); ensureNovelLayout(dir);
+      await fs.mkdir(path.join(dir, 'sources'), { recursive: true });
+      const changes = [];
+      for (const relative of ['chapters/chapter-001.md', 'sources/analysis-hints.md', 'sources/reference.json', 'world/lore.md']) {
+        const text = relative.endsWith('.json') ? '{"name":"原始引用"}' : '作者原文';
+        await fs.writeFile(path.join(dir, relative), text);
+        changes.push({ ...await plans.snapshot(dir, relative), after: text });
+      }
+      const input = { kind: 'analysis', fields: [], plan: { changes } };
+      const review = await reviews.create(dir, input);
+      const file = path.join(dir, '.mana/reviews', review.id + '.json');
+      const original = await fs.readFile(file, 'utf8');
+      async function blocked(record) {
+        const serialized = JSON.stringify(record);
+        await fs.writeFile(file, serialized);
+        await assert.rejects(reviews.finish(dir, review.id, true), { code: 'stale_import_review' });
+        assert.equal(await fs.readFile(file, 'utf8'), serialized);
+        for (const change of changes) assert.equal(await fs.readFile(path.join(dir, change.relative), 'utf8'), change.before);
+      }
+      for (const [i, change] of changes.entries()) {
+        const record = JSON.parse(original);
+        for (const after of (change.relative === 'world/lore.md' ? [null] : [null, '{"name":"错误覆盖"}'])) {
+          record.plan.changes[i].after = after;
+          await blocked(record);
+          await assert.rejects(reviews.create(dir, { ...input, plan: record.plan }), { code: 'stale_import_review' });
+        }
+      }
+      const edited = JSON.parse(original);
+      edited.fields = [{ id: 'name', relative: 'sources/reference.json', keys: ['name'], candidates: [{ value: '越权修改' }] }];
+      edited.decisions.name = 0;
+      await blocked(edited);
+      await fs.writeFile(file, original);
+      assert.equal((await reviews.finish(dir, review.id, true)).receipt.written, 0);
+    });
+    await test('analysis output cards must match their registered file identities', async () => {
+      const dir = path.join(root, 'analysis-ids'); ensureNovelLayout(dir);
+      const changes = [];
+      for (const [type, fileName] of [['characters', identity.characterFileName], ['factions', identity.entityFileName]]) {
+        const id = '测试:实体';
+        const change = { ...await plans.snapshot(dir, type + '/' + fileName(id)), after: JSON.stringify({ id, name: '甲' }) };
+        changes.push(change);
+        await assert.rejects(reviews.create(dir, { kind: 'analysis', fields: [], plan: { changes: [{ ...change, after: '{"id":"another"}' }] } }), { code: 'stale_import_review' });
+      }
+      const review = await reviews.create(dir, { kind: 'analysis', fields: [], plan: { changes } });
+      assert.equal((await reviews.finish(dir, review.id, true)).receipt.written, 2);
+    });
     await test('persisted decisions survive a fresh process; unresolved and stale reviews cannot commit', async () => {
       const dir = path.join(root, 'review'); ensureNovelLayout(dir);
       const relative = 'characters/a.json';
