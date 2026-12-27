@@ -6,13 +6,13 @@
 
 const fs = require('node:fs').promises;
 const path = require('node:path');
-const { createNativeCodexProvider } = require('../codex-runtime/nativeProvider');
+const nativeProvider = require('../codex-runtime/nativeProvider');
 const eventBus = require('../events/appEventBus');
 const { boundedProvider, runLimited, assertNotAborted } = require('./asyncTasks');
-const { readJson, writeJson } = require('../store/jsonStore');
-const { assignEntityIds, entityFileName, characterFileName } = require('../store/entityIdentity');
+const { writeJson } = require('../store/jsonStore');
+const { assertContainedFile, assertProjectFile, assignEntityIds, entityFileName, characterFileName } = require('../store/entityIdentity');
 const { normalizeWorld, worldLore } = require('./worldSchema');
-const { snapshot, commitPlan } = require('./resourcePlan');
+const { snapshot, commitPlan, conflict } = require('./resourcePlan');
 const storage = require('../store/projectTransactions');
 const { contentHashExact } = require('../store/resourceIdentity');
 const { attachEvidence } = require('./nativeAnalysis');
@@ -35,55 +35,60 @@ async function _runAnalysis({ provider, tier, task, source, abortSignal, onRound
   return require('./nativeAnalysis').analyze({ provider, tier, task, instruction: TASK_PROMPTS[task.id], source, abortSignal, onRound, draftText, reviewFeedback });
 }
 
+async function readAnalysisRecord(root, relative) {
+  const { before } = await snapshot(root, relative);
+  if (before === null) return null;
+  const value = JSON.parse(before);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`分析记录损坏：${relative}`);
+  return value;
+}
+
 async function startAnalyses(stagingDir, options = {}) {
   const abortSignal = options.abortSignal;
-  const priorPlan = await readJson(path.join(stagingDir, '.mana', 'analysis-commit.json'), null);
-  const priorSummary = await readJson(path.join(stagingDir, '.mana', 'analysis-summary.json'), null);
+  assertNotAborted(abortSignal);
+  const priorPlan = await readAnalysisRecord(stagingDir, '.mana/analysis-commit.json');
+  const priorSummary = await readAnalysisRecord(stagingDir, '.mana/analysis-summary.json');
   if (priorPlan && priorSummary && !options.restart) {
     _pending.set(stagingDir, { recoveryPlan: priorPlan, recoverySummary: priorSummary, abortSignal });
     return { runIds: [], taskIds: [], recovered: true, chunkCount: priorSummary.chunkCount };
   }
-  // Read all chapter content
   const chaptersDir = path.join(stagingDir, 'chapters');
-  let fullText = '';
+  await assertContainedFile(stagingDir, chaptersDir);
   const sourceBaselines = [];
-  try {
-    const files = await fs.readdir(chaptersDir);
-    for (const f of files.sort()) {
-      if (!f.endsWith('.md')) continue;
-      const content = await fs.readFile(path.join(chaptersDir, f), 'utf8');
-      sourceBaselines.push({ relative: `chapters/${f}`, before: content, beforeHash: contentHashExact(content), after: content });
-      fullText += `\n\n【来源章节：${f}】\n${content}`;
-    }
-  } catch (err) {
-    throw new Error('读取章节文件失败: ' + err.message);
+  let fullText = '';
+  for (const file of (await fs.readdir(chaptersDir)).sort()) {
+    if (!file.endsWith('.md')) continue;
+    assertNotAborted(abortSignal);
+    const chapter = await snapshot(stagingDir, `chapters/${file}`);
+    if (chapter.before === null) throw conflict(chapter.relative);
+    sourceBaselines.push({ ...chapter, after: chapter.before });
+    fullText += `\n\n【来源章节：${file}】\n${chapter.before}`;
   }
-  if (!fullText.trim()) return { runIds: [], taskIds: [] };
-  let sourceHints = '';
-  try {
-    sourceHints = await fs.readFile(path.join(stagingDir, 'sources', 'analysis-hints.md'), 'utf8');
-    sourceBaselines.push({ relative: 'sources/analysis-hints.md', before: sourceHints, beforeHash: contentHashExact(sourceHints), after: sourceHints });
-
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    sourceHints = '';
-  }
-
-  const resolved = await createNativeCodexProvider();
-  const provider = boundedProvider(resolved.provider, options.concurrency);
-  const { tier } = resolved;
-  const analysisSource = sourceHints ? `【用户设定与导入线索】\n${sourceHints}\n\n【小说正文】\n${fullText}` : fullText;
+  if (!fullText) return { runIds: [], taskIds: [] };
+  const hints = await snapshot(stagingDir, 'sources/analysis-hints.md');
+  if (hints.before !== null) sourceBaselines.push({ ...hints, after: hints.before });
+  const analysisSource = hints.before ? `【用户设定与导入线索】\n${hints.before}\n\n【小说正文】\n${fullText}` : fullText;
   const sourceFile = `.mana/analysis-sources/${contentHashExact(analysisSource)}.txt`;
-  await storage.writeFile(path.join(stagingDir, sourceFile), analysisSource);
-  await storage.writeFile(path.join(stagingDir, '.mana', 'analysis-source.txt'), analysisSource);
-  const runIds = TASK_DEFS.map(task => `import-${task.id}-${Date.now().toString(36)}`);
-  const taskIds = TASK_DEFS.map(task => task.id);
-  const checkpointFile = path.join(stagingDir, '.mana', 'analysis-progress.json');
-  const fingerprint = contentHashExact(JSON.stringify({ source: analysisSource, prompts: TASK_PROMPTS, protocol: require('./nativeAnalysis').PROTOCOL }));
-  const saved = await readJson(checkpointFile, null);
-  const compatibleVersion=[16,17,18,19].find(version=>{const protocol={...require('./nativeAnalysis').PROTOCOL,version};if(version===16)delete protocol.characterCompleteness;return saved?.fingerprint===contentHashExact(JSON.stringify({source:analysisSource,prompts:TASK_PROMPTS,protocol}));});
-  const compatible=Boolean(compatibleVersion);
-  const checkpoint = saved?.fingerprint === fingerprint || compatible ? {...saved,fingerprint} : { fingerprint, domains: {}, rounds: {}, schemaVersion: 5 };
+  const checkpointFile = '.mana/analysis-progress.json';
+  const saved = await readAnalysisRecord(stagingDir, checkpointFile);
+  const { PROTOCOL } = require('./nativeAnalysis');
+  const fingerprintFor = protocol => contentHashExact(JSON.stringify({ source: analysisSource, prompts: TASK_PROMPTS, protocol }));
+  const fingerprint = fingerprintFor(PROTOCOL);
+  let compatibleVersion;
+  if (saved && saved.fingerprint !== fingerprint) {
+    compatibleVersion = [16, 17, 18, 19].find(version => {
+      const protocol = { ...PROTOCOL, version };
+      if (version === 16) delete protocol.characterCompleteness;
+      return saved.fingerprint === fingerprintFor(protocol);
+    });
+  }
+  const compatible = Boolean(compatibleVersion);
+  const checkpoint = saved?.fingerprint === fingerprint || compatible ? { ...saved, fingerprint } : { fingerprint, domains: {}, rounds: {}, schemaVersion: 5 };
+  if (![checkpoint.domains, checkpoint.rounds].every(value => value && typeof value === 'object' && !Array.isArray(value))
+      || Object.entries(checkpoint.domains).some(([id, result]) => result?.taskId !== id)
+      || Object.values(checkpoint.rounds).some(rounds => !Array.isArray(rounds))) {
+    throw new Error('分析检查点与任务不匹配');
+  }
   const forced=options.forceDomains||[];
   if(!Array.isArray(forced)||forced.some(id=>!TASK_DEFS.some(task=>task.id===id)))throw new Error('无效的重分析类别');
   if(options.reviewFeedback!==undefined&&(typeof options.reviewFeedback!=='string'||options.reviewFeedback.length>4000))throw new Error('无效的核对问题');
@@ -96,9 +101,21 @@ async function startAnalyses(stagingDir, options = {}) {
     delete checkpoint.domains[id];delete checkpoint.rounds[id];
   }
   if(compatible)checkpoint.protocolMigration={from:compatibleVersion,to:20,reusedDomains:Object.keys(checkpoint.domains),invalidatedDomains:['characters']};
+  const source = await snapshot(stagingDir, sourceFile);
+  if (source.before !== null && source.before !== analysisSource) throw conflict(sourceFile);
+  const legacySource = await snapshot(stagingDir, '.mana/analysis-source.txt');
+  await assertProjectFile(stagingDir, path.join(stagingDir, '.mana', 'analysis-results.json'));
+  assertNotAborted(abortSignal);
+  const { provider: native, tier } = await nativeProvider.createNativeCodexProvider();
+  const provider = boundedProvider(native, options.concurrency);
+  assertNotAborted(abortSignal);
+  if (source.before === null) await storage.writeFile(path.join(stagingDir, sourceFile), analysisSource);
+  if (legacySource.before !== analysisSource) await storage.writeFile(path.join(stagingDir, legacySource.relative), analysisSource);
+  const runIds = TASK_DEFS.map(task => `import-${task.id}-${Date.now().toString(36)}`);
+  const taskIds = TASK_DEFS.map(task => task.id);
   // Serialize checkpoints even though independent domain conversations run concurrently.
   let saving = Promise.resolve();
-  const persist = () => { const copy = structuredClone(checkpoint); saving = saving.then(() => writeJson(checkpointFile, copy)); return saving; };
+  const persist = () => { const copy = structuredClone(checkpoint); saving = saving.then(() => writeJson(path.join(stagingDir, checkpointFile), copy)); return saving; };
   const promise = runLimited(TASK_DEFS.map((task, index) => async () => {
     const cached = checkpoint.domains[task.id];
     if (cached && parseTaskResult(cached).status === 'complete') {
@@ -324,7 +341,7 @@ function _parseJson(raw) {
 
 async function extractCharacters(text, { existingCharacters = [] } = {}) {
   if (!text || text.length < 50) throw new Error('小说正文不足，无法安全重新生成角色');
-  const { provider, tier } = await createNativeCodexProvider();
+  const { provider, tier } = await nativeProvider.createNativeCodexProvider();
   const source = existingCharacters.length ? `${text}\n\n【当前已保存角色资料；用于身份对应，保留作者限制、有效资料及原有依据】\n${JSON.stringify(existingCharacters, null, 2)}` : text;
   const response = await _runAnalysis({ provider, tier, task: TASK_DEFS.find(task => task.id === 'characters'), source });
   const parsed = parseTaskResult(response);

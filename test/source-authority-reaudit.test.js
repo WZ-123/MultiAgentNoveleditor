@@ -66,6 +66,46 @@ function analysisValue(request,world={}) {
    assert.deepEqual((await data.readCharacterMemory(entry.dir,'a')).factsKnown,[{id:'own',summary:'自己的事实'}]);
    assert.deepEqual((await data.readCharacterMemory(entry.dir,'b')).factsKnown,[]);
   });
+  await test('invalid analysis inputs stop before provider creation or checkpoint changes', async () => {
+   const provider = require('../src/main/codex-runtime/nativeProvider');
+   const create = provider.createNativeCodexProvider;
+   let calls = 0;
+   provider.createNativeCodexProvider = async () => { calls++; throw new Error('unexpected provider creation'); };
+   try {
+    const analyzer = require('../src/main/import/analysisJobs');
+    const dir = path.join(root, 'analysis-inputs');
+    for (const sub of ['chapters', 'sources', '.mana']) await fs.mkdir(path.join(dir, sub), { recursive: true });
+    const chapter = 'chapters/chapter-001.md';
+    const original = '起始正文';
+    await fs.writeFile(path.join(dir, chapter), original);
+    const outside = path.join(root, 'outside.json');
+    const payload = Buffer.from('{"note":"外书"}');
+    await fs.writeFile(outside, payload);
+    const invalid = Buffer.concat([Buffer.from('{"note":"'), Buffer.from([255]), Buffer.from('"}')]);
+    const failures = [];
+    for (const rel of [chapter, 'sources/analysis-hints.md', '.mana/analysis-progress.json', '.mana/analysis-summary.json', '.mana/analysis-commit.json']) {
+     const target = path.join(dir, rel);
+     if (rel === chapter) await fs.unlink(target);
+     for (const [kind, link] of [['hard', fs.link], ['symbolic', fs.symlink], ['invalid', null]]) {
+      if (link) await link(outside, target);
+      else await fs.writeFile(target, invalid);
+      const error = await analyzer.startAnalyses(dir).then(() => null, e => e);
+      if (error?.code !== (link ? 'invalid_resource_name' : 'invalid_utf8_resource')) failures.push([rel, kind, error?.message]);
+      assert.deepEqual(await fs.readFile(target), link ? payload : invalid);
+      await fs.unlink(target);
+     }
+     if (rel === chapter) await fs.writeFile(target, original);
+    }
+    assert.deepEqual(failures, []);
+    const signal = AbortSignal.abort(new Error('cancelled by caller'));
+    await assert.rejects(analyzer.startAnalyses(dir, { abortSignal: signal }), /cancelled by caller/);
+    assert.equal(calls, 0);
+    assert.deepEqual(await fs.readdir(path.join(dir, '.mana')), []);
+    assert.deepEqual(await fs.readFile(outside), payload);
+   } finally {
+    provider.createNativeCodexProvider = create;
+   }
+  });
   await test('an unreadable complete opinion source stops analysis without a producer call or success checkpoint',async()=>{
    const dir=path.join(root,'unreadable');await fs.mkdir(path.join(dir,'chapters'),{recursive:true});await fs.mkdir(path.join(dir,'sources'));
    await fs.writeFile(path.join(dir,'chapters','chapter-001.md'),'正文');
