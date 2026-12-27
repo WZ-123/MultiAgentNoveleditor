@@ -171,11 +171,55 @@ function legacyCapabilities(model = {}) {
     verbosityLevels: caps.verbosityLevels || [],
   };
 }
+const MISSING_CONFIG = Symbol('missing model config');
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+function integerField(value) {
+  return typeof value === 'string' && /^\d+$/u.test(value.trim()) ? Number(value) : value;
+}
+function checkRecords(items) {
+  if (!Array.isArray(items) || !items.every(item => isRecord(item) && typeof item.id === 'string' && item.id.trim())) {
+    throw new Error('模型配置中的记录列表或 ID 格式无效');
+  }
+}
+async function readConfigFile() {
+  const raw = await readJson(filePath(), MISSING_CONFIG);
+  if (raw === MISSING_CONFIG) return { raw: null, version: null };
+  if (!isRecord(raw)) throw new Error('模型配置必须是 JSON 对象');
+  const version = integerField(raw.schemaVersion);
+  if (typeof version === 'number' && version > SCHEMA_VERSION) throw new Error('模型配置版本高于当前应用支持的版本');
+  if ([undefined, 3, 4].includes(version)) {
+    if (!Array.isArray(raw.providers) || 'credentials' in raw || 'connections' in raw || 'setupOperations' in raw) {
+      throw new Error('模型配置中的旧版服务商列表格式无效');
+    }
+  } else if (![6, 7, 8, SCHEMA_VERSION].includes(version)) {
+    throw new Error('不支持的模型配置版本');
+  } else {
+    if ('providers' in raw) throw new Error('模型配置混用了旧版服务商和新版连接格式');
+    for (const key of ['credentials', 'connections', 'setupOperations']) {
+      if (key in raw) checkRecords(raw[key]);
+    }
+    for (const connection of raw.connections || []) {
+      if ('models' in connection) checkRecords(connection.models);
+    }
+    if (raw.activeSelection != null && (!isRecord(raw.activeSelection) || !raw.activeSelection.connectionId || !raw.activeSelection.modelId)) {
+      throw new Error('模型配置中的激活选择格式无效');
+    }
+    const revision = integerField(raw.revision);
+    if ('revision' in raw && (!Number.isSafeInteger(revision) || revision < 0)) throw new Error('模型配置修订号无效');
+  }
+  return { raw, version };
+}
+
 function migrateProviderState(raw) {
   const credentials = [];
   const bySecretRef = new Map();
   const connections = [];
-  for (const provider of Array.isArray(raw?.providers) ? raw.providers : []) {
+  for (const provider of raw.providers) {
+    if (!isRecord(provider) || ('models' in provider && !Array.isArray(provider.models))) {
+      throw new Error('旧版服务商或模型列表格式无效');
+    }
     const secretRef = String(provider?.secretRef || provider?.auth?.secretRef || `provider:${provider?.id || crypto.randomUUID()}:api-key`);
     let credential = bySecretRef.get(secretRef);
     if (!credential) {
@@ -185,7 +229,9 @@ function migrateProviderState(raw) {
     }
     const legacyHeader = provider?.auth?.headerName || (provider?.adapterId === 'anthropic-messages' ? 'x-api-key' : '');
     const auth = legacyHeader && legacyHeader.toLowerCase() !== 'authorization' ? { mode: 'header', headerName: legacyHeader } : { mode: 'bearer' };
-    const models = (Array.isArray(provider?.models) ? provider.models : []).map((model) => typeof model === 'string' ? { id: model, name: model } : model).filter((model) => model?.id).map((model) => {
+    const models = (provider.models || []).map(item => {
+      const model = typeof item === 'string' ? { id: item, name: item } : item;
+      if (!isRecord(model)) throw new Error('旧版模型记录格式无效');
       const capabilities = legacyCapabilities(model);
       return normalizeModel({ id: model.id, name: model.name, capabilities, fieldSources: Object.fromEntries(Object.keys(capabilities).map((key) => [key, 'legacy'])), verification: { responses: 'unknown', tools: 'unknown' }, source: 'legacy' }, 'legacy');
     });
@@ -204,9 +250,9 @@ function migrateProviderState(raw) {
   }
   return validateState({ credentials, connections, activeSelection: null, revision: 1 });
 }
-async function backupLegacyState(raw) {
+async function backupLegacyState(raw, version) {
   const dir = path.join(paths().root, 'migration-backups', 'responses-connections-v1');
-  const file = path.join(dir, raw?.schemaVersion === 7 ? 'model-config-pre-v8.json' : raw?.schemaVersion === 6 ? 'model-config-pre-v7.json' : 'model-config-pre-v6.json');
+  const file = path.join(dir, version === 7 ? 'model-config-pre-v8.json' : version === 6 ? 'model-config-pre-v7.json' : 'model-config-pre-v6.json');
   await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
   try { await fsp.access(file); } catch { await writeJson(file, raw, { mode: 0o600 }); }
 }
@@ -219,23 +265,19 @@ function legacyRecoveryPaths() {
   };
 }
 async function legacyProvidersForRecovery(raw) {
-  if (raw?.schemaVersion !== SCHEMA_VERSION || raw.credentials?.length || raw.connections?.length) return null;
+  if (raw.credentials.length || raw.connections.length || raw.setupOperations.length) return null;
   const recovery = legacyRecoveryPaths();
   if (await readJson(recovery.receipt, null)) return null;
   const legacyFile = path.join(paths().root, 'providers.json');
   const legacy = await readJson(legacyFile, null);
   return Array.isArray(legacy?.providers) && legacy.providers.length ? legacy : null;
 }
-async function recoverLegacyProvidersFromEmptyV6(raw) {
-  const legacy = await legacyProvidersForRecovery(raw);
-  if (!legacy) return null;
+async function recoverLegacyProviders(legacy, recovered) {
   const recovery = legacyRecoveryPaths();
   await fsp.mkdir(recovery.dir, { recursive: true, mode: 0o700 });
   try { await fsp.access(recovery.providersBackup); }
   catch { await writeJson(recovery.providersBackup, legacy, { mode: 0o600 }); }
   const secretMigration = await secrets.migratePlainRecords();
-  const recovered = migrateProviderState(legacy);
-  recovered.revision = Math.max(Number(raw.revision) || 0, 0) + 1;
   await writeJson(filePath(), recovered, { mode: 0o600 });
   await writeJson(recovery.receipt, {
     schemaVersion: 1,
@@ -249,27 +291,45 @@ async function recoverLegacyProvidersFromEmptyV6(raw) {
   }, { mode: 0o600 });
   return recovered;
 }
-async function migrate(raw) {
-  if (raw?.schemaVersion === SCHEMA_VERSION) return validateState(raw);
-  if (raw && typeof raw === 'object') await backupLegacyState(raw);
-  await secrets.migratePlainRecords().catch(() => ({ migrated: 0 }));
-  const state = raw?.schemaVersion === 8 ? validateState(raw) : [6, 7].includes(raw?.schemaVersion)
-    ? validateState({ ...raw, connections: (raw.connections || []).map((connection) => ({ ...connection, kind: connection.kind || 'api', models: (connection.models || []).map((model) => ({ ...model, verification: { ...model.verification, byEffort: { [raw.activeSelection?.connectionId === connection.id && raw.activeSelection?.modelId === model.id ? raw.activeSelection.reasoningEffort || 'default' : 'default']: { responses: model.verification?.responses || 'unknown', tools: model.verification?.tools || 'unknown', verifiedAt: model.verification?.verifiedAt || null } } } })) })) })
-    : migrateProviderState(raw || {});
-  await writeJson(filePath(), state, { mode: 0o600 });
-  return await recoverLegacyProvidersFromEmptyV6(state) || state;
+function prepareState(raw, version) {
+  if (!raw) return { ...defaultState(), revision: 1 };
+  if (version === undefined || version < 6) return migrateProviderState(raw);
+  const state = { ...raw, revision: integerField(raw.revision) };
+  if (version === 6 || version === 7) {
+    const active = raw.activeSelection;
+    state.connections = (raw.connections || []).map(connection => ({
+      ...connection,
+      models: (connection.models || []).map(model => {
+        const verification = model.verification || {};
+        const effort = active?.connectionId === connection.id && active?.modelId === model.id
+          ? active.reasoningEffort || 'default' : 'default';
+        const result = { responses: verification.responses || 'unknown', tools: verification.tools || 'unknown', verifiedAt: verification.verifiedAt || null };
+        return { ...model, verification: { ...verification, byEffort: { [effort]: result } } };
+      }),
+    }));
+  }
+  return validateState(state);
 }
 async function loadForWrite() {
-  const raw = await readJson(filePath(), null);
-  if (raw?.schemaVersion === SCHEMA_VERSION) {
-    const recovered = await recoverLegacyProvidersFromEmptyV6(raw);
-    return recovered || validateState(raw);
+  const { raw, version } = await readConfigFile();
+  // Finish validation before creating backups, migrating secrets or replacing the file.
+  const state = prepareState(raw, version);
+  const legacy = await legacyProvidersForRecovery(state);
+  const recovered = legacy && migrateProviderState(legacy);
+  if (raw && version !== SCHEMA_VERSION) await backupLegacyState(raw, version);
+  if (recovered) return recoverLegacyProviders(legacy, { ...recovered, revision: state.revision + 1 });
+  if (version !== SCHEMA_VERSION) {
+    await secrets.migratePlainRecords().catch(() => ({ migrated: 0 }));
+    await writeJson(filePath(), state, { mode: 0o600 });
   }
-  return migrate(raw);
+  return state;
 }
 async function load() {
-  const raw = await readJson(filePath(), null);
-  if (raw?.schemaVersion === SCHEMA_VERSION && !await legacyProvidersForRecovery(raw)) return validateState(raw);
+  const { raw, version } = await readConfigFile();
+  if (version === SCHEMA_VERSION) {
+    const state = prepareState(raw, version);
+    if (!await legacyProvidersForRecovery(state)) return state;
+  }
   // Migration and legacy recovery can write. Re-read inside the same queue as
   // edits so that a late reader cannot publish a superseded snapshot.
   return writeQueue.run(loadForWrite);

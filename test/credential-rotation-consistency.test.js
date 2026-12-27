@@ -11,7 +11,7 @@ function fixture() {
   const disk = { config: copy(state), secrets: { schemaVersion: 2, records: { 'ref-a': { plain: true, value: 'FAKE-OLD', revision: 1 } } } };
   let hook = async () => {};
   let afterHook = async () => {};
-  const json = { readJson: async (p, fallback) => copy(disk[p] ?? fallback), writeJson: async (p, value) => { await hook(p, value); disk[p] = copy(value); await afterHook(p, value); } };
+  const json = { readJson: async (p, fallback) => Object.hasOwn(disk, p) ? copy(disk[p]) : fallback, writeJson: async (p, value) => { await hook(p, value); disk[p] = copy(value); await afterHook(p, value); } };
   const mocks = { 'node:fs/promises': { mkdir: async () => {}, chmod: async () => {} }, './paths': { paths: () => ({ secrets: 'secrets', root: '/fixture', modelConfig: 'config' }) }, '../store/paths': { paths: () => ({ secrets: 'secrets', root: '/fixture', modelConfig: 'config' }) }, './jsonStore': json, '../store/jsonStore': json };
   function moduleAt(file, extra = {}) { const mod = { exports: {} }; vm.runInNewContext(fs.readFileSync(file, 'utf8'), { require: id => Object.hasOwn(extra, id) ? extra[id] : Object.hasOwn(mocks, id) ? mocks[id] : require(require.resolve(id, { paths: [path.dirname(file)] })), module: mod, exports: mod.exports, process, URL, setTimeout, clearTimeout }, { filename: file }); return mod.exports; }
   const secrets = moduleAt(process.env.MANA_ROTATION_BASELINE ? path.join(process.env.MANA_ROTATION_BASELINE, 'secrets.js') : path.join(root, 'src/main/store/secrets.js'));
@@ -24,7 +24,8 @@ async function run() {
   // A read that creates, upgrades or recovers an empty configuration is a writer.
   for (const initial of [null, { schemaVersion: 7, revision: 3 }, { schemaVersion: 9, revision: 3 }]) {
     const f = fixture(), entered = gate(), resume = gate();
-    f.disk.config = initial;
+    if (initial === null) delete f.disk.config;
+    else f.disk.config = initial;
     if (initial?.schemaVersion === 9) {
       f.disk['/fixture/providers.json'] = { providers: [{ id: 'legacy', baseUrl: 'https://legacy.invalid', models: ['old'] }] };
     }

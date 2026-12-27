@@ -7,6 +7,97 @@ const path = require('node:path');
 const { discoveryPreview } = require('../src/main/modelConfig/providerTemplates');
 const { discoverConnection, normalizeDiscoveredModel } = require('../src/main/modelConfig/connectionDiscovery');
 
+async function checkConfigBoundary(root, config) {
+  const dir = process.env.MANA_USER_DATA_ROOT = path.join(root, 'invalid-config');
+  await fsp.mkdir(dir);
+  const file = path.join(dir, 'model-config.json');
+  const secretsFile = path.join(dir, 'secrets.json');
+  const providersFile = path.join(dir, 'providers.json');
+  const secrets = JSON.stringify({ schemaVersion: 2, records: { fixture: { plain: true, value: 'fixture-only' } } });
+  await fsp.writeFile(secretsFile, secrets);
+  const provider = { id: 'old', baseUrl: 'https://old.invalid/v1', models: ['old-model'] };
+  await fsp.writeFile(providersFile, JSON.stringify({ providers: [provider] }));
+
+  const current = {
+    schemaVersion: 9, revision: 22, credentials: [{ id: 'keep' }],
+    connections: [{ id: 'current', credentialId: 'keep', baseUrl: 'https://fixture.invalid/v1', models: [{ id: 'one' }] }],
+    activeSelection: { connectionId: 'current', modelId: 'one' },
+    setupOperations: [{ id: 'pending', status: 'failed' }],
+  };
+  const invalid = [
+    null, [], false, 'text', {}, { providers: {} }, { providers: [null] },
+    { schemaVersion: 10, revision: 99, futureOnly: 'preserve' }, { ...current, schemaVersion: '10' },
+    { ...current, schemaVersion: 'bad' }, { ...current, schemaVersion: [9] },
+    { ...current, schemaVersion: 4, providers: [] }, { schemaVersion: 4, providers: [{ ...provider, models: {} }] },
+    { schemaVersion: 9, credentials: {}, connections: [] }, { ...current, credentials: [null] },
+    { ...current, connections: 'bad' }, { ...current, setupOperations: {} },
+    { schemaVersion: 9, credentials: [{}] }, { schemaVersion: 9, providers: [provider] },
+    { ...current, revision: -1 }, { ...current, activeSelection: [] },
+    { ...current, schemaVersion: 6, connections: [null] },
+    { ...current, schemaVersion: '7', connections: [{ ...current.connections[0], models: {} }] },
+    { ...current, schemaVersion: 8, connections: [{ ...current.connections[0], baseUrl: 'broken' }] },
+  ];
+  const readersAndWriters = [
+    () => config.load(), () => config.publicSnapshot(),
+    () => config.saveCredential({ id: 'attempt', apiKey: 'synthetic-only' }),
+    () => config.deleteConnection('current', null),
+  ];
+  for (const value of invalid) {
+    const bytes = JSON.stringify(value) + '\n';
+    await fsp.writeFile(file, bytes);
+    for (const invoke of readersAndWriters) {
+      await assert.rejects(invoke);
+      assert.equal(await fsp.readFile(file, 'utf8'), bytes);
+      assert.equal(await fsp.readFile(secretsFile, 'utf8'), secrets);
+      await assert.rejects(fsp.stat(path.join(dir, 'migration-backups')), { code: 'ENOENT' });
+    }
+  }
+  await fsp.writeFile(file, '{');
+  await assert.rejects(config.publicSnapshot(), SyntaxError);
+  assert.equal(await fsp.readFile(file, 'utf8'), '{');
+
+  const empty = JSON.stringify({ schemaVersion: '9', revision: 12, credentials: [], connections: [] });
+  await fsp.writeFile(file, empty);
+  await fsp.writeFile(providersFile, JSON.stringify({ providers: [{ ...provider, baseUrl: 'broken' }] }));
+  await assert.rejects(config.load());
+  assert.equal(await fsp.readFile(file, 'utf8'), empty);
+  assert.equal(await fsp.readFile(secretsFile, 'utf8'), secrets);
+  await assert.rejects(fsp.stat(path.join(dir, 'migration-backups')), { code: 'ENOENT' });
+  await fsp.writeFile(providersFile, JSON.stringify({ providers: [provider] }));
+  const restored = await config.load();
+  assert.equal(restored.revision, 13);
+  assert.equal(restored.connections[0].models[0].id, 'old-model');
+
+  const fresh = process.env.MANA_USER_DATA_ROOT = path.join(root, 'fresh');
+  await fsp.mkdir(fresh);
+  const initial = await config.load();
+  assert.equal(initial.revision, 1);
+  assert.deepEqual(initial.credentials, []);
+  assert.deepEqual(JSON.parse(await fsp.readFile(path.join(fresh, 'model-config.json'), 'utf8')), initial);
+
+  for (const schemaVersion of [undefined, '3', '4', '6', '7', '8', '9']) {
+    const folder = process.env.MANA_USER_DATA_ROOT = path.join(root, 'version-' + schemaVersion);
+    await fsp.mkdir(folder);
+    const source = schemaVersion === undefined || Number(schemaVersion) < 6
+      ? { schemaVersion, providers: [provider] } : { ...current, schemaVersion, revision: '22' };
+    const input = JSON.stringify(source);
+    const target = path.join(folder, 'model-config.json');
+    await fsp.writeFile(target, input);
+    const snapshot = await config.publicSnapshot();
+    assert.equal(snapshot.schemaVersion, 9);
+    assert.equal(snapshot.connections[0].models[0].id, source.providers ? 'old-model' : 'one');
+    if (source.providers) continue;
+    assert.equal(snapshot.revision, 22);
+    assert.equal(snapshot.activeSelection.modelId, 'one');
+    assert.deepEqual(snapshot.setupOperations, current.setupOperations);
+    if (schemaVersion === '9') assert.equal(await fsp.readFile(target, 'utf8'), input);
+    const updated = await config.saveCredential({ id: 'keep', name: 'renamed' }, 22);
+    assert.equal(updated.revision, 23);
+    assert.deepEqual(JSON.parse(await fsp.readFile(target, 'utf8')), updated);
+    assert.equal(updated.connections[0].models[0].id, 'one');
+  }
+}
+
 async function run() {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'mana-model-v6-'));
   process.env.MANA_USER_DATA_ROOT = root;
@@ -140,6 +231,7 @@ async function run() {
     assert.equal(upgraded.schemaVersion, 9);
     assert.equal(upgraded.connections[0].kind, 'api');
     assert.deepEqual(JSON.parse(await fsp.readFile(path.join(v6Root, 'migration-backups', 'responses-connections-v1', 'model-config-pre-v7.json'), 'utf8')), v6);
+    await checkConfigBoundary(root, modelConfig);
     console.log('model-config-v6: ok');
   } finally {
     await fsp.rm(root, { recursive: true, force: true });
