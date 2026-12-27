@@ -3,19 +3,19 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const Module = require('node:module');
 const { EventEmitter } = require('node:events');
-const { test } = require('node:test');
 const remote = require('../src/main/lan/remoteServer');
 const ipc = require('../src/main/lan/ipcBridge');
 const clientEvents = require('../src/main/events/clientEvents');
 const fs = require('node:fs');
 
-test('desktop and browser bridges share their public surface and import wire semantics', async () => {
+function createBridges() {
+  const transport = { status: 200, reply: { ok: true, value: null } };
   let desktop;
   const desktopCalls = [];
   const ipcRenderer = new EventEmitter();
   ipcRenderer.invoke = async (channel, payload) => {
     desktopCalls.push(JSON.parse(JSON.stringify({ channel, payload })));
-    return reply;
+    return transport.reply;
   };
   const preload = vm.compileFunction(fs.readFileSync(require.resolve('../preload.js'), 'utf8'),
     ['module', 'process', 'require'], { parsingContext: vm.createContext({}) });
@@ -28,28 +28,45 @@ test('desktop and browser bridges share their public surface and import wire sem
   });
   const browserCalls = [];
   const browserWindow = {};
-  let status = 200;
-  let reply = { ok: true, value: null };
-  let source;
   const script = remote._debug.bridgeScript();
   assert.doesNotMatch(script, /\b(?:require|eval|ipcRenderer|contextBridge|module|process)\b/);
   vm.runInNewContext(script, {
     window: browserWindow,
     EventSource: class {
-      constructor() { source = this; }
+      constructor() { transport.source = this; }
       close() { this.closed = true; }
     },
     fetch: async (url, init) => {
       browserCalls.push(JSON.parse(init.body));
       return {
-        ok: status === 200,
-        status,
+        ok: transport.status === 200,
+        status: transport.status,
         headers: { get: () => null },
-        json: async () => reply,
+        json: async () => transport.reply,
       };
     },
   });
-  const browser = browserWindow.mana;
+  return { desktop, browser: browserWindow.mana, desktopCalls, browserCalls, browserWindow, ipcRenderer, transport };
+}
+
+async function assertStartTurnBridges() {
+  const { desktop, browser, desktopCalls, browserCalls, transport } = createBridges();
+  const payload = Object.freeze({
+    runId: 'run-1', conversationId: 'chat-2', novelId: 'novel-3', userMessageId: 'msg-4',
+    persistence: 'chat', text: '检查当前项目。', skillName: 'mana-fiction-writing',
+  });
+  const channel = 'mana:codex:startTurn';
+  await remote._debug.assertRpcAllowed(channel, payload);
+  const receipt = { runId: payload.runId, conversationId: payload.conversationId, threadId: 'thread-5', turnId: 'turn-6' };
+  transport.reply = { ok: true, value: receipt };
+  for (const [name, api, calls] of [['desktop', desktop, desktopCalls], ['LAN', browser, browserCalls]]) {
+    assert.deepEqual(await api.codex.startTurn(payload), receipt, name);
+    assert.deepEqual(calls, [{ channel, payload }], name);
+  }
+}
+
+async function assertPublicSurface() {
+  const { desktop, browser, desktopCalls, browserCalls, browserWindow, ipcRenderer, transport } = createBridges();
   const desktopNamespaces = Object.keys(desktop).sort();
   const browserNamespaces = Object.keys(browser).sort();
   assert.deepEqual(desktopNamespaces.filter(name => !Object.hasOwn(browser, name)), []);
@@ -106,7 +123,7 @@ test('desktop and browser bridges share their public surface and import wire sem
     'fs.pickDirectory', 'fs.pickFile', 'novel.create', 'novel.importExisting',
     'import.pickFiles', 'import.parseFiles', 'import.checkDuplicate', 'import.promoteToNovel',
   ]);
-  reply = { ok: true, value: 'reply' };
+  transport.reply = { ok: true, value: 'reply' };
   for (const [group, methods] of Object.entries(browser)) {
     if (typeof methods !== 'object' || group === 'prompt') continue;
     for (const [method, call] of Object.entries(methods)) {
@@ -119,12 +136,12 @@ test('desktop and browser bridges share their public surface and import wire sem
         const [channel] = ipcRenderer.eventNames();
         if (name === 'novel.onDataChanged') assert.equal(channel, 'mana:novel:dataChanged');
         ipcRenderer.emit(channel, {}, 'desktop');
-        source.onmessage({ data: JSON.stringify({ channel, payload: 'browser' }) });
+        transport.source.onmessage({ data: JSON.stringify({ channel, payload: 'browser' }) });
         off();
         stop();
         assert.deepEqual(seen, ['desktop', 'browser'], name);
         assert.equal(ipcRenderer.listenerCount(channel), 0);
-        assert.equal(source.closed, true);
+        assert.equal(transport.source.closed, true);
         continue;
       }
       for (const args of [[], ['id', { retry: true, forceDomains: ['world'] }, 'choice', options, false]]) {
@@ -142,26 +159,26 @@ test('desktop and browser bridges share their public surface and import wire sem
       }
     }
   }
-  reply = { ok: false, error: 'conflict', errorCode: 'primary', code: 'secondary' };
+  transport.reply = { ok: false, error: 'conflict', errorCode: 'primary', code: 'secondary' };
   for (const api of [browser, desktop]) await assert.rejects(api.import.scanExisting('novel-1'), err => err.code === 'primary');
   const details = { selected: 'already-selected' };
-  reply = { ok: false, error: 'busy', code: 'codex_turn_active', details };
+  transport.reply = { ok: false, error: 'busy', code: 'codex_turn_active', details };
   await assert.rejects(browser.import.scanExisting('novel-1'), err => {
     assert.equal(err.code, 'codex_turn_active');
     assert.equal(err.details, details);
     return true;
   });
-  status = 503;
-  reply = { error: 'unavailable', errorCode: 'hidden', details: { hidden: true } };
+  transport.status = 503;
+  transport.reply = { error: 'unavailable', errorCode: 'hidden', details: { hidden: true } };
   await assert.rejects(browser.import.scanExisting('novel-1'), err => {
     assert.equal(err.message, 'unavailable');
     assert.equal(err.code, undefined);
     assert.equal(err.details, undefined);
     return true;
   });
-});
+}
 
-test('paired clients receive only progress from their own RPC and can recover its formal result', { timeout: 10000 }, async t => {
+async function assertPairedProgress(t) {
   const { promise: hold, resolve: release } = Promise.withResolvers();
   t.after(release);
   const originalLoad = Module._load;
@@ -246,9 +263,9 @@ test('paired clients receive only progress from their own RPC and can recover it
     release();
     await broadcast.cancel();
   }
-});
+}
 
-test('callbacks from a replaced event source cannot deliver events or close its successor', () => {
+function assertReplacedSource() {
   const sources = [];
   const window = {};
   const timers = [];
@@ -274,4 +291,14 @@ test('callbacks from a replaced event source cannot deliver events or close its 
   detach();
   assert.equal(sources[2].closed, true);
   assert.deepEqual(received, ['current', 'reconnected']);
-});
+}
+
+module.exports = { assertStartTurnBridges };
+
+if (require.main === module) {
+  const { test } = require('node:test');
+  test('desktop and browser bridges forward Codex startTurn and return its receipt', assertStartTurnBridges);
+  test('desktop and browser bridges share their public surface and import wire semantics', assertPublicSurface);
+  test('paired clients receive only progress from their own RPC and can recover its formal result', { timeout: 10000 }, assertPairedProgress);
+  test('callbacks from a replaced event source cannot deliver events or close its successor', assertReplacedSource);
+}
