@@ -1,9 +1,89 @@
 'use strict';
-process.env.MANA_USER_DATA_ROOT = require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(),'mana-import-events-'));
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const tempRoot = require('node:fs').mkdtempSync(path.join(require('node:os').tmpdir(), 'mana-import-events-'));
+process.env.MANA_USER_DATA_ROOT = tempRoot;
 const assert = require('node:assert/strict');
 const { ImportSagaService } = require('../src/main/import/importSaga');
 const { publishCompletedImport, resourceRef } = require('../src/main/events/importCompletion');
 const events = require('../src/main/events/clientEvents');
+
+async function realMerge(received) {
+  const staging = require('../src/main/import/stagingProject');
+  const merge = require('../src/main/import/mergeEngine');
+  const novels = require('../src/main/store/novels');
+  const { entityFileName } = require('../src/main/store/entityIdentity');
+  const root = process.env.MANA_USER_DATA_ROOT;
+  const target = await novels.createNovel({ title: '合并测试', dir: path.join(root, 'project') });
+  const stage = await staging.createStagingProject({ chapters: [{ title: '章节', content: '正文不应出现在通知里' }], metadata: { title: '候选' } });
+  const dir = path.join(root, 'import-staging', stage.importId);
+  const write = async (base, relative, object) => {
+    const file = path.join(base, relative);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, JSON.stringify(object));
+  };
+  await write(target.dir, 'characters/old.json', { id: 'original', name: '旧名' });
+  await write(dir, 'characters/a.json', { id: 'original', name: '新名' });
+  await write(dir, 'characters/b.json', { id: 'book:person', name: '特殊角色' });
+  await write(dir, 'assets/items/key_one.json', { id: 'key:one', name: '钥匙' });
+  await write(dir, 'assets/assets.json', { assets: [{ id: 'key:one' }], storage: 'items' });
+  const session = await merge.createMergeSession(dir, target.id, target.dir);
+  for (const item of session.items) await merge.resolveConflict(session.sessionId, item.id, 'left');
+  received.length = 0;
+  const receipt = await merge.finalizeMerge(session.sessionId);
+  const service = new ImportSagaService();
+  const run = await service.get(stage.importId);
+  const encoded = 'characters/' + entityFileName('book:person');
+  const refs = received[0].payload.committedResources.map(item => item.resourceRef).sort();
+  assert.deepEqual(refs, ['asset:key:one', 'chapter:chapter-001.md', 'character:book:person', 'character:original']);
+  assert.ok(receipt.resources.some(item => item.path === encoded));
+  assert.ok(receipt.resources.some(item => item.path === 'characters/old.json'));
+  const messages = received.map(event => event.payload);
+  assert.ok(!JSON.stringify(messages).includes(root));
+  assert.doesNotMatch(JSON.stringify(messages), /正文不应出现在通知里|特殊角色|新名|钥匙/);
+  const read = async relative => JSON.parse(await fs.readFile(path.join(target.dir, relative), 'utf8'));
+  assert.equal((await read(encoded)).id, 'book:person');
+  assert.equal((await read('characters/old.json')).name, '新名');
+  assert.equal((await read('assets/items/key_one.json')).id, 'key:one');
+
+  await write(target.dir, 'characters/old.json', { id: 'later', name: '用户后续修改' });
+  await fs.unlink(path.join(target.dir, encoded));
+  received.length = 0;
+  await service.resume(run.runId);
+  assert.deepEqual(received.map(event => event.payload), messages);
+  assert.equal((await read('characters/old.json')).id, 'later');
+  await assert.rejects(read(encoded), { code: 'ENOENT' });
+}
+
+function checkpointCases(received) {
+  const { digest } = require('../src/main/import/resourcePlan');
+  const change = (relative, before, after) => ({ relative, before, beforeHash: digest(before), after });
+  const changes = [
+    change('characters/old.json', '{"id":"book:deleted"}', null),
+    change('assets/assets.json', null, '{"assets":[{"id":"old"}]}'),
+    change('assets/items/unknown.json', null, '{"id":"../private"}'),
+    change('characters/plain.json', null, '{"id":"plain"}'),
+  ];
+  const receipt = { planId: 'plan', resources: changes.map(c => ({
+    path: c.relative, beforeHash: c.beforeHash, afterHash: digest(c.after),
+  })) };
+  const replay = (items, id = receipt.planId) => {
+    received.length = 0;
+    publishCompletedImport({ state: 'completed', targetNovelId: 'book', checkpoints: [{ mergeReceipt: receipt }],
+      commitDecision: { plan: { id, changes: items } } });
+    return received[0].payload.committedResources;
+  };
+  const result = replay(changes);
+  assert.deepEqual(result.map(item => item.resourceRef), ['character:book:deleted', 'asset:assets', 'character:plain']);
+  assert.equal(result[0].mode, 'delete');
+  const wrong = structuredClone(changes);
+  wrong[0].before = '{"id":"wrong"}';
+  wrong[3].after = '{"id":"wrong"}';
+  const fallback = ['character:old', 'asset:assets', 'character:plain'];
+  assert.deepEqual(replay(wrong).map(item => item.resourceRef), fallback);
+  assert.deepEqual(replay(changes, 'another').map(item => item.resourceRef), fallback);
+}
+
 (async () => {
   const received = [], off = events.subscribe(event => received.push(event));
   const receipt = { resources: [{path:'characters/c.json',beforeHash:'a',afterHash:'b',changed:true}, {path:'world/meta.json',beforeHash:'w',afterHash:'v',changed:true}, {path:'timeline/events.jsonl',beforeHash:'t',afterHash:'u',changed:true}, {path:'chapters/chapter-001.md',beforeHash:'c',afterHash:'d',changed:true}, {path:'.mana/analysis-source.txt',beforeHash:'missing',afterHash:'s',changed:true}, {path:'style/memory.md',beforeHash:'same',afterHash:'same',changed:false}] };
@@ -21,6 +101,10 @@ const events = require('../src/main/events/clientEvents');
     console.log('TEST_PASS durable completed receipts project same resources after finalize or checkpoint resume without writes');
     const draftSource = require('node:fs').readFileSync(require('node:path').join(__dirname,'../src/components/DataTabContent.jsx'),'utf8');
     assert.ok(draftSource.includes('if (editing || editingCharacter)')); assert.ok(draftSource.includes('setExternalChange(true)'));
-    console.log('TEST_SUMMARY 1/1 passed, 0 failed');
-  } finally { off(); }
+    checkpointCases(received);
+    console.log('TEST_PASS checkpoint identities, deletion, legacy asset catalog and mismatched plans');
+    await realMerge(received);
+    console.log('TEST_PASS merge and resume preserve character and asset identities after disk changes');
+    console.log('TEST_SUMMARY 3/3 passed, 0 failed');
+  } finally { off(); await fs.rm(tempRoot, { recursive: true, force: true }); }
 })().catch(error=>{console.error(error);process.exitCode=1;});
