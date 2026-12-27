@@ -258,6 +258,114 @@ async function runAppSettingsUiCases(win, shot) {
       delete window.quotaReceipts;
     });
   }
+  const lan = require('../src/main/lan/remoteServer');
+  const originalStatus = lan.getStatus;
+  const originalApply = lan.applyConfig;
+  const originalLoad = store.load;
+  const initialLan = (await originalLoad()).lanRemote;
+  const attempts = [];
+  const releaseRead = gate();
+  let live = { running: false };
+  const portValue = () => js(() => document.querySelector('input[type="number"]')?.value);
+  const editPort = value => js(value => {
+    const input = document.querySelector('input[type="number"]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }, value);
+  const waitStatus = label => wait(() => js(label =>
+    [...document.querySelectorAll('span')].some(el => el.textContent.trim() === label), label), 'missing LAN state ' + label);
+  lan.getStatus = () => live;
+  lan.applyConfig = async config => {
+    attempts.push(config);
+    if (config.enabled && attempts.length <= 3) throw new Error('QA_PORT_BUSY');
+    live = { running: config.enabled, port: config.port };
+    return live;
+  };
+  try {
+    await originalSave({ lanRemote: { enabled: true, port: 9123 } });
+    await openCategory('局域网遥控');
+    await waitStatus('未能启动');
+    assert.equal(await portValue(), '9123');
+    await editPort('9234');
+    await originalSave({ lanRemote: { enabled: false, port: 9345 } });
+    // Wait for the actual five-second polling callback, independently of the refresh button.
+    await waitStatus('已关闭');
+    assert.equal(await portValue(), '9234');
+    assert.equal(attempts.length, 0);
+    await editPort('');
+    live = { running: true, port: 9456 };
+    await clickButton('刷新状态');
+    await waitStatus('运行中');
+    assert.equal(await portValue(), '9456');
+    live = { running: false };
+    await clickButton('刷新状态');
+    await waitStatus('已关闭');
+    assert.equal(await portValue(), '');
+    await clickButton('开启遥控');
+    assert.equal(attempts.length, 0);
+    checks++;
+    console.log('TEST_PASS app_settings_ui_lan_poll_and_refresh_preserve_draft');
+
+    await editPort('9234');
+    lan.getStatus = () => { throw new Error('QA_STATUS_FAILED'); };
+    await clickButton('刷新状态');
+    await wait(() => js(() => document.body.innerText.includes('QA_STATUS_FAILED')), 'LAN read error missing');
+    assert.equal(await portValue(), '9234');
+    lan.getStatus = () => live;
+    await clickButton('开启遥控');
+    await wait(() => js(() => document.body.innerText.includes('QA_PORT_BUSY')), 'LAN start error missing');
+    await waitStatus('未能启动');
+    await editPort('9456');
+    await clickButton('关闭遥控');
+    await waitStatus('已关闭');
+    assert.equal(await portValue(), '9456');
+    assert.deepEqual(attempts, [{ enabled: true, port: 9234 }, { enabled: false, port: 9234 }]);
+    assert.deepEqual((await originalLoad()).lanRemote, attempts[1]);
+    checks++;
+    console.log('TEST_PASS app_settings_ui_lan_cancel_failed_start_without_submitting_draft');
+
+    await editPort('9234');
+    await clickButton('开启遥控');
+    await waitStatus('未能启动');
+    assert.equal(await portValue(), '9234');
+    assert.deepEqual((await originalLoad()).lanRemote, { enabled: true, port: 9234 });
+    await shot('lan-retry');
+
+    // Delay an old status read across a successful retry, then return the pre-retry state.
+    let waiting = false;
+    let staleDelivered = false;
+    store.load = async () => {
+      const cfg = await originalLoad();
+      store.load = originalLoad;
+      waiting = true;
+      await releaseRead.promise;
+      lan.getStatus = () => {
+        staleDelivered = true;
+        lan.getStatus = () => live;
+        return { running: false };
+      };
+      return cfg;
+    };
+    await clickButton('刷新状态');
+    await wait(() => waiting, 'old LAN status request not started');
+    await clickButton('开启遥控');
+    await waitStatus('运行中');
+    assert.deepEqual(attempts.slice(2), [{ enabled: true, port: 9234 }, { enabled: true, port: 9234 }]);
+    releaseRead.resolve();
+    await wait(() => staleDelivered, 'old LAN status not delivered');
+    await clickButton('关闭遥控');
+    await waitStatus('已关闭');
+    assert.deepEqual(attempts[4], { enabled: false, port: 9234 });
+    assert.deepEqual((await originalLoad()).lanRemote, attempts[4]);
+    checks++;
+    console.log('TEST_PASS app_settings_ui_lan_retry_ignores_late_status');
+  } finally {
+    releaseRead.resolve();
+    store.load = originalLoad;
+    lan.getStatus = originalStatus;
+    lan.applyConfig = originalApply;
+    await originalSave({ lanRemote: initialLan });
+  }
   return checks;
 }
 

@@ -16,7 +16,7 @@ const clientEvents = require('../events/clientEvents');
 const ipcBridge = require('./ipcBridge');
 const { getRendererDevOrigin } = require('./rendererDevOrigin');
 
-const DEFAULT_PORT = 8788;
+const { DEFAULT_PORT } = require('../../domain/lanPort.mjs');
 const COOKIE_NAME = 'mana_lan_token';
 const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7;
 const PROGRESS_CONTENT_TYPE = 'application/x-ndjson';

@@ -1,13 +1,14 @@
 'use strict';
 
 const { createSerialQueue } = require('./serialQueue');
+const { DEFAULT_PORT, normalizeLanPort } = require('../../domain/lanPort.mjs');
 const { strictCloneJson } = require('../../domain/json.mjs');
 
 const { paths } = require('./paths');
 const { readJson, writeJson } = require('./jsonStore');
 
 const SCHEMA_VERSION = 7;
-const DEFAULT_LAN_REMOTE_CONFIG = { enabled: false, port: 8788 };
+const DEFAULT_LAN_REMOTE_CONFIG = { enabled: false, port: DEFAULT_PORT };
 const DEFAULT_APP_CONFIG = {
   schemaVersion: SCHEMA_VERSION,
   language: 'system',
@@ -25,8 +26,7 @@ const DEFAULT_APP_CONFIG = {
 
 function normalizeLanRemote(value) {
   const source = value && typeof value === 'object' ? value : {};
-  const rawPort = Number(source.port);
-  return { enabled: source.enabled === true, port: Number.isFinite(rawPort) ? Math.min(65535, Math.max(1024, Math.trunc(rawPort))) : 8788 };
+  return { enabled: source.enabled === true, port: normalizeLanPort(source.port) };
 }
 function normalizeLicense(value) {
   return {
