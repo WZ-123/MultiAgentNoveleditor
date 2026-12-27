@@ -10,7 +10,7 @@ const crypto = require('node:crypto');
 const novelData = require('../store/novelData');
 const { readJson, writeJson } = require('../store/jsonStore');
 const storage = require('../store/projectTransactions');
-const { paths } = require('../store/paths');
+const { paths, novelPaths } = require('../store/paths');
 const { hash } = require('../codex-runtime/contracts');
 const { parseCandidateJson, parseResourceRef, readResource, writeResource, deleteResource, stableJson, assertTimelineRepresentation } = require('./novelResources');
 const { ResourceLockService } = require('../store/resourceLockService');
@@ -26,6 +26,17 @@ async function current(entry, resourceRef) {
     throw error;
   }
 }
+// Only rollback can remove a nodes document it just created.
+async function undoCreation(entry, resourceRef, afterHash) {
+  if (resourceRef !== 'outline:nodes') return deleteResource(entry, resourceRef);
+  return storage.transaction(entry.dir, async () => {
+    const snapshot = await current(entry, resourceRef);
+    if (!snapshot.exists) return;
+    if (snapshot.sourceHash !== afterHash) throw new Error('outline:nodes 已出现事务外修改');
+    await storage.writeFile(novelPaths(entry.dir).outlineNodes, null);
+  });
+}
+
 function candidateFor(change, snapshot) {
   const mode = String(change.mode || '');
   if (mode === 'delete') return null;
@@ -33,8 +44,13 @@ function candidateFor(change, snapshot) {
   throw new Error(`不支持的变更模式：${mode}`);
 }
 function canonicalCandidate(resourceRef, content, snapshot) {
-  if (content == null) return null;
   resourceRef = String(resourceRef);
+  if (resourceRef === 'outline:hierarchy') throw new Error('outline:hierarchy 是只读目录索引');
+  if (resourceRef === 'outline:nodes') {
+    if (content == null) throw Object.assign(new Error('该资源不允许删除：outline:nodes'), { code: 'unsupported_resource_deletion' });
+    return stableJson(novelData.validateOutlineNodes(parseCandidateJson(resourceRef, content)));
+  }
+  if (content == null) return null;
   if (resourceRef === 'novel:meta' || resourceRef === 'world:places') {
     return stableJson(parseCandidateJson(resourceRef, content, snapshot?.novelId));
   }
@@ -130,7 +146,7 @@ async function recoverIncompleteTransactions() {
             if (snapshot.sourceHash === item.beforeHash) continue;
             if (snapshot.sourceHash !== item.afterHash) throw new Error('资源已出现事务外修改');
             if (item.existed) await writeResource(entry, item.resourceRef, item.before);
-            else if (snapshot.exists) await deleteResource(entry, item.resourceRef);
+            else if (snapshot.exists) await undoCreation(entry, item.resourceRef, item.afterHash);
             if ((await current(entry, item.resourceRef)).sourceHash !== item.beforeHash) throw new Error('恢复后读回校验失败');
           } catch (error) { failures.push(`${item.resourceRef}: ${error.message}`); }
         }
@@ -180,7 +196,7 @@ async function applyPreparedTransaction(entry, prepared, { assertCurrent } = {})
       const rollbackErrors = [];
       for (const item of written.reverse()) {
         try {
-          if (!item.existedBefore) await deleteResource(entry, item.change.resourceRef);
+          if (!item.existedBefore) await undoCreation(entry, item.change.resourceRef, item.afterHash);
           else await writeResource(entry, item.change.resourceRef, item.before);
         } catch (rollbackError) { rollbackErrors.push(`${item.change.resourceRef}: ${rollbackError.message}`); }
       }

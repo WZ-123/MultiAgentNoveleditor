@@ -279,8 +279,7 @@ async function writeResource(entry, resourceRef, content) {
   else if (parsed.kind === 'timeline-event') {
     await novelData.replaceTimelineEvent(entry.dir, parsed.key, JSON.parse(value));
   } else if (parsed.kind === 'style') await novelData.writeStyleMemory(entry.dir, value);
-  else if (parsed.kind === 'outline' && parsed.key === 'nodes') await novelData.writeOutlineNodes(entry.dir, JSON.parse(value));
-  else if (parsed.kind === 'outline' && parsed.key === 'hierarchy') await novelData.writeHierarchicalOutline(entry.dir, JSON.parse(value));
+  else if (parsed.kind === 'outline' && parsed.key === 'nodes') await novelData.writeOutlineNodesDocument(entry.dir, parseCandidateJson(resourceRef, value));
   else if (parsed.kind === 'outline' && parsed.key === 'master') await novelData.writeOutlineMaster(entry.dir, value);
   else if (parsed.kind === 'outline' && parsed.key === 'chapter') await storage.writeFile(outlineChapterPath(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex), value);
   else if (parsed.kind === 'world') {

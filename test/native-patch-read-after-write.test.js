@@ -99,6 +99,105 @@ async function checkAssetPreparation(entry, workspace) {
   assert.equal(evidence[0].beforeContent, 'partial mirror');
 }
 
+async function checkOutlineTransactions(entry) {
+  const data = require('../src/main/store/novelData');
+  const { readResource, writeResource, deleteResource, stableJson } = require('../src/main/mcp/novelResources');
+  const { prepareChanges, applyPrepared, recoverIncompleteTransactions } = require('../src/main/mcp/mutationService');
+  const ref = 'outline:nodes';
+  const nodesFile = require('../src/main/store/paths').novelPaths(entry.dir).outlineNodes;
+  const prepare = (...changes) => prepareChanges(entry, { reason: '只修改节点', changes });
+  const document = { schemaVersion: 1, nodes: [{ title: '原节点', custom: { kept: true } }], extension: 7 };
+  const create = { resourceRef: ref, mode: 'create', content: JSON.stringify(document) + '\n' };
+  const master = '用户总纲\n保留原文。\n';
+  await data.writeOutlineMaster(entry.dir, master);
+  const style = await readResource(entry, 'style:memory');
+  const walFile = path.join(process.env.MANA_USER_DATA_ROOT, 'mutation-service', 'wal.json');
+  const failed = await prepare(create, { resourceRef: 'style:memory', mode: 'delete', baseHash: style.sourceHash });
+  await assert.rejects(applyPrepared(entry, failed), { code: 'unsupported_resource_deletion' });
+  assert.equal(JSON.parse(await fs.readFile(walFile)).transactions.at(-1).status, 'rolled_back');
+  await assert.rejects(fs.stat(nodesFile), { code: 'ENOENT' });
+  await applyPrepared(entry, await prepare(create));
+  const wal = JSON.parse(await fs.readFile(walFile));
+  wal.transactions.at(-1).status = 'prepared';
+  await fs.writeFile(walFile, JSON.stringify(wal));
+  await recoverIncompleteTransactions();
+  await assert.rejects(fs.stat(nodesFile), { code: 'ENOENT' });
+  assert.equal(await data.readOutlineMaster(entry.dir), master);
+
+  const generated = path.join(path.dirname(entry.dir), 'generated');
+  await data.writeHierarchicalOutline(generated, {
+    master: [{ title: '生成卷', volumeIndex: 1 }],
+    volumes: [{ volumeIndex: 1, sections: [{ sectionIndex: 1, chapterOutlines: [
+      { chapterIndex: 1, scenes: [{ title: '生成场景', characters: ['lin'], needBackground: true }] },
+    ] }] }],
+  });
+  assert.match(await data.readOutlineMaster(generated), /生成卷/);
+  assert.match((await readResource({ dir: generated }, 'outline:chapter:1:1:1')).content, /生成场景/);
+  assert.equal((await data.readOutlineNodes(generated)).nodes[0].title, '生成场景');
+
+  await data.writeOutlineNodes(entry.dir, [{ title: '生成节点' }]);
+  assert.match(await data.readOutlineMaster(entry.dir), /生成节点/);
+  await data.writeOutlineMaster(entry.dir, master);
+  const original = await readResource(entry, ref);
+  const cleared = { resourceRef: ref, mode: 'replace', baseHash: original.sourceHash, content: stableJson({ schemaVersion: 1, nodes: [] }) };
+  await applyPrepared(entry, await prepare(cleared));
+  assert.equal(await data.readOutlineMaster(entry.dir), master);
+  assert.deepEqual((await data.readOutlineNodes(entry.dir)).nodes, []);
+  const replace = { ...cleared, baseHash: (await readResource(entry, ref)).sourceHash };
+  for (const content of ['{', 'null', '[]', '{}', '{"nodes":false}', '{"nodes":[null]}', '{"nodes":[{"title":{}}]}', '{"schemaVersion":2,"nodes":[]}']) {
+    await assert.rejects(prepare({ ...replace, content }), /outline:nodes/);
+    await assert.rejects(writeResource(entry, ref, content));
+  }
+  await assert.rejects(prepare({ ...replace, mode: 'delete' }));
+  await assert.rejects(deleteResource(entry, ref), { code: 'unsupported_resource_deletion' });
+  const update = await prepare({ ...replace, content: create.content });
+  assert.equal(update.preview[0].after, stableJson(document));
+  await applyPrepared(entry, update);
+  const saved = await readResource(entry, ref);
+  assert.equal(saved.sourceHash, update.preview[0].afterHash);
+  assert.equal(saved.content, stableJson(document));
+  await assert.rejects(prepare(replace), { code: 'stale_hash' });
+  const index = await readResource(entry, 'outline:hierarchy');
+  assert.deepEqual(JSON.parse(index.content), { volumes: [], sections: [], chapters: [] });
+  for (const content of [index.content, { volumes: [{ volumeIndex: 1 }] }]) {
+    await assert.rejects(prepare({ resourceRef: index.resourceRef, mode: 'replace', baseHash: index.sourceHash, content }), /outline:hierarchy/);
+    await assert.rejects(writeResource(entry, index.resourceRef, content), /outline:hierarchy/);
+  }
+  assert.deepEqual(await readResource(entry, ref), saved);
+  assert.equal(await data.readOutlineMaster(entry.dir), master);
+  assert.deepEqual(await readResource(entry, index.resourceRef), index);
+
+  const legacy = { nodes: [{ title: '历史节点', actualBeats: ['保留'] }], custom: { kept: true } };
+  await fs.writeFile(nodesFile, stableJson(legacy));
+  const legacySource = await readResource(entry, ref);
+  const failedUpdate = await prepare({ ...replace, baseHash: legacySource.sourceHash }, { resourceRef: 'style:memory', mode: 'delete', baseHash: style.sourceHash });
+  await assert.rejects(applyPrepared(entry, failedUpdate), { code: 'unsupported_resource_deletion' });
+  assert.deepEqual(await data.readOutlineNodes(entry.dir), legacy);
+  assert.equal(await data.readOutlineMaster(entry.dir), master);
+
+  for (const bad of ['{', 'null', '[]', '{"nodes":"bad"}', '{"nodes":[false]}', '{"schemaVersion":2,"nodes":[]}']) {
+    await fs.writeFile(nodesFile, bad);
+    await assert.rejects(readResource(entry, ref));
+    await assert.rejects(writeResource(entry, ref, document));
+    assert.equal(await fs.readFile(nodesFile, 'utf8'), bad);
+  }
+  const invalidBytes = Buffer.concat([Buffer.from('{"nodes":[],"ext":"'), Buffer.from([0xff]), Buffer.from('"}')]);
+  await fs.writeFile(nodesFile, invalidBytes);
+  await assert.rejects(writeResource(entry, ref, document), { code: 'invalid_utf8' });
+  assert.deepEqual(await fs.readFile(nodesFile), invalidBytes);
+  const other = path.join(path.dirname(entry.dir), 'other-outline.json');
+  await fs.writeFile(other, saved.content);
+  await fs.unlink(nodesFile);
+  for (const link of [fs.symlink, fs.link]) {
+    await link(other, nodesFile);
+    await assert.rejects(readResource(entry, ref));
+    await assert.rejects(writeResource(entry, ref, { schemaVersion: 1, nodes: [] }));
+    assert.equal((await fs.stat(nodesFile)).ino, (await fs.stat(other)).ino);
+    await fs.unlink(nodesFile);
+  }
+  await fs.writeFile(nodesFile, saved.content);
+}
+
 async function run(tmp) {
   process.env.MANA_USER_DATA_ROOT = path.join(tmp, 'user-data');
   const novels = require('../src/main/store/novels');
@@ -113,6 +212,7 @@ async function run(tmp) {
   await novelData.writeCharacter(novel.dir, { id: 'su', name: '苏绾', role: '同伴', personality: '直率', relationships: {} });
   await novelData.writeCharacterMemory(novel.dir, { characterId: 'lin' });
   await checkAssetTransactions(entry);
+  await checkOutlineTransactions(entry);
   const workspace = await syncNativeNovelWorkspace(entry, path.join(tmp, 'workspaces'));
   await checkAssetPreparation(entry, workspace);
   const service = new CodexSessionService();
@@ -155,6 +255,22 @@ async function run(tmp) {
   assert.equal(result.structuredContent.chineseCharacterCount, 5, 'count covers the whole resource, not just the page');
   assert.equal(result.structuredContent.content, '她');
   assert.equal((await readResource(entry, 'character:jiangzhao')).content.includes('江照'), true);
+
+  const nodesPath = path.join(workspace.root, 'outlines/nodes.json');
+  const source = await fs.readFile(nodesPath, 'utf8');
+  const edited = JSON.parse(source);
+  edited.nodes[0].title = '批准后的节点';
+  const compact = JSON.stringify(edited);
+  await fs.writeFile(nodesPath, compact + '\n');
+  const nodesDiff = '@@\n-' + source.replace(/\n$/u, '').split('\n').join('\n-') + '\n+' + compact + '\n';
+  const master = await novelData.readOutlineMaster(entry.dir);
+  await completedPatch('outline-nodes', [{ path: 'outlines/nodes.json', kind: { type: 'update' }, diff: nodesDiff }], async () => {
+    assert.deepEqual(await novelData.readOutlineNodes(entry.dir), JSON.parse(source));
+  });
+  assert.deepEqual(await novelData.readOutlineNodes(entry.dir), edited);
+  const formal = await readResource(entry, 'outline:nodes');
+  assert.equal(notifications.at(-1).committedResources[0].newHash, formal.sourceHash);
+  assert.equal(await novelData.readOutlineMaster(entry.dir), master);
 
   const character = JSON.parse((await readResource(entry, 'character:lin')).content);
   character.relationships.su = '互相信任，但林岚尚未说出旧案真相。';

@@ -1244,11 +1244,37 @@ async function writeStyleMemory(novelDir, text) {
 
 // ---------------- Outlines (structured nodes) ----------------
 
+function validateOutlineNodes(document) {
+  if (!_isPlainObject(document) || (_hasOwn(document, 'schemaVersion') && document.schemaVersion !== 1) || !Array.isArray(document.nodes)) {
+    throw identityError('outline:nodes 必须是包含 nodes 数组的版本 1 文档');
+  }
+  for (const [index, node] of document.nodes.entries()) {
+    const label = `outline:nodes 第 ${index + 1} 项`;
+    if (!_isPlainObject(node)) throw identityError(`${label} 必须是对象`);
+    for (const key of ['id', 'title', 'summary', 'outfit', 'setting', 'pov', 'location']) {
+      if (_hasOwn(node, key) && typeof node[key] !== 'string') throw identityError(`${label} 的 ${key} 必须是文本`);
+    }
+    for (const key of ['level', 'volumeIndex', 'sectionIndex', 'chapterIndex']) {
+      if (_hasOwn(node, key) && !Number.isSafeInteger(node[key])) throw identityError(`${label} 的 ${key} 必须是整数`);
+    }
+    if (_hasOwn(node, 'characters') && (!Array.isArray(node.characters) || node.characters.some(value => typeof value !== 'string'))) {
+      throw identityError(`${label} 的 characters 必须是文本数组`);
+    }
+    if (_hasOwn(node, 'needBackground') && typeof node.needBackground !== 'boolean') throw identityError(`${label} 的 needBackground 必须是布尔值`);
+  }
+  return document;
+}
+
 async function readOutlineNodes(novelDir) {
-  const np = novelPaths(novelDir);
-  const data = await readJson(np.outlineNodes, null);
-  if (!data || !Array.isArray(data.nodes)) return null;
-  return data;
+  const text = await readOptionalProjectText(novelDir, novelPaths(novelDir).outlineNodes);
+  return text === null ? null : validateOutlineNodes(JSON.parse(text));
+}
+
+// A single-resource edit must never regenerate the independently authored master.
+async function writeOutlineNodesDocument(novelDir, document) {
+  validateOutlineNodes(document);
+  await readOutlineNodes(novelDir); // Refuse to overwrite a damaged or linked document.
+  await writeJson(novelPaths(novelDir).outlineNodes, document);
 }
 
 function _headingLevel(level) {
@@ -1259,17 +1285,16 @@ function _headingLevel(level) {
 }
 
 async function writeOutlineNodes(novelDir, nodes) {
-  const np = ensureNovelLayout(novelDir);
-  const nodeList = Array.isArray(nodes) ? nodes : [];
+  ensureNovelLayout(novelDir);
   // Write structured JSON (for MCP tools like read_outline_nodes)
-  await writeJson(np.outlineNodes, { schemaVersion: 1, nodes: nodeList });
+  await writeOutlineNodesDocument(novelDir, { schemaVersion: 1, nodes });
 
   // The readable master uses the same physical file as the editor and MCP.
   // Nodes with level field: 1=卷, 2=节, 3=章 (default). Generates hierarchical
   // headings so the outline is browsable in the sidebar and DataTabContent.
   let mdLines = [];
-  for (let i = 0; i < nodeList.length; i++) {
-    const n = nodeList[i];
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
     const heading = _headingLevel(n.level);
     const title = n.title || `节点 ${i + 1}`;
     const chars = Array.isArray(n.characters) && n.characters.length ? `  \n- 角色：${n.characters.join('、')}` : '';
@@ -1528,13 +1553,13 @@ function _pad(n) {
  * @param {object} hierarchy - HierarchicalOutline
  */
 async function writeHierarchicalOutline(novelDir, hierarchy) {
-  const np = ensureNovelLayout(novelDir);
+  ensureNovelLayout(novelDir);
   const allNodes = [];
 
   if (!hierarchy || !Array.isArray(hierarchy.volumes)) {
     // Write empty master outline
     await writeOutlineMaster(novelDir, '# 总大纲\n');
-    await writeJson(np.outlineNodes, { schemaVersion: 1, nodes: [] });
+    await writeOutlineNodesDocument(novelDir, { schemaVersion: 1, nodes: [] });
     return { ok: true, nodeCount: 0 };
   }
 
@@ -1600,7 +1625,7 @@ async function writeHierarchicalOutline(novelDir, hierarchy) {
   await writeOutlineMaster(novelDir, masterMd);
 
   // Write aggregated nodes.json (MCP backward compat)
-  await writeJson(np.outlineNodes, { schemaVersion: 1, nodes: allNodes });
+  await writeOutlineNodesDocument(novelDir, { schemaVersion: 1, nodes: allNodes });
 
   return { ok: true, nodeCount: allNodes.length };
 }
@@ -2632,7 +2657,7 @@ module.exports = {
   writeChapter, writeChapterWithMeta, saveChapterWithRevision, replaceChapterText, applyChapterPatch, computeNextInsertNameForNovel,
   createChapterRevision, listChapterRevisions, readChapterRevision, restoreChapterRevision, deleteChapter, deleteStructure,
   // outlines
-  readOutlineNodes, writeOutlineNodes, writeOutlineNodesToHierarchy,
+  validateOutlineNodes, readOutlineNodes, writeOutlineNodesDocument, writeOutlineNodes, writeOutlineNodesToHierarchy,
   writeHierarchicalOutline,
   resolveOutlineMasterPath, writeOutlineMaster, readOutlineMaster, readOutlineVolume, readOutlineSection, readOutlineChapter,
   listOutlineHierarchy, readOutline,
