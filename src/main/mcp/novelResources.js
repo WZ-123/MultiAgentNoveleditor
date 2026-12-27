@@ -284,8 +284,12 @@ async function writeResource(entry, resourceRef, content) {
   else if (parsed.kind === 'outline' && parsed.key === 'master') await novelData.writeOutlineMaster(entry.dir, value);
   else if (parsed.kind === 'outline' && parsed.key === 'chapter') await storage.writeFile(outlineChapterPath(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex), value);
   else if (parsed.kind === 'world') {
-    const world = await novelData.readWorld(entry.dir);
-    await novelData.writeWorld(entry.dir, parsed.key === 'lore' ? { lore: value } : { places: parseCandidateJson('world:places', value) }, { baseLore: world.lore || '' });
+    if (parsed.key === 'lore') {
+      const { lore } = await novelData.readWorld(entry.dir, { fields: ['lore'] });
+      await novelData.writeWorld(entry.dir, { lore: value }, { baseLore: lore, readback: false });
+    } else {
+      await novelData.writeWorld(entry.dir, { places: parseCandidateJson('world:places', value) }, { readback: false });
+    }
   } else if (parsed.kind === 'novel') {
     // Direct writes and crash recovery may bypass candidate preparation.
     const current = await readNovelMetadata(entry.dir, { expectedId: entry.id });
@@ -331,7 +335,7 @@ async function readResource(entry, resourceRef) {
   else if (parsed.kind === 'outline' && parsed.key === 'chapter') value = await fsp.readFile(outlineChapterPath(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex), 'utf8');
   else if (parsed.kind === 'world') {
     const world = await novelData.readWorld(entry.dir, { fields: [parsed.key] });
-    value = parsed.key === 'lore' ? world?.lore || '' : validatePlaces(world.places);
+    value = world[parsed.key];
   }
   return serializeResource(entry, resourceRef, parsed, value);
 }

@@ -7,7 +7,7 @@
 
 const path = require('node:path');
 const fs = require('node:fs').promises;
-const { assertEntityId, entityFileName, safeEntityPath, assertContainedFile } = require('./entityIdentity');
+const { assertEntityId, entityFileName, safeEntityPath, assertContainedFile, readOptionalProjectText } = require('./entityIdentity');
 const fastGlob = require('fast-glob');
 const { novelPaths, ensureNovelLayout, generateId, outlineVolumePath, outlineSectionPath, outlineChapterPath, outlineVolumeDir, outlineSectionDir } = require('./paths');
 const { computeChapterDisplayName, resolveDirectoryChapterNaming, toChineseNum } = require('../../domain/chapterNaming.mjs');
@@ -2407,58 +2407,51 @@ async function computeNextInsertNameForNovel(novelDir, afterFileName) {
 
 // ---------------- World / lore ----------------
 
+async function readPlacesDocument(np) {
+  const text = await readOptionalProjectText(np.root, np.worldPlaces);
+  if (text === null) return { schemaVersion: 1, places: [] };
+  const document = JSON.parse(text);
+  if (!_isPlainObject(document) || !Array.isArray(document.places)) {
+    throw new Error('world/places.json 必须是包含 places 数组的对象');
+  }
+  return document;
+}
+
 async function readWorld(novelDir, { fields = ['lore', 'places'] } = {}) {
   const np = novelPaths(novelDir);
   if (!Array.isArray(fields) || fields.some(field => !['lore','places'].includes(field))) throw new TypeError('Unknown world field');
   const result = {};
-  if (fields.includes('lore')) {
-    result.lore = '';
-    try { result.lore = await fs.readFile(np.worldLore, 'utf8'); }
-    catch (err) { if (err.code !== 'ENOENT') throw err; }
-  }
-  if (fields.includes('places')) {
-    result.places = [];
-    try {
-      const data = await readJson(np.worldPlaces, null);
-      if (data?.places) result.places = data.places;
-    } catch (error) { if (error.code !== 'ENOENT') throw error; }
-  }
+  if (fields.includes('lore')) result.lore = await readOptionalProjectText(np.root, np.worldLore) ?? '';
+  if (fields.includes('places')) result.places = (await readPlacesDocument(np)).places;
   return result;
 }
 
 async function readWorldMeta(novelDir) {
   const np = novelPaths(novelDir);
-  try {
-    const meta = await readJson(np.worldMeta, null);
-    return meta || {};
-  } catch { return {}; }
+  const text = await readOptionalProjectText(np.root, np.worldMeta);
+  return text === null ? {} : JSON.parse(text) || {};
 }
 
-async function writeWorld(novelDir, { lore, places }) {
-  const options = arguments.length >= 3 ? (arguments[2] || {}) : {};
-  if (_hasOwn(options, 'baseLore') || _hasOwn(options, 'basePlaces')) {
-    const current = await readWorld(novelDir);
-    if (_hasOwn(options, 'baseLore')) {
-      const expectedLore = typeof options.baseLore === 'string' ? options.baseLore : '';
-      if ((current?.lore || '') !== expectedLore) {
-        throw new Error('world lore snapshot mismatch: the world changed after it was read. Read it again before overwriting.');
-      }
-    }
-    if (_hasOwn(options, 'basePlaces')) {
-      const expectedPlaces = Array.isArray(options.basePlaces) ? options.basePlaces : [];
-      if (stableSerialize(current?.places || []) !== stableSerialize(expectedPlaces)) {
-        throw new Error('world places snapshot mismatch: the world changed after it was read. Read it again before overwriting.');
-      }
+async function writeWorld(novelDir, { lore, places }, options = {}) {
+  if (lore !== undefined && typeof lore !== 'string') throw new TypeError('world:lore 必须是文本');
+  if (places !== undefined && !Array.isArray(places)) throw new TypeError('world:places 必须是数组');
+  const np = novelPaths(novelDir);
+  const checkLore = _hasOwn(options, 'baseLore');
+  const checkPlaces = _hasOwn(options, 'basePlaces');
+  if (lore !== undefined || checkLore) {
+    const current = await readOptionalProjectText(np.root, np.worldLore) ?? '';
+    if (checkLore && current !== (typeof options.baseLore === 'string' ? options.baseLore : '')) {
+      throw new Error('world lore snapshot mismatch: the world changed after it was read. Read it again before overwriting.');
     }
   }
-  const np = ensureNovelLayout(novelDir);
-  if (typeof lore === 'string') {
-    await storage.writeFile(np.worldLore, lore, 'utf8');
+  const document = places !== undefined || checkPlaces ? await readPlacesDocument(np) : null;
+  if (checkPlaces && stableSerialize(document.places) !== stableSerialize(Array.isArray(options.basePlaces) ? options.basePlaces : [])) {
+    throw new Error('world places snapshot mismatch: the world changed after it was read. Read it again before overwriting.');
   }
-  if (Array.isArray(places)) {
-    await writeJson(np.worldPlaces, { schemaVersion: 1, places });
-  }
-  return readWorld(novelDir);
+  if (lore !== undefined) await storage.writeFile(np.worldLore, lore, 'utf8');
+  if (places !== undefined) await writeJson(np.worldPlaces, { ...document, places });
+  // Single-resource callers verify the affected resource in their own transaction.
+  if (options.readback !== false) return readWorld(novelDir);
 }
 
 function _normalizePlaceKey(value) {

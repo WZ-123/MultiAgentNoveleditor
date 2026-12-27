@@ -66,6 +66,95 @@ async function main(){
    }finally{await fs.writeFile(places,before);}
    assert.deepEqual(await data.readWorld(novel.dir),{lore:'铜钥匙属于旧城。',places:[]});
   });
+  const { readResource, writeResource } = require('../src/main/mcp/novelResources');
+  const { prepareChanges, applyPrepared } = require('../src/main/mcp/mutationService');
+  const locations = path.join(novel.dir, 'world/places.json');
+  const loreFile = path.join(novel.dir, 'world/lore.md');
+  async function prepareWorld(ref, content) {
+   const { sourceHash } = await readResource(novel, ref);
+   return prepareChanges(novel, { reason: '独立修订世界资料', changes: [
+    { resourceRef: ref, baseHash: sourceHash, mode: 'replace', content },
+   ] });
+  }
+  await test('damaged locations cannot authorize overwrites or block a separate lore commit', async () => {
+   const pending = await prepareWorld('world:places', [{ name: '渡口' }]);
+   for (const raw of ['null', '{}', '[]', '{"places":false}', '{"places":{}}', '{broken']) {
+    await fs.writeFile(locations, raw);
+    await assert.rejects(readResource(novel, 'world:places'));
+    await assert.rejects(applyPrepared(novel, pending));
+    await assert.rejects(data.writeWorld(novel.dir, { lore: '不能部分写入', places: [] }));
+    await assert.rejects(writeResource(novel, 'world:places', '[]'));
+    assert.equal(await fs.readFile(locations, 'utf8'), raw);
+   }
+   const receipt = await applyPrepared(novel, await prepareWorld('world:lore', '独立修订'));
+   assert.equal(receipt.resources[0].afterHash, (await readResource(novel, 'world:lore')).sourceHash);
+   assert.equal(await fs.readFile(loreFile, 'utf8'), '独立修订');
+   assert.equal(await fs.readFile(locations, 'utf8'), '{broken');
+   const invalid = Buffer.concat([Buffer.from('{"places":["'), Buffer.from([0xff]), Buffer.from('"]}')]);
+   await fs.writeFile(locations, invalid);
+   await assert.rejects(readResource(novel, 'world:places'), { code: 'invalid_utf8' });
+   await assert.rejects(data.writeWorld(novel.dir, { places: [] }), { code: 'invalid_utf8' });
+   assert.deepEqual(await fs.readFile(locations), invalid);
+   await fs.unlink(locations);
+   assert.deepEqual(await data.readWorld(novel.dir), { lore: '独立修订', places: [] });
+  });
+  await test('direct, manual and approved location updates preserve legacy document extensions', async () => {
+   const { commitManualDraft } = require('../src/main/store/manualDrafts');
+   const extra = { versionName: '旧版', extension: { source: '保留' } };
+   const places = [{ name: '码头' }];
+   await fs.writeFile(locations, JSON.stringify({ ...extra, places: [] }));
+   const baseline = await data.writeWorld(novel.dir, { places }, { basePlaces: [] });
+   assert.deepEqual(baseline, { lore: '独立修订', places });
+   assert.deepEqual(JSON.parse(await fs.readFile(locations)), { ...extra, places });
+   await assert.rejects(data.writeWorld(novel.dir, { places: [] }, { basePlaces: [] }), /snapshot mismatch/);
+   await assert.rejects(data.writeWorld(novel.dir, { lore: '过期' }, { baseLore: '' }), /snapshot mismatch/);
+   const value = { lore: '手工更新', places: [{ name: '港口' }] };
+   const receipt = await commitManualDraft(novel.dir, { draftId: 'world', revision: 1, dataType: 'world', baseline, value });
+   assert.deepEqual(receipt.snapshot, value);
+   assert.deepEqual(JSON.parse(await fs.readFile(locations)), { ...extra, places: value.places });
+   await applyPrepared(novel, await prepareWorld('world:places', []));
+   assert.deepEqual(JSON.parse(await fs.readFile(locations)), { ...extra, places: [] });
+  });
+  await test('world files reject aliases, directories and invalid UTF-8 while missing files stay distinct', async () => {
+   const { assertProjectFile, readProjectText, readOptionalProjectText } = require('../src/main/store/entityIdentity');
+   const other = path.join(root, 'other.md');
+   await fs.writeFile(other, '另一项目');
+   assert((await assertProjectFile(novel.dir, loreFile)).isFile());
+   const meta = path.join(novel.dir, 'world/meta.json');
+   assert.deepEqual(await data.readWorldMeta(novel.dir), {});
+   await fs.symlink(other, meta);
+   await assert.rejects(data.readWorldMeta(novel.dir), { code: 'invalid_resource_name' });
+   await fs.unlink(meta);
+   await fs.writeFile(meta, '{"possibleFanworkOf":"旧作品"}');
+   assert.deepEqual(await data.readWorldMeta(novel.dir), { possibleFanworkOf: '旧作品' });
+   await fs.unlink(loreFile);
+   assert.equal(await assertProjectFile(novel.dir, loreFile), null);
+   await assert.rejects(readProjectText(novel.dir, loreFile), { code: 'ENOENT' });
+   assert.equal(await readOptionalProjectText(novel.dir, loreFile), null);
+   await assert.rejects(readOptionalProjectText(novel.dir, other), { code: 'invalid_resource_name' });
+   for (const link of [fs.symlink, fs.link]) {
+    await link(other, loreFile);
+    await assert.rejects(readResource(novel, 'world:lore'), { code: 'invalid_resource_name' });
+    await assert.rejects(data.writeWorld(novel.dir, { lore: '禁止写入' }), { code: 'invalid_resource_name' });
+    assert.equal(await fs.readFile(other, 'utf8'), '另一项目');
+    await fs.unlink(loreFile);
+   }
+   const alias = path.join(novel.dir, 'alias');
+   await fs.symlink(root, alias, 'dir');
+   await assert.rejects(readProjectText(novel.dir, path.join(alias, 'other.md')), { code: 'invalid_resource_name' });
+   await fs.unlink(alias);
+   await fs.mkdir(loreFile);
+   await assert.rejects(readProjectText(novel.dir, loreFile), { code: 'invalid_resource_name' });
+   await fs.rmdir(loreFile);
+   await fs.writeFile(loreFile, Buffer.from([0xff]));
+   await assert.rejects(readOptionalProjectText(novel.dir, loreFile), { code: 'invalid_utf8' });
+   await assert.rejects(readResource(novel, 'world:lore'), { code: 'invalid_utf8' });
+   await assert.rejects(writeResource(novel, 'world:lore', '禁止写入'), { code: 'invalid_utf8' });
+   await applyPrepared(novel, await prepareWorld('world:places', [{ name: '不依赖正文' }]));
+   assert.deepEqual(await fs.readFile(loreFile), Buffer.from([0xff]));
+   await fs.writeFile(loreFile, '正常替换符号：�');
+   assert.equal((await readResource(novel, 'world:lore')).content, '正常替换符号：�');
+  });
   await test('timeline sync and search read the event list once plus a separate strict collection', async () => {
    const { searchResources, readResource } = require('../src/main/mcp/novelResources');
    const { syncNativeNovelWorkspace } = require('../src/main/codex-runtime/nativeNovelWorkspace');

@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { isUtf8 } = require('node:buffer');
 const fs = require('node:fs/promises');
 const { contentHashExact, identityError } = require('./resourceIdentity');
 
@@ -33,12 +34,40 @@ async function assertContainedFile(root, file) {
   if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) throw identityError('resource escapes its directory');
   // Refuse symlinks in the root, ancestors below it, and the target itself.
   let current = path.resolve(root);
+  let stat;
   for (const part of ['', ...relative.split(path.sep)]) {
     if (part) current = path.join(current, part);
-    try { if ((await fs.lstat(current)).isSymbolicLink()) throw identityError('symlink resource is not allowed'); }
-    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    try { stat = await fs.lstat(current); }
+    catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
+    if (stat.isSymbolicLink()) throw identityError('symlink resource is not allowed');
   }
+  return stat;
+}
 
+async function assertProjectFile(root, file) {
+  const stat = await assertContainedFile(root, file);
+  if (stat && (!stat.isFile() || stat.nlink !== 1)) {
+    throw identityError('project resource must be a regular file without hard links');
+  }
+  return stat;
+}
+
+async function readProjectText(root, file) {
+  await assertProjectFile(root, file);
+  const bytes = await fs.readFile(file);
+  if (!isUtf8(bytes)) throw identityError('project resource is not valid UTF-8', 'invalid_utf8');
+  return bytes.toString('utf8');
+}
+
+async function readOptionalProjectText(root, file) {
+  try { return await readProjectText(root, file); }
+  catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
 }
 
 function assignEntityIds(items, prefix = 'entity') {
@@ -54,4 +83,4 @@ function assignEntityIds(items, prefix = 'entity') {
   });
 }
 
-module.exports = { assertEntityId, entityFileName, safeEntityPath, assertContainedFile, assignEntityIds };
+module.exports = { assertEntityId, entityFileName, safeEntityPath, assertContainedFile, assertProjectFile, readProjectText, readOptionalProjectText, assignEntityIds };
