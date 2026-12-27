@@ -180,6 +180,16 @@ async function appendFile(file, value) {
   if (!root) { await fs.mkdir(path.dirname(file), { recursive: true }); return fs.appendFile(file, value, 'utf8'); }
   return transaction(root, async () => writeFile(file, (await read(file) || '') + value));
 }
+
+// Keep the lease until every started read settles, even when one fails.
+async function finishReads(reads) {
+  try { return await Promise.all(reads); }
+  catch (error) {
+    await Promise.allSettled(reads);
+    throw error;
+  }
+}
+
 // A durable business protocol may commit several journaled decisions under one
 // lease. A later step's failure must not roll back a committed earlier decision.
 async function exclusive(root, fn) { return locked(root, () => fn()); }
@@ -193,4 +203,4 @@ async function committedReceipt(root, plan) {
     return tx.state === 'committed' ? tx.result : null;
   });
 }
-module.exports = { appendFile, transaction, exclusive, committedReceipt, commitPlan, writeFile, registerRoot, recover, read, hash, canonicalRoot };
+module.exports = { appendFile, transaction, exclusive, finishReads, committedReceipt, commitPlan, writeFile, registerRoot, recover, read, hash, canonicalRoot };

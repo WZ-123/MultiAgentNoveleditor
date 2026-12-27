@@ -819,7 +819,7 @@ async function revokeAsset(novelDir, { assetId, charId, chapterRef, note }) {
 }
 
 async function auditAssets(novelDir) {
-  const [assets, characters, chapters] = await Promise.all([
+  const [assets, characters, chapters] = await storage.finishReads([
     listAssets(novelDir),
     listCharacters(novelDir).catch(() => []),
     listChapters(novelDir).catch(() => []),
@@ -1884,7 +1884,7 @@ async function readChapterMeta(novelDir, name) {
 async function listChapterMetas(novelDir) {
   const chapters = await listChapters(novelDir);
   const generations = chapterDeletionGenerations(await readJson(_chapterDeleteReceiptFile(novelDir), { receipts: [] }));
-  const entries = await Promise.all(chapters.map(async (chapter) => {
+  const entries = await storage.finishReads(chapters.map(async (chapter) => {
     const head = await _readChapterHead(chapter.path, 0, 4096);
     const meta = _extractChapterMetaFromHead(head, chapter.name);
     return meta && { ...meta, generation: generations[chapter.name] || 'initial' };

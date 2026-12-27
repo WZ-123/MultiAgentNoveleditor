@@ -258,6 +258,77 @@ async function check(name, fn) { try { await fn(); passed++; console.log('PASS',
       assert.equal(malformed.results[0].snippet, '旧正文中的钟楼暗号');
       assert.equal(malformed.failures.length, 1); assert.match(JSON.stringify(malformed.failures[0]), /\b5\b/);
     });
+    await check('chapter searches recover once, read naming once and retain recovery failures', async () => {
+      const dir = await fixture('chapter-search-reads');
+      const meta = path.join(dir, 'novel.json');
+      const cfg = { id: 'chapter-search-reads', chapterNaming: { rule: '序{n}', separator: '—' } };
+      await writeJson(meta, cfg);
+      const count = 3;
+      for (let j = 0; j < count; j++) {
+        await tx.transaction(dir, async () => ({ j }), { id: 'manual-draft:fixture-' + j, fingerprint: 'test-' + j });
+      }
+      const journalDir = path.join(tx.canonicalRoot(dir), '.mana', 'transactions');
+      // First access to assets may create an index with its own write receipts.
+      const existing = new Set((await fs.readdir(journalDir)).map(name => path.join(journalDir, name)));
+      const read = fs.readFile;
+      let receipts = 0, configs = 0;
+      fs.readFile = async (file, ...args) => {
+        if (existing.has(file)) receipts++;
+        if (file === meta) configs++;
+        return read(file, ...args);
+      };
+      try {
+        assert.equal((await search.searchChapterContent(dir, '正文', 10)).length, 2);
+        assert.deepEqual([receipts, configs], [count, 0]);
+        receipts = 0;
+        assert.equal((await search.searchChapterNames(dir, '序', 10)).length, 2);
+        assert.deepEqual([receipts, configs], [count, 1]);
+        receipts = configs = 0;
+        const result = await search.searchNovel(dir, '正文', { categories: ['chapters'] });
+        assert.equal(result.status, 'complete');
+        assert.deepEqual([receipts, configs], [count, 1]);
+        receipts = configs = 0;
+        const empty = await tx.transaction(dir, () => search.searchNovel(dir, '无匹配'));
+        assert.deepEqual(empty, { status: 'complete', results: [], failures: [] });
+        assert.deepEqual([receipts, configs], [count, 1]);
+      } finally { fs.readFile = read; }
+      await fs.writeFile(meta, '{bad naming');
+      const fallback = await search.searchChapterNames(dir, 'chapter-001', 10);
+      assert.equal(fallback[0].title, 'chapter-001.md');
+      await fs.writeFile(meta, JSON.stringify({ ...cfg, chapterNaming: { rule: '新名{cn}' } }));
+      assert.equal((await search.searchChapterNames(dir, '新名', 10)).length, 2);
+      await fs.writeFile(path.join(journalDir, (await fs.readdir(journalDir))[0]), '{bad receipt');
+      const failure = await search.searchNovel(dir, '无匹配', { categories: ['chapters', 'world'] });
+      assert.equal(failure.status, 'failed');
+      assert.deepEqual(failure.failures.map(item => item.scope), ['chapterContent', 'chapterNames', 'world']);
+      assert.deepEqual(await search.searchNovel(dir, '无匹配', { categories: [] }), { status: 'complete', results: [], failures: [] });
+      assert.equal((await search.searchNovel(dir, '   ')).status, 'complete');
+    });
+
+    await check('chapter title failure waits for every started file read', async () => {
+      const dir = await fixture('header-failure');
+      const open = fs.open;
+      let finished = false;
+      const denied = Object.assign(new Error('拒绝读取标题'), { code: 'EACCES' });
+      fs.open = async (file, ...args) => {
+        if (file === path.join(dir, 'chapters/chapter-001.md')) throw denied;
+        if (file !== path.join(dir, 'chapters/chapter-002.md')) return open(file, ...args);
+        const fd = await open(file, ...args);
+        const close = fd.close.bind(fd);
+        fd.close = async () => { await close(); finished = true; };
+        return fd;
+      };
+      try {
+        await tx.exclusive(dir, async () => {
+          await assert.rejects(search.searchChapterNames(dir, '无匹配', 10), error => error === denied);
+          assert.equal(finished, true);
+        });
+        const result = await search.searchNovel(dir, '正文', { categories: ['chapters'] });
+        assert.equal(result.status, 'partial');
+        assert.equal(result.results.length, 2);
+        assert.deepEqual(result.failures.map(item => item.scope), ['chapterNames']);
+      } finally { fs.open = open; }
+    });
     await check('search distinguishes complete empty, partial unreadable resources and total failure', async () => {
       const originals = { listChapters: data.listChapters, readChapter: data.readChapter, listChapterMetas: data.listChapterMetas, listCharacters: data.listCharacters };
       try {
@@ -270,6 +341,8 @@ async function check(name, fn) { try { await fn(); passed++; console.log('PASS',
         const bad = await search.searchNovel(root, '命中', { categories: ['characters'] });
         assert.equal(bad.status, 'failed'); assert.equal(bad.results.length, 0);
         data.readChapter = async () => { throw new Error('全部正文不可读'); };
+        data.listChapters = async () => { throw new Error('目录不可读'); };
+        assert.equal((await search.searchNovel(root, '命中', { categories: ['chapters'] })).status, 'partial');
         data.listChapterMetas = async () => { throw new Error('标题不可读'); };
         assert.equal((await search.searchNovel(root, '命中', { categories: ['chapters'] })).status, 'failed');
         data.listCharacters = async () => [];

@@ -153,15 +153,6 @@ async function listResourceDescriptors(entry, options = {}) {
   return needsStoredListing(options) ? storage.exclusive(entry.dir, list) : list();
 }
 
-// Keep the lease until every started read settles, even when one fails.
-async function finishReads(reads) {
-  try { return await Promise.all(reads); }
-  catch (error) {
-    await Promise.allSettled(reads);
-    throw error;
-  }
-}
-
 function* timelineEventEntries(timeline) {
   // readTimelineEvent returns the first matching row, even when legacy numeric
   // and string IDs coincide. Keep every descriptor and its own display title.
@@ -197,7 +188,7 @@ async function buildDescriptors(entry, options, entities) {
   // Unfiltered calls still load every kind and report any canonical read error.
   const kinds = new Set((options.kinds || []).map(String));
   const needs = (...candidates) => !kinds.size || candidates.some(kind => kinds.has(kind));
-  const [chapters, characters, assets, timeline, summaryFiles, outlineHierarchy] = await finishReads([
+  const [chapters, characters, assets, timeline, summaryFiles, outlineHierarchy] = await storage.finishReads([
     needs('chapter','chapter-summary') ? novelData.listChapters(entry.dir) : [],
     needs('character','character-memory') ? novelData.listCharacters(entry.dir) : [],
     needs('asset') ? novelData.listAssets(entry.dir) : [],
@@ -437,7 +428,7 @@ async function searchListedResources(entry, descriptors, entities, query) {
       } });
     }
   };
-  await finishReads(Array.from({ length: Math.min(16, descriptors.length) }, () => worker()));
+  await storage.finishReads(Array.from({ length: Math.min(16, descriptors.length) }, () => worker()));
   const matches = indexedMatches.sort((left, right) => left.descriptorIndex - right.descriptorIndex).map((item) => item.value);
   return { matches, skippedMissing };
 }
