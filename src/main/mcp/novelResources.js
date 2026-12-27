@@ -6,6 +6,7 @@ const storage = require('../store/projectTransactions');
 const { writeJson } = require('../store/jsonStore');
 const { novelPaths } = require('../store/paths');
 const { parseFrontmatter } = require('../store/frontmatter');
+const { assertEntityId } = require('../store/entityIdentity');
 const { assertChapterName } = require('../store/resourceIdentity');
 const { hash, contractError } = require('../codex-runtime/contracts');
 
@@ -46,6 +47,10 @@ function parseResourceRef(resourceRef) {
     if (!ref.startsWith(prefix)) continue;
     const key = safeId(ref.slice(prefix.length));
     if (kind === 'asset' && key !== key.trim()) throw contractError('asset id is invalid', 'tool_scope_denied');
+    if (kind === 'character' || kind === 'character-memory') {
+      try { assertEntityId(key); }
+      catch { throw contractError(`${kind} id is invalid`, 'tool_scope_denied'); }
+    }
     return { kind, key: kind.startsWith('chapter') ? chapterName(key) : key };
   }
   throw contractError('novel resourceRef is invalid', 'tool_scope_denied');
@@ -258,6 +263,17 @@ function parseCandidateJson(resourceRef, content, novelId) {
   return value;
 }
 
+// Check the supplied identity before normalization can trim or infer it.
+// Only candidate preparation may complete an omitted field, never WAL replay.
+function parseCharacterJson({ kind, key }, content, { allowMissing = false } = {}) {
+  const resourceRef = `${kind}:${key}`;
+  const field = kind === 'character' ? 'id' : 'characterId';
+  const value = parseCandidateJson(resourceRef, content);
+  if (allowMissing && value && !Object.hasOwn(value, field)) return value;
+  if (value?.[field] !== key) throw new Error(`${resourceRef} 的 ${field} 必须与 resourceRef 一致`);
+  return value;
+}
+
 async function writeResource(entry, resourceRef, content) {
   const parsed = parseResourceRef(resourceRef);
   const value = typeof content === 'string' ? content : stableJson(content);
@@ -266,8 +282,8 @@ async function writeResource(entry, resourceRef, content) {
     await novelData.writeChapterWithMeta(entry.dir, parsed.key, value, snapshot.metadata || {}, {
       baseContent: snapshot.content, expectedExists: snapshot.exists, expectedGeneration: snapshot.generation,
     });
-  } else if (parsed.kind === 'character') await novelData.writeCharacter(entry.dir, JSON.parse(value));
-  else if (parsed.kind === 'character-memory') await novelData.writeCharacterMemory(entry.dir, JSON.parse(value), parsed.key);
+  } else if (parsed.kind === 'character') await novelData.writeCharacter(entry.dir, parseCharacterJson(parsed, value));
+  else if (parsed.kind === 'character-memory') await novelData.writeCharacterMemory(entry.dir, parseCharacterJson(parsed, value), parsed.key);
   else if (parsed.kind === 'asset') {
     const asset = parseCandidateJson(resourceRef, value);
     if (stableJson(novelData.normalizeAsset(asset)) !== value) throw new Error(`${resourceRef} 需要完整的资产快照`);
@@ -316,7 +332,7 @@ async function readResource(entry, resourceRef) {
     value = await novelData.readChapter(entry.dir, parsed.key, { required: true });
   }
   else if (parsed.kind === 'chapter-summary') value = await novelData.readStoredSummary(entry.dir, parsed.key);
-  else if (parsed.kind === 'character') value = await novelData.readCharacter(entry.dir, parsed.key);
+  else if (parsed.kind === 'character') value = await novelData.readCharacter(entry.dir, parsed.key, { exact: true });
   else if (parsed.kind === 'character-memory') value = await novelData.readStoredCharacterMemory(entry.dir, parsed.key);
   else if (parsed.kind === 'asset') value = await novelData.readAsset(entry.dir, parsed.key);
   else if (parsed.kind === 'timeline') value = await novelData.readTimelineStrict(entry.dir);
@@ -448,6 +464,7 @@ module.exports = {
   normalizeSearchText,
   page,
   parseCandidateJson,
+  parseCharacterJson,
   parseResourceRef,
   proseRepetitionEvidence,
   readResource,

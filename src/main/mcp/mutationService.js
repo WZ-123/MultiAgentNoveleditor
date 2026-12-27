@@ -12,7 +12,7 @@ const { readJson, writeJson } = require('../store/jsonStore');
 const storage = require('../store/projectTransactions');
 const { paths, novelPaths } = require('../store/paths');
 const { hash } = require('../codex-runtime/contracts');
-const { parseCandidateJson, parseResourceRef, readResource, writeResource, deleteResource, stableJson, assertTimelineRepresentation } = require('./novelResources');
+const { parseCandidateJson, parseCharacterJson, parseResourceRef, readResource, writeResource, deleteResource, stableJson, assertTimelineRepresentation } = require('./novelResources');
 const { ResourceLockService } = require('../store/resourceLockService');
 
 const locks = new ResourceLockService();
@@ -60,15 +60,13 @@ function canonicalCandidate(resourceRef, content, snapshot) {
     const previous = snapshot?.content ? parseCandidateJson(resourceRef, snapshot.content) : null;
     return stableJson(novelData.normalizeAsset({ ...previous, ...asset }));
   }
-  if (parsed.kind === 'character') {
-    const value = novelData.normalizeCharacter(parseCandidateJson(resourceRef, content), { migrateLegacy: false });
-    if (!value?.id || value.id !== parsed.key) throw new Error(`${resourceRef} 的 character.id 必须与 resourceRef 一致`);
+  if (parsed.kind === 'character' || parsed.kind === 'character-memory') {
+    const input = parseCharacterJson(parsed, content, { allowMissing: true });
+    if (parsed.kind === 'character-memory') return stableJson(novelData.normalizeCharacterMemory(input, parsed.key));
+    const value = novelData.normalizeCharacter(input, { migrateLegacy: false });
+    // Keep the existing eligibility check for cards submitted without an ID.
+    if (value?.id !== parsed.key) throw new Error(`${resourceRef} 的 character.id 必须与 resourceRef 一致`);
     return stableJson({ schemaVersion: 1, ...value });
-  }
-  if (parsed.kind === 'character-memory') {
-    const value = novelData.normalizeCharacterMemory(parseCandidateJson(resourceRef, content), parsed.key);
-    if (value.characterId !== parsed.key) throw new Error(`${resourceRef} 的 characterId 必须与 resourceRef 一致`);
-    return stableJson(value);
   }
   if (parsed.kind === 'timeline') {
     const values = parseCandidateJson(resourceRef, content);

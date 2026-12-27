@@ -44,6 +44,62 @@ async function run() {
     changes: [{ resourceRef: 'character:new-character', mode: 'create', content: { id: 'new-character', name: '覆盖' } }],
   }), /cannot create|create/u);
 
+  // A lookup alias can equal a deleted card's ID. Only the exact ID owns
+  // approvals, version checks, offline receipts and recovery writes.
+  const a = { id: 'a', name: '甲', aliases: ['小甲'] };
+  const b = { id: 'b', name: '乙', aliases: ['a'] };
+  await novelData.writeCharacter(entry.dir, a);
+  await novelData.writeCharacter(entry.dir, b);
+  await novelData.writeCharacterMemory(entry.dir, { characterId: a.id });
+  const first = await readResource(entry, 'character:a');
+  const second = await readResource(entry, 'character:b');
+  const memory = await readResource(entry, 'character-memory:a');
+  const prepare = change => prepareChanges(entry, { reason: '角色身份', changes: [change] });
+  const remove = { resourceRef: first.resourceRef, mode: 'delete', baseHash: first.sourceHash };
+  assert.equal((await novelData.readCharacter(entry.dir, '小甲')).id, 'a');
+  const readTool = require('../src/main/mcp/tools').getToolByName('read_novel_resource');
+  for (const resourceRef of ['character:小甲', 'character:甲', 'character:A']) {
+    const result = await readTool.handler({ resourceRef }, { novel: entry, novelDir: entry.dir });
+    assert.equal(result.structuredContent.exists, false);
+    assert.equal(result.structuredContent.hash, undefined);
+    await assert.rejects(readResource(entry, resourceRef), { code: 'context_incomplete' });
+    await assert.rejects(prepare({ ...remove, resourceRef }));
+  }
+  for (const [target, key, field] of [[first, 'character', 'id'], [memory, 'character-memory', 'characterId']]) {
+    const { resourceRef, sourceHash: baseHash } = target;
+    for (const alias of [key + ': a', key + ':a ', key + ':.', key + ':a\tb']) {
+      await assert.rejects(readResource(entry, alias), { code: 'tool_scope_denied' });
+      await assert.rejects(writeResource(entry, alias, target.content), { code: 'tool_scope_denied' });
+    }
+    for (const id of ['b', ' a', 'a ', '', null]) {
+      const content = { ...JSON.parse(target.content), [field]: id, name: '不能改到乙' };
+      await assert.rejects(prepare({ resourceRef, mode: 'replace', baseHash, content }));
+      await assert.rejects(writeResource(entry, resourceRef, JSON.stringify(content)));
+    }
+    await assert.rejects(writeResource(entry, resourceRef, { name: 'a' }));
+    const omitted = await prepare({ resourceRef, mode: 'replace', baseHash, content: { name: 'a' } });
+    assert.equal(JSON.parse(omitted.preview[0].after)[field], 'a');
+    assert.deepEqual(await readResource(entry, resourceRef), target);
+  }
+  await assert.rejects(prepare({ resourceRef: first.resourceRef, mode: 'replace', baseHash: first.sourceHash, content: { name: '乙' } }));
+  assert.deepEqual(await readResource(entry, second.resourceRef), second);
+  await applyPrepared(entry, await prepare(remove));
+  assert.equal((await novelData.readCharacter(entry.dir, 'a')).id, 'b');
+  await assert.rejects(readResource(entry, first.resourceRef), { code: 'context_incomplete' });
+  assert.deepEqual(await readResource(entry, memory.resourceRef), memory);
+  await applyPrepared(entry, await prepare({ resourceRef: first.resourceRef, mode: 'create', content: a }));
+  const offline = await require('../src/main/store/offlineLog').appendEntry({ novelId: entry.id, type: 'character', change: remove });
+  const { syncEntry } = require('../src/main/sync/offlineSync');
+  const receipt = await syncEntry(entry.id, offline.id);
+  assert.equal(receipt.afterHash, hash(null));
+  assert.deepEqual(await syncEntry(entry.id, offline.id), receipt);
+  await assert.rejects(readResource(entry, first.resourceRef), { code: 'context_incomplete' });
+  assert.deepEqual(await readResource(entry, second.resourceRef), second);
+  const special = '阿 甲:旧名';
+  await writeJson(path.join(entry.dir, 'characters', 'legacy-card.json'), { id: special, name: '历史角色' });
+  assert.equal(JSON.parse((await readResource(entry, 'character:' + special)).content).id, special);
+  await assert.rejects(readResource(entry, 'character:legacy-card'), { code: 'context_incomplete' });
+
   await novelData.writeChapterWithMeta(entry.dir, 'chapter-empty.md', '', {}, { baseContent: '' });
   const adoptedPlaceholder = await applyPrepared(entry, await prepareChanges(entry, {
     reason: '首次填充编辑器创建的空章节占位',
@@ -331,11 +387,20 @@ async function run() {
     transactionId: 'foreign-identity', novelId: entry.id, novelDir: entry.dir, status: 'prepared',
     resources: [{ resourceRef: 'novel:meta', before: foreign, beforeHash: hash(foreign), afterHash: savedJson.resources[0].afterHash, existed: true }],
   });
+  const wrongCard = JSON.stringify({ ...b, name: '错误日志不可改写乙' });
+  unsafeWal.transactions.push({
+    transactionId: 'foreign-character', novelId: entry.id, novelDir: entry.dir, status: 'prepared',
+    resources: [{ resourceRef: first.resourceRef, before: wrongCard, beforeHash: hash(wrongCard), afterHash: hash(null), existed: true }],
+  });
   await writeJson(walFile, unsafeWal);
   await assert.rejects(recoverIncompleteTransactions(), { code: 'recovery_required' });
   assert.equal((await novels.getNovelById(entry.id)).title, novel.title);
   assert.deepEqual(JSON.parse((await readResource(entry, 'novel:meta')).content), updated);
-  assert.equal((await readJson(walFile)).blocked, true);
+  assert.deepEqual(await readResource(entry, second.resourceRef), second);
+  await assert.rejects(readResource(entry, first.resourceRef), { code: 'context_incomplete' });
+  const blocked = await readJson(walFile);
+  assert.equal(blocked.blocked, true);
+  assert.equal(blocked.transactions.find(item => item.transactionId === 'foreign-character').status, 'recovery_required');
   console.log('novel-mcp-mutation: ok');
 }
 
