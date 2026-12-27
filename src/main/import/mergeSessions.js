@@ -282,6 +282,32 @@ function summaryFor(session) {
     disputed: session.items.filter((i) => i.status === 'disputed').length, pending: session.items.filter((i) => i.status === 'pending').length };
 }
 async function getMergeSummary(id) { const s = await getMergeSession(id); return s ? summaryFor(s) : null; }
+function unresolved(item) {
+  return Object.assign(new Error('合并取舍不完整或与审阅内容不符，请核对：' + item.relative), { code: 'unresolved_conflicts', retryable: true });
+}
+
+function checkBaseline(item) {
+  if ((item.before !== null && typeof item.before !== 'string') || digest(item.before) !== item.beforeHash) throw unresolved(item);
+}
+
+// Only keeping an absent original can produce null. An explicitly empty edit
+// is a text file, never an instruction to delete an existing resource.
+function reviewedContent(item) {
+  checkBaseline(item);
+  const { resolution, resolvedContent, before } = item;
+  if (item.status !== 'resolved') throw unresolved(item);
+  if (resolution === 'right') {
+    if (resolvedContent !== item.rightContent && !(before === null && resolvedContent === null)) throw unresolved(item);
+    return before;
+  }
+  if (typeof resolvedContent !== 'string') throw unresolved(item);
+  if (resolution === 'left') {
+    if (resolvedContent !== item.leftContent) throw unresolved(item);
+  } else if (!['edited', 'ai_merged'].includes(resolution)) throw unresolved(item);
+  if (item.type === 'character' && Object.hasOwn(item, 'identityTarget') && (item.identityTarget ?? item.independentCharacterId) !== item.characterId) throw unresolved(item);
+  return resolvedContent;
+}
+
 async function commitMerge(id, authority) {
   const session = await storage.exclusive(materialRoot(), () => mustGet(id));
   const run = await authority.read();
@@ -293,21 +319,25 @@ async function commitMerge(id, authority) {
     if (run.commitDecision.id !== id || !run.commitDecision.plan) throw Object.assign(new Error('合并决定缺少已绑定的文件计划'), { code: 'recovery_required', retryable: true });
     plan = structuredClone(run.commitDecision.plan);
   } else {
-    const summary = summaryFor(session);
-    if (summary.pending || summary.disputed) throw Object.assign(new Error('all imported resources require a resolved decision'), { code: 'unresolved_conflicts', retryable: true });
     if (!session.items.length) throw Object.assign(new Error('import has no resources to merge'), { code: 'empty_merge_plan' });
     const changes = [];
     for (const item of session.items) {
-      const after = item.resolution === 'right' ? item.before : item.resolvedContent;
+      const after = reviewedContent(item);
       if (after !== null && item.relative.endsWith('.json')) {
         const object = JSON.parse(after);
-        if (item.type === 'character' && after !== item.before && object.id !== item.characterId) throw new Error('resolved character identity must match reviewed target');
+        if (item.type === 'character' && after !== item.before && object?.id !== item.characterId) throw unresolved(item);
         if (item.relative === 'world/places.json' && !Array.isArray(object.places)) throw new Error('places must be an array');
       }
       if (after !== null && item.relative.endsWith('.jsonl')) for (const line of after.split('\n').filter(Boolean)) JSON.parse(line);
       changes.push({ relative: item.relative, before: item.before, beforeHash: item.beforeHash, after });
     }
-    if (session.items.some(item => item.resolution !== 'right')) changes.push(...(session.sourceSnapshots || []));
+    if (session.items.some(item => item.resolution !== 'right')) {
+      for (const source of session.sourceSnapshots || []) {
+        checkBaseline(source);
+        if (typeof source.after !== 'string') throw unresolved(source);
+        changes.push(source);
+      }
+    }
     // Read-only source dependencies travel with the durable decision, never as
     // no-op writes to the author's chapters.
     plan = { id, changes, sourceDependencies: await scanDependencies(session), state: 'prepared' };
@@ -335,6 +365,11 @@ async function commitMerge(id, authority) {
           }
           if (owner) verified.add(item.relative);
         }
+      }
+      // A stale character binding follows the existing re-review path first.
+      // Otherwise a mismatched display must not authorize replacing unseen text.
+      for (const item of session.items) {
+        if (item.rightContent !== (item.before ?? '')) throw unresolved(item);
       }
       for (const item of session.items.filter(item => item.outlineMaster)) {
         const relative = path.relative(session.novelDir, await data.resolveOutlineMasterPath(session.novelDir)).replaceAll(path.sep, '/');

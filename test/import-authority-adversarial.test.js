@@ -135,6 +135,62 @@ async function ready(service, input = {}) {
       assert.equal((await merge.getMergeSession(created.sessionId)).sourceSnapshots[0].after, body);
       await service.cancel(run.runId);
     });
+    await check('missing or mismatched resolved bytes cannot delete an original or commit a sibling choice', async () => {
+      const target = await novels.createNovel({ dir: path.join(temp, 'broken-choice'), title: '选择完整性' });
+      const service = new ImportSagaService({ analyzer });
+      const run = await ready(service, { targetNovelId: target.id });
+      const root = path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging', (await service.get(run.runId)).importId);
+      const chapter = 'chapters/chapter-001.md', lore = 'world/lore.md';
+      const original = '作者原稿\r\n';
+      await fs.writeFile(path.join(target.dir, chapter), original);
+      await fs.writeFile(path.join(root, lore), '候选世界观');
+      await fs.unlink(path.join(target.dir, lore)).catch(e => { if (e.code !== 'ENOENT') throw e; });
+      await data.writeCharacter(target.dir, { id: 'a', name: '甲' });
+      await data.writeCharacter(root, { id: 'a', name: '候选甲' });
+      const evidence = '原始来源';
+      const source = '.mana/analysis-sources/' + require('../src/main/store/resourceIdentity').contentHashExact(evidence) + '.txt';
+      for (const dir of [target.dir, root]) {
+        await fs.mkdir(path.join(dir, '.mana/analysis-sources'), { recursive: true });
+        await fs.writeFile(path.join(dir, source), evidence);
+      }
+      const { sessionId, items } = await service.createMerge(run.runId, target.id);
+      for (const item of items) await merge.resolveConflict(sessionId, item.id, item.relative === lore ? 'right' : 'left');
+      const saved = path.join(mergeSessions.materialRoot(), sessionId + '.json');
+      const clean = JSON.parse(await fs.readFile(saved));
+      const chapterItem = clean.items.find(item => item.relative === chapter);
+      for (const damaged of [
+        s => { s.sourceSnapshots[0].after = null; },
+        s => { s.items.find(item => item.type === 'character').identityTarget = 'b'; },
+        s => { s.items.find(item => item.relative === lore).resolvedContent = '未选择的文本'; },
+        s => {
+          const card = s.items.find(item => item.type === 'character');
+          card.leftContent = card.resolvedContent = JSON.stringify({ id: 'b', name: '另一个角色' });
+        },
+        (s, c) => { c.before = '并非原稿'; },
+        (s, c) => { c.rightContent = '错误展示的旧稿'; },
+        (s, c) => { delete c.resolution; },
+        (s, c) => { c.resolution = 'edited'; delete c.resolvedContent; },
+        (s, c) => { c.leftContent = '其他候选'; },
+        (s, c) => { c.resolvedContent = null; },
+      ]) {
+        const state = structuredClone(clean);
+        damaged(state, state.items.find(item => item.relative === chapter));
+        const bytes = JSON.stringify(state);
+        await fs.writeFile(saved, bytes);
+        await assert.rejects(merge.finalizeMerge(sessionId), { code: 'unresolved_conflicts' });
+        assert.equal(await fs.readFile(saved, 'utf8'), bytes, 'failed validation must not rewrite a review');
+        assert.equal((await service.get(run.runId)).commitDecision, null);
+        assert.equal(await fs.readFile(path.join(target.dir, chapter), 'utf8'), original);
+        assert.equal(await fs.readFile(path.join(target.dir, source), 'utf8'), evidence);
+        assert.equal((await data.readCharacter(target.dir, 'a')).name, '甲');
+      }
+      await merge.resetItem(sessionId, chapterItem.id);
+      await merge.resolveConflict(sessionId, chapterItem.id, 'edited', { resolvedContent: '' });
+      await merge.finalizeMerge(sessionId);
+      assert.equal(await fs.readFile(path.join(target.dir, chapter), 'utf8'), '');
+      await assert.rejects(fs.access(path.join(target.dir, lore)), { code: 'ENOENT' });
+      assert.equal((await data.readCharacter(target.dir, 'a')).name, '候选甲');
+    });
     await check('formal execution cannot read an unacknowledged choice that will roll back', async () => {
       const target = await novels.createNovel({ dir: path.join(temp, 'pending-choice'), title: '取舍隔离' });
       const service = new ImportSagaService({ analyzer }); const run = await ready(service, { targetNovelId: target.id }); const session = await service.createMerge(run.runId, target.id);
