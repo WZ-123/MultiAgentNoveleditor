@@ -28,6 +28,122 @@ async function check(name, fn) { try { await fn(); passed++; console.log('PASS',
   }
   const request = (extra = {}) => ({ volumeId: 'v1', baseStructure: structure, chapterFiles: ['chapter-001.md'], confirmed: true, commandId: 'delete-test', ...extra });
   try {
+    const one = 'chapter-001.md', two = 'chapter-002.md';
+    const chapterLog = dir => path.join(dir, '.mana', 'chapter-delete-receipts.json');
+    const structureLog = dir => path.join(dir, '.mana', 'structure-delete-receipts.json');
+    const remove = (dir, name, commandId) => data.deleteChapter(dir, name, { confirmed: true, commandId });
+    await check('a delete command belongs to one file even after a same-byte recreation', async () => {
+      const dir = await fixture('command-target');
+      const receipt = await remove(dir, one, 'original');
+      await assert.rejects(remove(dir, two, 'original'), /命令|command/);
+      await data.writeChapterWithMeta(dir, one, '原正文', { volume: 1, section: 1 });
+      assert.deepEqual(await remove(dir, one, 'original'), receipt);
+      assert.equal(await data.readChapter(dir, one), '原正文');
+      assert.equal(await data.readChapter(dir, two), '其他卷正文');
+      await remove(dir, 'chapter-999.md', 'missing');
+      await assert.rejects(remove(dir, two, 'missing'), /命令|command/);
+    });
+    await check('parallel deletes in one project transaction keep both generations', async () => {
+      const dir = await fixture('nested-deletes');
+      await tx.transaction(dir, () => Promise.all([remove(dir, one, 'first'), remove(dir, two, 'second')]));
+      assert.equal((await data.readChapterWithMeta(dir, one)).generation, 'deleted:first');
+      assert.equal((await data.readChapterWithMeta(dir, two)).generation, 'deleted:second');
+    });
+    await check('a stale generation cannot legitimize an old draft or be silently repaired', async () => {
+      const dir = await fixture('ledger-conflict');
+      const before = await data.readChapterWithMeta(dir, one);
+      const raw = await fs.readFile(path.join(dir, 'chapters', one));
+      const receipt = await remove(dir, one, 'original');
+      await fs.writeFile(path.join(dir, 'chapters', one), raw);
+      const ledger = JSON.parse(await fs.readFile(chapterLog(dir)));
+      for (const invalid of [
+        { ...ledger, generations: { [one]: 'initial' } },
+        { ...ledger, generations: { [one]: 'deleted:other' } },
+        { ...ledger, generations: { [two]: 'deleted:original' } },
+        { ...ledger, generations: [] }, { ...ledger, schemaVersion: 2 },
+        { receipts: [receipt, receipt] }, { receipts: [{ ...receipt, deleted: 'false' }] },
+        { receipts: [{ ...receipt, name: '../chapter-001.md' }] }, { receipts: [null] }, {}, null, [],
+      ]) {
+        const bytes = JSON.stringify(invalid);
+        await fs.writeFile(chapterLog(dir), bytes);
+        await assert.rejects(data.writeChapterWithMeta(dir, one, '旧草稿', before.metadata, { expectedGeneration: before.generation, baseContent: before.content }));
+        await assert.rejects(data.readChapterWithMeta(dir, one));
+        await assert.rejects(data.listChapterMetas(dir));
+        await assert.rejects(remove(dir, one, 'original'));
+        await assert.rejects(remove(dir, two, 'later'));
+        assert.equal(await fs.readFile(chapterLog(dir), 'utf8'), bytes);
+        assert.deepEqual(await fs.readFile(path.join(dir, 'chapters', one)), raw);
+        assert.equal(await data.readChapter(dir, two), '其他卷正文');
+      }
+    });
+    await check('neither deletion ledger accepts external links, including for replay', async () => {
+      const dir = await fixture('foreign-ledger');
+      await data.deleteStructure(dir, request());
+      for (const file of [chapterLog(dir), structureLog(dir)]) {
+        const foreign = file + '.external';
+        await fs.rename(file, foreign);
+        const bytes = await fs.readFile(foreign);
+        for (const link of [fs.link, fs.symlink]) {
+          await link(foreign, file);
+          if (file === chapterLog(dir)) {
+            await assert.rejects(data.readChapterWithMeta(dir, one));
+            await assert.rejects(remove(dir, two, 'later'));
+          }
+          await assert.rejects(data.deleteStructure(dir, request()));
+          assert.deepEqual(await fs.readFile(foreign), bytes);
+          await fs.unlink(file);
+        }
+        await fs.rename(foreign, file);
+      }
+    });
+    await check('a fresh volume delete cannot reuse a single-chapter receipt', async () => {
+      for (const deleted of [true, false]) {
+        const dir = await fixture('child-command-' + deleted);
+        const file = path.join(dir, 'chapters', one);
+        const bytes = await fs.readFile(file);
+        if (!deleted) await fs.unlink(file);
+        assert.equal((await remove(dir, one, 'delete-test:' + one)).deleted, deleted);
+        await fs.writeFile(file, bytes);
+        await assert.rejects(data.deleteStructure(dir, request()), /命令|command/);
+        assert.deepEqual(await fs.readFile(file), bytes);
+        assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, 'novel.json'))).structure, structure);
+        await assert.rejects(fs.stat(structureLog(dir)), { code: 'ENOENT' });
+      }
+    });
+    await check('legacy deletes, latest successful generation, pruned commands and extensions survive', async () => {
+      const dir = await fixture('ledger-history');
+      const old = { name: one, commandId: 'old', deleted: true };
+      const latest = { ...old, commandId: 'latest' };
+      const legacy = { extension: { v: true }, receipts: [old, latest, { name: one, commandId: 'missing', deleted: false }] };
+      await fs.writeFile(chapterLog(dir), JSON.stringify(legacy));
+      assert.equal((await data.readChapterWithMeta(dir, one)).generation, 'deleted:latest');
+      assert.deepEqual(await remove(dir, one, 'old'), old);
+      assert.deepEqual(JSON.parse(await fs.readFile(chapterLog(dir))), legacy);
+      await remove(dir, 'chapter-999.md', 'later');
+      const ledger = JSON.parse(await fs.readFile(chapterLog(dir)));
+      assert.deepEqual(ledger.extension, legacy.extension);
+      assert.equal(ledger.generations[one], 'deleted:latest');
+      await fs.writeFile(chapterLog(dir), JSON.stringify({ ...ledger, receipts: [] }));
+      await assert.rejects(remove(dir, one, 'latest'), /命令|command/);
+      await assert.rejects(remove(dir, two, 'latest'), /命令|command/);
+      assert.equal((await data.listChapterMetas(dir))[0].generation, 'deleted:latest');
+    });
+    await check('structure replay checks the recorded target and preserves ledger extensions', async () => {
+      const dir = await fixture('structure-log');
+      await fs.writeFile(structureLog(dir), JSON.stringify({ receipts: [], extension: 7 }));
+      const receipt = await data.deleteStructure(dir, request());
+      const ledger = JSON.parse(await fs.readFile(structureLog(dir)));
+      assert.equal(ledger.extension, 7);
+      for (const invalid of [
+        { ...ledger, schemaVersion: 2 }, { receipts: [receipt, receipt] },
+        { receipts: [{ ...receipt, volumeId: 'v2' }] }, { receipts: [{ ...receipt, removedFiles: [two] }] },
+        { receipts: [{ ...receipt, deletedFiles: [] }] }, { receipts: [{ ...receipt, structure }] },
+      ]) {
+        await fs.writeFile(structureLog(dir), JSON.stringify(invalid));
+        await assert.rejects(data.deleteStructure(dir, request()));
+        assert.deepEqual(JSON.parse(await fs.readFile(structureLog(dir))), invalid);
+      }
+    });
     await check('confirmed volume delete commits files, tree, snapshots and idempotent receipt', async () => {
       const dir = await fixture('normal'); const r = await data.deleteStructure(dir, request());
       assert.deepEqual(r.deletedFiles, ['chapter-001.md']);

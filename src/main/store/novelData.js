@@ -1823,18 +1823,63 @@ async function readChapterRaw(novelDir, name) {
   return readTextOrEmpty(novelDir, chapterPath(novelDir, name));
 }
 
-// Deletion generations live with the existing receipts, including after receipt
-// history is pruned. A recreated filename must not accept its predecessor's draft.
-function chapterDeletionGenerations(ledger) {
-  const generations = {};
-  for (const receipt of ledger.receipts || []) {
-    if (receipt.deleted && receipt.name) generations[receipt.name] = `deleted:${receipt.commandId}`;
-  }
-  return { ...generations, ...ledger.generations };
+function invalidDeleteLedger() {
+  return identityError('删除回执损坏或命令与目标不一致', 'invalid_delete_ledger');
 }
+
+const validCommandId = id => typeof id === 'string' && id.length > 0 && id === id.trim();
+const validReceiptVersion = value => !_hasOwn(value, 'schemaVersion') || value.schemaVersion === 1;
+const validDeleteHash = hash => typeof hash === 'string' && /^[a-f0-9]{64}$/u.test(hash);
+const validDeleteName = name => typeof name === 'string' && assertChapterName(name) === name;
+
+async function readDeleteLedger(novelDir, kind) {
+  const file = path.join(novelPaths(novelDir).mana, kind + '-delete-receipts.json');
+  const raw = await readOptionalProjectText(novelDir, file);
+  let ledger = kind === 'chapter' ? { schemaVersion: 1, receipts: [] } : { receipts: [] };
+  if (raw !== null) {
+    try { ledger = JSON.parse(raw); }
+    catch { throw invalidDeleteLedger(); }
+  }
+  if (!_isPlainObject(ledger) || !validReceiptVersion(ledger) || !Array.isArray(ledger.receipts)) throw invalidDeleteLedger();
+  const commands = new Map();
+  for (const row of ledger.receipts) {
+    if (!_isPlainObject(row) || !validReceiptVersion(row) || !validCommandId(row.commandId) || commands.has(row.commandId)) throw invalidDeleteLedger();
+    commands.set(row.commandId, row);
+  }
+  return { file, ledger, commands };
+}
+
+// Old ledgers only have receipts. Only successful deletes advance the generation.
+// A retained generation reserves its command even after the 500-row history rolls over.
+async function readChapterDeleteLedger(novelDir) {
+  const log = await readDeleteLedger(novelDir, 'chapter');
+  const { ledger, commands } = log;
+  const latest = {};
+  for (const row of ledger.receipts) {
+    if (!validDeleteName(row.name) || typeof row.deleted !== 'boolean'
+        || (_hasOwn(row, 'treeChanged') && row.treeChanged !== row.deleted)
+        || (_hasOwn(row, 'reason') && row.reason !== (row.deleted ? 'deleted' : 'not_found'))
+        || (_hasOwn(row, 'beforeHash') && !validDeleteHash(row.beforeHash))) throw invalidDeleteLedger();
+    if (row.deleted) latest[row.name] = 'deleted:' + row.commandId;
+  }
+  if (!_hasOwn(ledger, 'generations')) ledger.generations = latest;
+  if (!_isPlainObject(ledger.generations)) throw invalidDeleteLedger();
+  for (const [name, generation] of Object.entries(latest)) {
+    if (ledger.generations[name] !== generation) throw invalidDeleteLedger();
+  }
+  for (const [name, generation] of Object.entries(ledger.generations)) {
+    if (!validDeleteName(name) || typeof generation !== 'string' || !generation.startsWith('deleted:')) throw invalidDeleteLedger();
+    const id = generation.slice('deleted:'.length);
+    if (!validCommandId(id)) throw invalidDeleteLedger();
+    if (!commands.has(id)) commands.set(id, null);
+    else if (!commands.get(id)?.deleted || commands.get(id).name !== name) throw invalidDeleteLedger();
+  }
+  return log;
+}
+
 async function readChapterGeneration(novelDir, name) {
-  const ledger = await readJson(_chapterDeleteReceiptFile(novelDir), { receipts: [] });
-  return chapterDeletionGenerations(ledger)[name] || 'initial';
+  const { ledger } = await readChapterDeleteLedger(novelDir);
+  return ledger.generations[name] || 'initial';
 }
 
 /**
@@ -1907,8 +1952,12 @@ async function readChapterMeta(novelDir, name) {
 }
 
 async function listChapterMetas(novelDir) {
+  const { ledger } = await readChapterDeleteLedger(novelDir);
+  return chapterMetasWithGenerations(novelDir, ledger.generations);
+}
+
+async function chapterMetasWithGenerations(novelDir, generations) {
   const chapters = await listChapters(novelDir);
-  const generations = chapterDeletionGenerations(await readJson(_chapterDeleteReceiptFile(novelDir), { receipts: [] }));
   const entries = await storage.finishReads(chapters.map(async (chapter) => {
     const head = await _readChapterHead(novelDir, chapter.path);
     const meta = _extractChapterMetaFromHead(head, chapter.name);
@@ -2128,92 +2177,122 @@ async function restoreChapterRevision(novelDir, name, revisionId, options = {}) 
   };
 }
 
-function _chapterDeleteReceiptFile(novelDir) {
-  return path.join(ensureNovelLayout(novelDir).mana, 'chapter-delete-receipts.json');
+function commandConflict() {
+  return new Error('删除命令 commandId 已用于其他目标或已过期');
+}
+
+// Concurrent deletes may inherit the same project transaction.
+function withChapterDeleteLedger(novelDir, operation) {
+  return fileLocks.withLocks([novelPaths(novelDir).mana], async () => operation(await readChapterDeleteLedger(novelDir)));
 }
 
 async function deleteChapter(novelDir, name, options = {}) {
   const safeName = assertChapterName(name);
   const commandId = _cleanStr(options.commandId) || generateId('delete-chapter');
-  const receiptFile = _chapterDeleteReceiptFile(novelDir);
-  return fileLocks.withLocks([receiptFile], async () => {
-    const ledger = await readJson(receiptFile, { schemaVersion: 1, receipts: [] });
-    ledger.generations = chapterDeletionGenerations(ledger);
-    const previous = (ledger.receipts || []).find((receipt) => receipt.commandId === commandId);
-    if (previous) return previous;
-
-    const file = chapterPath(novelDir, safeName);
-    const raw = await readOptionalProjectText(novelDir, file);
-    if (raw === null) {
-      const receipt = {
-        schemaVersion: 1, commandId, name: safeName, deleted: false,
-        reason: 'not_found', treeChanged: false, deletedAt: new Date().toISOString(),
-      };
-      ledger.receipts = [...(ledger.receipts || []), receipt].slice(-500);
-      await writeJson(receiptFile, ledger, { mode: 0o600 });
-      return receipt;
+  return withChapterDeleteLedger(novelDir, async log => {
+    if (log.commands.has(commandId)) {
+      const previous = log.commands.get(commandId);
+      if (previous?.name !== safeName) throw commandConflict();
+      return previous;
     }
-
-    if (options.confirmed !== true) {
-      const error = new Error('deleting an existing chapter requires explicit confirmation');
-      error.code = 'confirmation_required';
-      throw error;
-    }
-    const parsed = parseFrontmatter(raw);
-    const revision = await createChapterRevision(
-      novelDir,
-      safeName,
-      parsed.metadata ? parsed.body : raw,
-      parsed.metadata || null,
-      { source: 'delete', revisionLabel: '删除前快照' },
-    );
-    const beforeHash = contentHashExact(raw);
-    await deleteFile(file);
-    try {
-      await fs.access(file);
-      const error = new Error('chapter still exists after deletion');
-      error.code = 'storage_readback_mismatch';
-      throw error;
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
-    }
-    const receipt = {
-      schemaVersion: 1, commandId, name: safeName, deleted: true,
-      reason: 'deleted', treeChanged: true, revisionId: revision?.id || null,
-      beforeHash, deletedAt: new Date().toISOString(),
-    };
-    ledger.generations[safeName] = `deleted:${commandId}`;
-    ledger.receipts = [...(ledger.receipts || []), receipt].slice(-500);
-    await writeJson(receiptFile, ledger, { mode: 0o600 });
+    const receipt = await deleteChapterFile(novelDir, safeName, commandId, options.confirmed);
+    await appendDeleteReceipts(log, [receipt]);
     return receipt;
   });
+}
+
+async function appendDeleteReceipts({ file, ledger }, receipts) {
+  for (const receipt of receipts) {
+    if (receipt.deleted) ledger.generations[receipt.name] = 'deleted:' + receipt.commandId;
+  }
+  ledger.receipts = [...ledger.receipts, ...receipts].slice(-500);
+  await writeJson(file, ledger, { mode: 0o600 });
+}
+
+async function deleteChapterFile(novelDir, safeName, commandId, confirmed) {
+  const file = chapterPath(novelDir, safeName);
+  const raw = await readOptionalProjectText(novelDir, file);
+  if (raw === null) {
+    return {
+      schemaVersion: 1, commandId, name: safeName, deleted: false,
+      reason: 'not_found', treeChanged: false, deletedAt: new Date().toISOString(),
+    };
+  }
+
+  if (confirmed !== true) {
+    const error = new Error('deleting an existing chapter requires explicit confirmation');
+    error.code = 'confirmation_required';
+    throw error;
+  }
+  const parsed = parseFrontmatter(raw);
+  const revision = await createChapterRevision(
+    novelDir,
+    safeName,
+    parsed.metadata ? parsed.body : raw,
+    parsed.metadata || null,
+    { source: 'delete', revisionLabel: '删除前快照' },
+  );
+  const beforeHash = contentHashExact(raw);
+  await deleteFile(file);
+  try {
+    await fs.access(file);
+    const error = new Error('chapter still exists after deletion');
+    error.code = 'storage_readback_mismatch';
+    throw error;
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  return {
+    schemaVersion: 1, commandId, name: safeName, deleted: true,
+    reason: 'deleted', treeChanged: true, revisionId: revision?.id || null,
+    beforeHash, deletedAt: new Date().toISOString(),
+  };
+}
+
+async function readStructureDeleteLedger(novelDir) {
+  const log = await readDeleteLedger(novelDir, 'structure');
+  for (const row of log.ledger.receipts) {
+    if (!validDeleteHash(row.fingerprint) || !validCommandId(row.volumeId)
+        || (row.sectionId !== null && !validCommandId(row.sectionId))
+        || !Array.isArray(row.removedFiles) || !row.removedFiles.every(validDeleteName)
+        || new Set(row.removedFiles).size !== row.removedFiles.length
+        || JSON.stringify(row.deletedFiles) !== JSON.stringify(row.removedFiles)
+        || row.structure?.version !== 2 || !Array.isArray(row.structure.volumes)) throw invalidDeleteLedger();
+  }
+  return log;
 }
 
 // Called inside the same project transaction as single-chapter deletion.
 // The confirmed tree and file set are prerequisites, never positional guesses.
 async function deleteStructure(novelDir, request = {}) {
+  return withChapterDeleteLedger(novelDir, chapters => deleteStructureWithLedger(novelDir, request, chapters));
+}
+
+async function deleteStructureWithLedger(novelDir, request, chapters) {
   const { volumeId, sectionId, baseStructure, chapterFiles, commandId } = request;
-  if (request.confirmed !== true || !commandId || !volumeId || !Array.isArray(chapterFiles)) {
+  if (request.confirmed !== true || !validCommandId(commandId) || !validCommandId(volumeId)
+      || (sectionId && !validCommandId(sectionId)) || !Array.isArray(chapterFiles)) {
     throw new Error('删除卷/节需要确认、稳定身份和章节集合');
   }
-  const receiptFile = path.join(ensureNovelLayout(novelDir).mana, 'structure-delete-receipts.json');
+  const { file: receiptFile, ledger, commands } = await readStructureDeleteLedger(novelDir);
   const fingerprint = contentHashExact(JSON.stringify({ volumeId, sectionId, baseStructure, chapterFiles }));
-  const ledger = await readJson(receiptFile, { receipts: [] });
-  const previous = ledger.receipts.find(r => r.commandId === commandId);
-  if (previous) {
-    if (previous.fingerprint !== fingerprint) throw new Error('删除命令 commandId 已用于其他目标');
-    return previous;
-  }
+  const previous = commands.get(commandId);
+  if (previous && previous.fingerprint !== fingerprint) throw commandConflict();
+  if (baseStructure?.version !== 2 || !Array.isArray(baseStructure.volumes)) throw new Error('卷节结构已变化，请重新打开项目后确认删除');
   const metaFile = novelPaths(novelDir).novelMeta;
-  const meta = await readJson(metaFile, null);
-  // Compare the same recovered membership the user saw, for old and v2 projects.
-  // Raw duplicate claims remain an error; recovery must not grant deletion ownership.
-  const rawFiles = (meta?.structure?.volumes || []).flatMap(v => (v.sections || []).flatMap(s => s.chapterFiles || []));
-  if (new Set(rawFiles).size !== rawFiles.length) throw new Error('章节归属冲突，不能删除');
-  const { serializeNovelStructure, restoreNovelStructure } = await import('../../domain/novelStructure.mjs');
-  const currentStructure = meta ? serializeNovelStructure({ volumes: restoreNovelStructure(meta.structure, await listChapterMetas(novelDir)) }) : null;
-  if (!meta || !baseStructure || baseStructure.version !== 2 || JSON.stringify(currentStructure) !== JSON.stringify(baseStructure)) {
-    throw new Error('卷节结构已变化，请重新打开项目后确认删除');
+  let meta, currentStructure = baseStructure;
+  if (!previous) {
+    meta = await readJson(metaFile, null);
+    // Compare the same recovered membership the user saw, for old and v2 projects.
+    // Raw duplicate claims remain an error; recovery must not grant deletion ownership.
+    const rawFiles = (meta?.structure?.volumes || []).flatMap(v => (v.sections || []).flatMap(s => s.chapterFiles || []));
+    if (new Set(rawFiles).size !== rawFiles.length) throw new Error('章节归属冲突，不能删除');
+    const { serializeNovelStructure, restoreNovelStructure } = await import('../../domain/novelStructure.mjs');
+    const chapterMetas = await chapterMetasWithGenerations(novelDir, chapters.ledger.generations);
+    currentStructure = meta ? serializeNovelStructure({ volumes: restoreNovelStructure(meta.structure, chapterMetas) }) : null;
+    if (!meta || JSON.stringify(currentStructure) !== JSON.stringify(baseStructure)) {
+      throw new Error('卷节结构已变化，请重新打开项目后确认删除');
+    }
   }
   const volumes = currentStructure.volumes;
   const volume = volumes.find(v => v.id === volumeId);
@@ -2226,17 +2305,34 @@ async function deleteStructure(novelDir, request = {}) {
   }
   const elsewhere = volumes.flatMap(v => v.sections.filter(s => !targetSections.includes(s)).flatMap(s => s.chapterFiles || []));
   if (files.some(f => elsewhere.includes(f))) throw new Error('章节归属冲突，不能删除');
-  const deletedFiles = [];
-  for (const file of files) {
-    const result = await deleteChapter(novelDir, file, { confirmed: true, commandId: `${commandId}:${file}` });
-    if (result.deleted) deletedFiles.push(file);
-  }
   const structure = { ...currentStructure, volumes: sectionId
     ? volumes.map(v => v.id === volumeId ? { ...v, sections: v.sections.filter(s => s.id !== sectionId) } : v)
     : volumes.filter(v => v.id !== volumeId) };
+  if (previous) {
+    if (previous.volumeId !== volumeId || previous.sectionId !== (sectionId || null)
+        || JSON.stringify(previous.removedFiles) !== JSON.stringify(files)
+        || stableSerialize(previous.structure) !== stableSerialize(structure)) throw invalidDeleteLedger();
+    for (const file of files) {
+      const child = chapters.commands.get(`${commandId}:${file}`);
+      if (!chapters.ledger.generations[file] || (child && (!child.deleted || child.name !== file))) throw invalidDeleteLedger();
+    }
+    return previous;
+  }
+  // Only a parent receipt authorizes replay. Preflight the entire batch before
+  // pruning any child receipts, even when a volume has more than 500 chapters.
+  for (const file of files) {
+    if (chapters.commands.has(`${commandId}:${file}`)) throw commandConflict();
+  }
+  const children = [];
+  for (const file of files) {
+    const child = await deleteChapterFile(novelDir, assertChapterName(file), `${commandId}:${file}`, true);
+    if (!child.deleted) throw new Error('删除章节集合已变化，请重新确认');
+    children.push(child);
+  }
+  if (children.length) await appendDeleteReceipts(chapters, children);
   await writeJson(metaFile, { ...meta, structure, updatedAt: new Date().toISOString() });
-  const receipt = { commandId, fingerprint, volumeId, sectionId: sectionId || null, structure, deletedFiles, removedFiles: files, committedAt: new Date().toISOString() };
-  await writeJson(receiptFile, { receipts: [...ledger.receipts, receipt].slice(-500) });
+  const receipt = { commandId, fingerprint, volumeId, sectionId: sectionId || null, structure, deletedFiles: files, removedFiles: files, committedAt: new Date().toISOString() };
+  await writeJson(receiptFile, { ...ledger, receipts: [...ledger.receipts, receipt].slice(-500) });
   return receipt;
 }
 
