@@ -580,6 +580,11 @@ async function runImportSagaUiRegressionTest(mainWindow) {
     const reviewApi = require(path.join(root, 'src/main/import/reviewStore'));
     const pendingReview = (await reviewApi.list(factRoot))[0];
     const outlineBaseline = pendingReview.plan.changes.find(change => change.relative === 'outlines/outline.md').before;
+    async function assertOutlineUnchanged(dir) {
+      const file = path.join(dir, 'outlines/outline.md');
+      if (outlineBaseline === null) await assert.rejects(fs.readFile(file), { code: 'ENOENT' });
+      else assert.deepEqual(await fs.readFile(file), Buffer.from(outlineBaseline, 'utf8'));
+    }
     const styleCandidate = pendingReview.fields.find(field => field.relative === 'style/memory.md').candidates[0];
     if (!styleCandidate.sources[0].citations.some(citation => citation.quoteExists)) throw new Error('Markdown source evidence missing from review');
     if (!pendingReview || pendingReview.decisions['characters/fact-char.json:age'] !== 0) throw new Error('UI decision was not persisted');
@@ -606,7 +611,7 @@ async function runImportSagaUiRegressionTest(mainWindow) {
     await screenshot('import-markdown-content-review');
     await flow(`await click('确认并保存已审阅内容'); await wait(() => !document.querySelector('[data-testid="fact-review"]'), 'review did not commit');`);
     if ((await data.readCharacter(factRoot, 'fact-char'))?.age !== '20') throw new Error('selected fact was not saved');
-    assert.equal(await require('../src/main/import/resourcePlan').read(path.join(factRoot, 'outlines/outline.md')), outlineBaseline);
+    await assertOutlineUnchanged(factRoot);
     assert.equal(await data.readStyleMemory(factRoot), styleCandidate.value);
     const finalFactReview = await reviewApi.get(factRoot, pendingReview.id);
     if (finalFactReview.state !== 'committed' || !finalFactReview.receipt?.resources?.length) throw new Error('durable fact receipt missing');
@@ -616,7 +621,7 @@ async function runImportSagaUiRegressionTest(mainWindow) {
     await flow(`await click('审阅后创建项目'); await wait(() => document.querySelector('[data-import-state="completed"]') && document.body.innerText.includes('导入成功'), 'reviewed import did not complete');`);
     const factNovel = (await novels.listNovels()).find((n) => n.title === 'fact-review-book');
     if (!factNovel || (await data.readCharacter(factNovel.dir, 'fact-char'))?.age !== '20') throw new Error('promoted facts did not match reviewed bytes');
-    assert.equal(await require('../src/main/import/resourcePlan').read(path.join(factNovel.dir, 'outlines/outline.md')), outlineBaseline);
+    await assertOutlineUnchanged(factNovel.dir);
     assert.equal(await data.readStyleMemory(factNovel.dir), styleCandidate.value);
     await screenshot('fact-review-promoted');
     pass('IMPORT_UI10_reviewed_facts_promote_with_selected_value_and_official_readback');

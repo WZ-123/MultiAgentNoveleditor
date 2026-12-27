@@ -6,7 +6,6 @@
 const path = require('node:path');
 const { contentHashExact } = require('../store/resourceIdentity');
 const { readOptionalProjectText } = require('../store/entityIdentity');
-const { read } = require('../store/projectTransactions');
 const digest = (value) => value === null ? 'missing' : contentHashExact(value);
 async function snapshot(root, relative) {
   let before;
@@ -29,4 +28,4 @@ async function commitPlan(root, plan, persist) {
   await persist();
   return receipt;
 }
-module.exports = { snapshot, read, digest, commitPlan, conflict };
+module.exports = { snapshot, digest, commitPlan, conflict };
