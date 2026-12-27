@@ -3,51 +3,33 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const Module = require('node:module');
 
-// Use explicit scripted constraints with the real evaluator, filesystem reads, hash/count helpers,
-// normalization and continuation. Semantic model understanding is verified separately against a live model.
-function loadWith(file, dependencies) {
-  const filename = path.resolve(__dirname, '..', file);
-  const module = new Module(filename, moduleParent);
-  module.filename = filename;
-  module.paths = Module._nodeModulePaths(path.dirname(filename));
-  const original = module.require.bind(module);
-  module.require = id => Object.hasOwn(dependencies, id) ? dependencies[id] : original(id);
-  module._compile(require('node:fs').readFileSync(filename, 'utf8'), filename);
-  return module.exports;
-}
-const moduleParent = module;
 async function main() {
-  const { scriptedConstraints } = require('./fixtures/semantic-task-fixture');
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mana-next-chapter-'));
-  const entry = { id: 'novel', dir: root };
-  await fs.mkdir(path.join(root, 'chapters'));
-  const data = {
-    listChapters: async () => (await fs.readdir(path.join(root, 'chapters'))).map(name => ({ name })),
-    listCharacters: async () => [], listAssets: async () => [], listTimeline: async () => [],
-    listOutlineHierarchy: async () => ({ chapters: [] }),
-    readWorld: async () => ({ lore: '界'.repeat(100000) }),
-  };
-  const resources = loadWith('src/main/mcp/novelResources.js', { '../store/novelData': data });
-  const { evaluateTaskResult } = loadWith('src/main/codex-runtime/taskCompletion.js', {
-    '../mcp/novelResources': resources,
-  });
-  const oldRef = 'chapter:chapter-001.md';
-  const nextRef = 'chapter:chapter-002.md';
-  const otherRef = 'chapter:chapter-003.md';
-  const save = async (ref, count, mode = 'create') => {
-    await fs.writeFile(path.join(root, 'chapters', ref.slice(8)), '# 章节标题\n' + '文'.repeat(count));
-    const current = await resources.readResource(entry, ref);
-    return { resourceRef: ref, mode, newHash: current.sourceHash };
-  };
-  // These cases evaluate counts after hypothetical writes, not classification
-  // or read-only permission. Make the write policy explicit in the fixture.
-  const parse = (text, context) => ({...scriptedConstraints(text, 'mana-fiction-writing', context),savePolicy:'project'});
-  const evaluate = (constraints, saved = [], extra = {}) => evaluateTaskResult({ entry, taskConstraints: constraints, committedResources: saved, ...extra }, true);
-  let checks = 0;
-  const test = async (name, fn) => { await fn(); checks++; console.log('PASS next-chapter ' + name); };
+  process.env.MANA_USER_DATA_ROOT = path.join(root, 'user-data');
   try {
+    const { scriptedConstraints } = require('./fixtures/semantic-task-fixture');
+    const { createNovel } = require('../src/main/store/novels');
+    const data = require('../src/main/store/novelData');
+    const resources = require('../src/main/mcp/novelResources');
+    const { evaluateTaskResult } = require('../src/main/codex-runtime/taskCompletion');
+    const entry = await createNovel({ title: '正文计数', dir: path.join(root, 'novel') });
+    const foreign = await createNovel({ title: '其他小说', dir: path.join(root, 'foreign') });
+    await data.writeWorld(entry.dir, { lore: '界'.repeat(100000) });
+    const oldRef = 'chapter:chapter-001.md';
+    const nextRef = 'chapter:chapter-002.md';
+    const otherRef = 'chapter:chapter-003.md';
+    await data.writeChapter(foreign.dir, otherRef.slice(8), '外'.repeat(100000));
+    const save = async (ref, count, mode = 'create') => {
+      await data.writeChapter(entry.dir, ref.slice(8), '# 章节标题\n' + '文'.repeat(count));
+      const current = await resources.readResource(entry, ref);
+      return { resourceRef: ref, mode, newHash: current.sourceHash };
+    };
+    // Script the request and commit modes. Read counts and hashes from the saved files.
+    const parse = (text, context) => ({...scriptedConstraints(text, 'mana-fiction-writing', context),savePolicy:'project'});
+    const evaluate = (constraints, saved = [], extra = {}) => evaluateTaskResult({ entry, taskConstraints: constraints, committedResources: saved, ...extra }, true);
+    let checks = 0;
+    const test = async (name, fn) => { await fn(); checks++; console.log('PASS next-chapter ' + name); };
     const old = await save(oldRef, 100000, 'replace');
     let next = await save(nextRef, 100);
     await test('structured new-chapter scope does not count 100000 old words toward a 3000-word next chapter', async () => {
@@ -77,13 +59,22 @@ async function main() {
       const noNew = await evaluate(parse('写下一章，3000字'), [old]);
       assert.equal(noNew.checks.wordCount.actual, 0);
       const world = await resources.readResource(entry, 'world:lore');
+      assert.equal(world.content.length, 100000);
       const nonChapter = await evaluate(parse('写下一章，3000字'), [{ resourceRef: 'world:lore', mode: 'create', newHash: world.sourceHash }]);
       assert.equal(nonChapter.checks.wordCount.actual, 0);
       assert.equal(nonChapter.goalVerified, false);
       assert.ok(noNew.objective.unmet.includes('word_count_target_missing'));
     });
-    await test('no writes, stale hashes, missing creates and deleted chapters cannot count', async () => {
-      for (const saved of [[], [{ ...next, newHash: 'stale' }], [{ resourceRef: otherRef, mode: 'create', newHash: 'missing' }], [{ ...next, mode: 'delete' }]]) {
+    await test('no writes, stale hashes, foreign or missing creates and deleted chapters cannot count', async () => {
+      const external = await resources.readResource(foreign, otherRef);
+      assert.equal(resources.bodyChineseCharacterCount(external.content), 100000);
+      for (const saved of [
+        [],
+        [{ resourceRef: otherRef, mode: 'create', newHash: external.sourceHash }],
+        [{ ...next, newHash: 'stale' }],
+        [{ resourceRef: otherRef, mode: 'create', newHash: 'missing' }],
+        [{ ...next, mode: 'delete' }],
+      ]) {
         const result = await evaluate(parse('写下一章，3000字'), saved);
         assert.equal(result.goalVerified, false);
         assert.equal(result.checks.wordCount.actual, 0);
@@ -129,13 +120,19 @@ async function main() {
     await test('persisted continuation binds original chapter and excludes unrelated later saves', async () => {
       next = await save(nextRef, 100);
       const first = await evaluate(parse('写下一章，3000字'), [next]);
-      let source = JSON.parse(JSON.stringify({ runId: 'first', conversationId: 'thread', novelId: 'novel', taskId: 'task', status: 'completed', savedResources: [next], taskResult: first }));
-      const { prepareTaskContinuation } = loadWith('src/main/codex-runtime/taskContinuation.js', {
-        '../store/chatRuns': { get: async () => source },
-        '../store/chatHistory': { getThread: async () => ({ novelId: 'novel' }), getBranch: () => [{ runtimeTaskRunId: source.runId }] },
-      });
-      const continueTask = () => prepareTaskContinuation({ conversationId: 'thread', novelId: 'novel', continueFromRunId: source.runId, text: '继续补足字数' });
-      let payload = await continueTask();
+      const runs = require('../src/main/store/chatRuns');
+      const history = require('../src/main/store/chatHistory');
+      const { prepareTaskContinuation } = require('../src/main/codex-runtime/taskContinuation');
+      const thread = await history.createThread({ novelId: entry.id, title: '继续补足字数' });
+      const continueTask = async (runId, saved, taskResult) => {
+        const userMessageId = `${runId}-user`;
+        await history.appendMessage(thread.id, { id: userMessageId, role: 'user', text: '继续补足字数' });
+        await runs.save({ runId, conversationId: thread.id, novelId: entry.id, taskId: 'task', userMessageId,
+          status: 'completed', savedResources: [saved], taskResult });
+        await history.saveRunMessage(thread.id, { id: `${runId}-answer`, parentId: userMessageId, role: 'assistant', runtimeTaskRunId: runId });
+        return prepareTaskContinuation({ conversationId: thread.id, novelId: entry.id, continueFromRunId: runId, text: '继续补足字数' });
+      };
+      let payload = await continueTask('first', next, first);
       assert.deepEqual(payload.taskConstraints.wordCountResourceRefs, [nextRef]);
       const other = await save(otherRef, 10000);
       let result = await evaluate(payload.taskConstraints, [other], { reusedSavedResources: payload.continuation.savedResources });
@@ -145,8 +142,7 @@ async function main() {
       result = await evaluate(payload.taskConstraints, [expanded], { reusedSavedResources: payload.continuation.savedResources });
       assert.equal(result.goalVerified, true);
       assert.equal(result.checks.wordCount.actual, 3000);
-      source = { ...source, runId: 'second', savedResources: [expanded], taskResult: { ...result, goalVerified: false, goalStatus: 'incomplete' } };
-      payload = await continueTask();
+      payload = await continueTask('second', expanded, { ...result, goalVerified: false, goalStatus: 'incomplete' });
       result = await evaluate(payload.taskConstraints, [], { reusedSavedResources: payload.continuation.savedResources });
       assert.equal(result.goalVerified, true);
       await save(nextRef, 2900, 'replace');
