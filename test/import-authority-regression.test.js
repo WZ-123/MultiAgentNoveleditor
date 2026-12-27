@@ -312,9 +312,72 @@ function rebindBeforeNextMergeChange(service, run, target, session) {
       const outside = path.join(temp, 'other-owner.json');
       await fs.writeFile(outside, JSON.stringify(promotions.owner(op)));
       await fs.link(outside, marker);
-      const cleanup = () => promotions.cleanup(run.importId, { read: async () => ({ state: 'cancelled' }) });
+      const sourceDir = path.join(saga.stagingRoot, run.importId);
+      const cleanup = () => promotions.cleanup(run.importId, { sourceDir, read: async () => ({ state: 'cancelled' }) });
       await assert.rejects(cleanup);
       assert.equal((await fs.stat(marker)).ino, (await fs.stat(outside)).ino);
+      await fs.unlink(marker);
+      await fs.copyFile(outside, marker);
+      const userFile = path.join(op.tempDir, '用户资料.md');
+      await fs.writeFile(userFile, '必须保留');
+      await assert.rejects(cleanup);
+      assert.equal(await fs.readFile(userFile, 'utf8'), '必须保留');
+      await fs.unlink(userFile);
+      const copied = path.join(op.tempDir, 'chapters/chapter-001.md');
+      const source = path.join(sourceDir, 'chapters/chapter-001.md');
+      await fs.mkdir(path.dirname(copied));
+      await fs.writeFile(copied, '用户改写的正文');
+      await assert.rejects(cleanup);
+      assert.equal(await fs.readFile(copied, 'utf8'), '用户改写的正文');
+      await fs.copyFile(source, copied);
+      await cleanup();
+      await assert.rejects(fs.stat(op.tempDir), { code: 'ENOENT' });
+    });
+
+    await check('AUTH-12d', 'Interrupted promotion can discard its generated metadata but preserves edits made before the manifest', async () => {
+      const target = path.join(temp, 'before-manifest');
+      const saga = new ImportSagaService({ analyzer });
+      const run = await ready(saga, { target: { dir: target } });
+      const storage = load('src/main/store/projectTransactions');
+      const write = storage.writeFile;
+      storage.writeFile = async (file, ...args) => {
+        if (path.basename(file) === 'import-manifest.json') throw Object.assign(new Error('isolated EIO'), { code: 'EIO' });
+        return write(file, ...args);
+      };
+      try { assert.equal((await saga.finalize(run.runId)).state, 'failed'); }
+      finally { storage.writeFile = write; }
+      const { tempDir } = await load('src/main/import/promotionTransactions').savedOperation(run.importId);
+      const marker = path.join(tempDir, '.mana-project');
+      const original = await fs.readFile(marker);
+      const modified = JSON.stringify({ ...JSON.parse(original), title: '用户改写' });
+      await fs.writeFile(marker, modified);
+      await assert.rejects(saga.cancel(run.runId));
+      assert.equal(await fs.readFile(marker, 'utf8'), modified);
+      await fs.writeFile(marker, original);
+      assert.equal((await saga.cancel(run.runId)).state, 'cancelled');
+      await assert.rejects(fs.stat(tempDir), { code: 'ENOENT' });
+      await assert.rejects(fs.stat(target), { code: 'ENOENT' });
+    });
+
+    await check('AUTH-12e', 'Published projects retain later edits and titles but must still identify the same project', async () => {
+      const { run, target } = await interruptPromotion('published-edits', 'registered');
+      const { id, importPromotionReceipt } = (await novels.listNovels()).find(n => n.dir === target);
+      await novels.saveNovelMeta(id, { title: '作者的新标题' });
+      const chapter = path.join(target, 'chapters/chapter-001.md');
+      await fs.writeFile(chapter, '作者的新正文');
+      const file = path.join(target, '.mana-project');
+      const marker = await fs.readFile(file);
+      await fs.writeFile(file, JSON.stringify({ ...JSON.parse(marker), id: 'other-novel' }));
+      const saga = new ImportSagaService({ analyzer });
+      const rejected = await saga.resume(run.runId);
+      assert.equal(rejected.state, 'interrupted');
+      assert.equal(rejected.error.code, 'recovery_required');
+      await fs.writeFile(file, marker);
+      const result = await saga.resume(run.runId);
+      assert.equal(result.state, 'completed');
+      assert.deepEqual(result.result.receipt, importPromotionReceipt);
+      assert.equal(JSON.parse(await fs.readFile(path.join(target, 'novel.json'))).title, '作者的新标题');
+      assert.equal(await fs.readFile(chapter, 'utf8'), '作者的新正文');
     });
 
     await check('AUTH-13', 'The run decision recovers even when the physical checkpoint was not advanced', async () => {

@@ -114,6 +114,67 @@ async function run() {
       assert.equal(await storage.markDiscarded(importId), true);
       assert.equal((await staging.getStagingProject(importId)).novelMeta.importMeta.status, 'discarded');
     });
+    for (const name of ['chapter', 'attachment', 'utf8', 'metadata', 'cards', 'review', 'manifest']) {
+      await check('promotion rechecks staged material after preview and before registration: ' + name, async () => {
+        const target = path.join(temp, 'unsafe-' + name);
+        const { run, saga } = await ready(target);
+        const root = path.join(stagingRoot, run.importId);
+        assert.equal((await staging.getStagingProject(run.importId)).chapters[0].content, '完整用户原文');
+        const foreign = path.join(temp, 'private-' + name);
+        await fs.writeFile(foreign, '外书私稿');
+        const chapter = path.join(root, 'chapters/chapter-001.md');
+        if (name === 'chapter') { await fs.unlink(chapter); await fs.link(foreign, chapter); }
+        if (name === 'attachment') await fs.link(foreign, path.join(root, 'sources/photo.bin'));
+        if (name === 'utf8') await fs.writeFile(chapter, Buffer.from([0xff]));
+        if (name === 'metadata') {
+          const file = path.join(root, 'novel.json');
+          const meta = JSON.parse(await fs.readFile(file));
+          await fs.writeFile(file, JSON.stringify({ ...meta, id: 'another-id' }));
+        }
+        if (name === 'cards') {
+          for (const file of ['first', 'last']) await fs.writeFile(path.join(root, 'characters', file + '.json'), '{"id":"same"}');
+        }
+        if (name === 'review') {
+          const review = await reviews.create(root, { kind: 'analysis', fields: [], plan: { changes: [] } });
+          await reviews.finish(root, review.id, false);
+          const file = path.join(root, '.mana/reviews', review.id + '.json');
+          await fs.link(file, path.join(temp, 'foreign-ledger'));
+        }
+        const copy = fs.copyFile;
+        if (name === 'manifest') fs.copyFile = async (from, to, ...args) => {
+          await copy(from, to, ...args);
+          if (from === chapter) { await fs.unlink(to); await fs.link(foreign, to); }
+        };
+        try { await assert.rejects(staging.promoteToNovel(run.importId, { dir: target })); }
+        finally { fs.copyFile = copy; }
+        assert.ok(!(await saga.store.get(run.runId)).commitDecision);
+        assert.equal((await novels.listNovels()).some(entry => entry.dir === target), false);
+        await assert.rejects(fs.stat(target), { code: 'ENOENT' });
+        assert.equal(await fs.readFile(foreign, 'utf8'), '外书私稿');
+      });
+    }
+    await check('promotion keeps opaque attachments and closed reviews without reading the original chapter again', async () => {
+      const target = path.join(temp, 'opaque-source');
+      const { run } = await ready(target);
+      const source = path.join(stagingRoot, run.importId);
+      const bytes = Buffer.from([0xff, 0, 0x80]);
+      await fs.writeFile(path.join(source, 'sources/attachment.json'), bytes);
+      const review = await reviews.create(source, { kind: 'analysis', fields: [], plan: { changes: [] } });
+      await reviews.finish(source, review.id, false);
+      const read = fs.readFile;
+      let reads = 0;
+      fs.readFile = async (file, ...args) => {
+        if (file === path.join(source, 'chapters/chapter-001.md')) reads++;
+        return read(file, ...args);
+      };
+      try { await staging.promoteToNovel(run.importId, { dir: target }); }
+      finally { fs.readFile = read; }
+      assert.equal(reads, 0);
+      assert.deepEqual(await fs.readFile(path.join(target, 'sources/attachment.json')), bytes);
+      const closed = await reviews.get(target, review.id);
+      assert.equal(closed.sourceRoot, source);
+      assert.equal(closed.state, 'cancelled');
+    });
     await check('nested storage scopes keep their own journal when addressed through a parent path alias', async () => {
       const storage = require('../src/main/store/projectTransactions');
       const real = path.join(temp, 'real-parent'), alias = path.join(temp, 'alias-parent');

@@ -9,7 +9,7 @@ const { paths, generateId } = require('../store/paths');
 const { writeJson } = require('../store/jsonStore');
 const storage = require('../store/projectTransactions');
 const { jsonDigest } = require('../jsonDigest');
-const { assertEntityId, assertContainedFile, assertProjectFile, readOptionalProjectText } = require('../store/entityIdentity');
+const { assertEntityId, assertContainedFile, assertProjectFile, readOptionalProjectText, readProjectText } = require('../store/entityIdentity');
 function directory(importId) { return path.join(paths().root, 'import-promotions', assertEntityId(importId)); }
 function stateFile(importId) { return path.join(directory(importId), 'state.json'); }
 function requestDirectory(importId) { return path.join(paths().root, 'import-promotion-requests', assertEntityId(importId)); }
@@ -119,11 +119,13 @@ async function assertBootstrapOnly(root, operation) {
   const metadata = await fs.readdir(path.join(root, '.mana'));
   if (metadata.some((n) => !['transactions', 'storage.lock'].includes(n))) throw failure('临时目录缺少可验证身份');
   const journals = path.join(root, '.mana', 'transactions');
-  if (!await exists(journals)) return;
+  const lock = path.join(root, '.mana', 'storage.lock');
+  if (await assertContainedFile(root, lock) && (await fs.readdir(lock)).length) throw failure('临时目录锁包含未归属文件');
+  if (!await assertContainedFile(root, journals)) return;
   for (const name of await fs.readdir(journals)) {
-    const file = path.join(journals, name); await assertContainedFile(root, file);
-    const tx = await readRecord(root, file);
-    if (!tx?.entries?.length) throw failure('临时目录初始日志不可验证');
+    const tx = await readRecord(root, path.join(journals, name));
+    if (tx?.root !== storage.canonicalRoot(root) || typeof tx.id !== 'string' || name !== storage.hash(tx.id) + '.json'
+        || !Array.isArray(tx.entries) || !tx.entries.length) throw failure('临时目录初始日志不可验证');
     for (const entry of tx.entries) {
       const bytes = JSON.stringify(owner(operation));
       const expected = entry.encoding === 'base64' ? Buffer.from(bytes).toString('base64') : bytes;
@@ -131,7 +133,27 @@ async function assertBootstrapOnly(root, operation) {
     }
   }
 }
-async function cleanTemporary(operation) {
+// Before a manifest is complete only the owner's marker, actual copies and
+// the staging writer's deterministic transformations belong to this attempt.
+async function verifyPartialCopy(operation, { sourceDir, isPreparedCopy }) {
+  const root = operation.tempDir;
+  if (!sourceDir || path.basename(sourceDir) !== operation.importId
+      || !(await assertContainedFile(paths().root, sourceDir))?.isDirectory()) throw failure('缺少可验证的暂存来源');
+  const sourceNovel = Buffer.from(await readProjectText(sourceDir, path.join(sourceDir, 'novel.json')));
+  require('../store/novels').validateNovelMetadata(JSON.parse(sourceNovel), { expectedId: operation.importId, file: path.join(sourceDir, 'novel.json') });
+  await walkFiles(root, async (relative, file) => {
+    if (relative === ownerPath) return;
+    const sourceFile = path.join(sourceDir, relative);
+    const source = relative === 'novel.json' ? sourceNovel
+      : await assertProjectFile(sourceDir, sourceFile) ? await fs.readFile(sourceFile) : null;
+    const target = await fs.readFile(file);
+    if (source?.equals(target)) return;
+    if (relative === '.mana-project') await require('../store/novels').readNovelMetadata(root, { expectedId: operation.result.id });
+    if (!isPreparedCopy?.(relative, source, target, operation, sourceNovel)) throw failure(`临时目录包含未归属文件：${relative}`);
+  });
+}
+
+async function cleanTemporary(operation, authority) {
   const root = operation.tempDir;
   if (!root || !await exists(root)) return;
   if (!(await fs.lstat(root)).isDirectory()) throw failure('提升临时目录不合法');
@@ -140,6 +162,7 @@ async function cleanTemporary(operation) {
     await storage.exclusive(root, async () => {
       if (!await readOwner(root, operation)) return assertBootstrapOnly(root, operation);
       if (await exists(path.join(root, manifestPath))) return verify(root, operation);
+      await verifyPartialCopy(operation, authority);
     });
   }
   await fs.rm(root, { recursive: true, force: true });
@@ -233,7 +256,7 @@ async function commit(importId, options, prepare, complete, authority) {
     if (operation && options.dir && path.resolve(options.dir) !== operation.targetDir) {
       await assertActive(operation, options.abortSignal, authority);
       if (operation.state !== 'preparing') throw failure('提升目标与已保存事务不一致', 'import_target_mismatch');
-      await cleanTemporary(operation);
+      await cleanTemporary(operation, authority);
       await storage.exclusive(targetLease(operation), () => releaseReservation(targetLease(operation), operation));
       const targetDir = path.resolve(options.dir);
       operation.targetDir = targetDir; operation.result.dir = targetDir;
@@ -259,7 +282,7 @@ async function commit(importId, options, prepare, complete, authority) {
       await checkReservation(targetLock, operation);
       if (await exists(operation.targetDir)) throw failure('promotion target already exists', 'resource_name_conflict');
       if ((await require('../store/novels').listNovels()).some((n) => path.resolve(n.dir) === operation.targetDir)) throw failure('promotion target conflicts with a registered project', 'resource_name_conflict');
-      await cleanTemporary(operation);
+      await cleanTemporary(operation, authority);
       const resources = await prepare(importId, operation, options.abortSignal);
       operation.manifestHash = jsonDigest(resources);
       await assertActive(operation, options.abortSignal, authority);
@@ -282,7 +305,7 @@ async function cleanup(importId, authority) {
     const operation = await readOperation(importId);
     if (operation && ['committing', 'committed'].includes(operation.state)) throw failure('已有提升提交决定，不能清理');
     if (operation?.targetDir) {
-      await cleanTemporary(operation);
+      await cleanTemporary(operation, authority);
       await storage.exclusive(targetLease(operation), () => releaseReservation(targetLease(operation), operation));
     }
     await save({ ...(operation || { schemaVersion: 1, importId, operationId: `promotion-${randomUUID()}` }), state: 'cancelled' });

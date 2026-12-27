@@ -16,11 +16,12 @@
 
 const fs = require('node:fs').promises;
 const path = require('node:path');
-const { assertContainedFile, assertEntityId, listCharacterFiles, readProjectText, readOptionalProjectText } = require('../store/entityIdentity');
+const { isUtf8 } = require('node:buffer');
+const { assertContainedFile, assertProjectFile, assertEntityId, listCharacterFiles, readProjectText, readOptionalProjectText } = require('../store/entityIdentity');
 const { readNovelMetadata } = require('../store/novels');
-const { normalizeCharacter, parsePlacesDocument } = require('../store/novelData');
+const { normalizeCharacter, parsePlacesDocument, validateOutlineNodes } = require('../store/novelData');
 const { paths, generateId, novelPaths } = require('../store/paths');
-const { readJson, writeJson } = require('../store/jsonStore');
+const { parseJsonl, writeJson } = require('../store/jsonStore');
 const storage = require('../store/projectTransactions');
 const { contentHashExact } = require('../store/resourceIdentity');
 const {
@@ -55,6 +56,10 @@ async function checkedProjectDir(importId) {
 async function readOptionalObject(root, file) {
   const text = await readOptionalProjectText(root, file);
   if (text === null) return null;
+  return parseObject(text, file);
+}
+
+function parseObject(text, file) {
   const value = JSON.parse(text);
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid staging record: ' + file);
   return value;
@@ -205,17 +210,22 @@ async function readChapters(np) {
   return chapters;
 }
 
+function parseStagingCard(text, file, ids) {
+  // Validate stored identity, but keep the original fields in the review.
+  const card = JSON.parse(text);
+  const character = normalizeCharacter(card, { stored: true });
+  if (!character) throw new Error('Invalid staging character: ' + file);
+  if (ids.has(character.id)) throw Object.assign(new Error('角色身份对应多个文件：' + character.id), { code: 'ambiguous_entity_identity' });
+  ids.add(character.id);
+  return card;
+}
+
 async function readCharacters(np) {
   const characters = [];
   const ids = new Set();
   for (const file of (await listCharacterFiles(np.root)).sort()) {
-    const card = JSON.parse(await readProjectText(np.root, path.join(np.characters, file)));
-    // Validate stored identity, but keep the original fields in the review.
-    const character = normalizeCharacter(card, { stored: true });
-    if (!character) throw new Error('Invalid staging character: ' + file);
-    if (ids.has(character.id)) throw Object.assign(new Error('角色身份对应多个文件：' + character.id), { code: 'ambiguous_entity_identity' });
-    ids.add(character.id);
-    characters.push(card);
+    const text = await readProjectText(np.root, path.join(np.characters, file));
+    characters.push(parseStagingCard(text, file, ids));
   }
   return characters;
 }
@@ -302,87 +312,162 @@ async function cleanupExpiredProjects(cancelImport) {
   return { deleted: deleted.length };
 }
 
+const reviewFolder = path.join('.mana', 'reviews');
+const isReview = relative => path.dirname(relative) === reviewFolder && relative.endsWith('.json');
+
+function promotedReview(relative, review, operation) {
+  if (!/^review-[a-f0-9-]+$/u.test(review.id) || path.basename(relative) !== review.id + '.json'
+      || review.root !== path.resolve(projectDir(operation.importId))) throw new Error('review target mismatch');
+  if (review.state === 'review') throw Object.assign(new Error('请完成候选事实审阅后再创建项目'), { code: 'unresolved_facts' });
+  if (!['cancelled', 'committed', 'superseded'].includes(review.state)) throw new Error('invalid promotion review state');
+  return { ...review, sourceRoot: review.root, root: operation.targetDir };
+}
+
+function promotedMetadata(meta, result, now) {
+  const { importMeta, ...novel } = meta;
+  if (!importMeta || typeof importMeta !== 'object' || Array.isArray(importMeta)) throw new Error('staging metadata is missing');
+  if (importMeta.sourceType === 'chatbox-html') {
+    const { sourceType, sourceFiles, importedAt, messageCount, sessionTitles, extractedAt, notes, selectionAudit, selectionAudits } = importMeta;
+    novel.importMeta = {
+      sourceType, sourceFiles: sourceFiles || [], importedAt: importedAt || now, messageCount: messageCount || 0,
+      sessionTitles: sessionTitles || [], extractedAt: extractedAt || '', notes: notes || '',
+      ...(selectionAudit ? { selectionAudit } : {}), ...(selectionAudits ? { selectionAudits } : {}),
+    };
+  }
+  return { ...novel, id: result.id, title: result.title, updatedAt: now };
+}
+
+function projectMarker(result, now) {
+  return { type: 'novel', version: 1, id: result.id, title: result.title, createdAt: now };
+}
+
+// Before a manifest exists cancellation may remove only the exact host projection.
+function isPreparedCopy(relative, source, target, operation, sourceNovel) {
+  try {
+    let expected;
+    if (isReview(relative)) {
+      if (!source || !isUtf8(source)) return false;
+      expected = promotedReview(relative, JSON.parse(source), operation);
+    } else {
+      if (relative !== 'novel.json' && relative !== '.mana-project') return false;
+      const meta = JSON.parse(sourceNovel);
+      const result = { ...operation.result, title: operation.result.title || meta.title || '导入的小说' };
+      const actual = JSON.parse(target);
+      const now = relative === 'novel.json' ? actual.updatedAt : actual.createdAt;
+      if (new Date(now).toISOString() !== now) return false;
+      expected = relative === 'novel.json' ? promotedMetadata(meta, result, now) : projectMarker(result, now);
+    }
+    return target.equals(Buffer.from(JSON.stringify(expected, null, 2)));
+  } catch { return false; }
+}
+
+// Only app-owned documents have a text/JSON contract. Attachments are opaque.
+function validatePromotionDocument(relative, bytes, cardFiles, ids) {
+  const key = relative.split(path.sep).join('/');
+  if (key === 'timeline/events.jsonl') {
+    parseJsonl(bytes, { validateUtf8: true, onError(error) { throw Object.assign(new Error(error.message), error); } });
+    return;
+  }
+  const card = cardFiles.has(relative);
+  const document = card || ['world/meta.json', 'world/places.json', 'outlines/nodes.json', 'sources/import-source.json', '.mana/analysis-summary.json'].includes(key)
+    || /^factions\/[^/]+\.json$/u.test(key);
+  if (!document && !/^(?:(?:chapters|summaries|outlines)\/.+\.md|style\/memory\.md|world\/lore\.md|sources\/analysis-hints\.md|\.mana\/analysis-sources\/[^/]+\.txt)$/u.test(key)) return;
+  if (!isUtf8(bytes)) throw Object.assign(new Error('Invalid UTF-8: ' + relative), { code: 'invalid_utf8' });
+  if (card) parseStagingCard(bytes.toString(), relative, ids);
+  else if (key === 'world/places.json') parsePlacesDocument(bytes.toString());
+  else if (key === 'outlines/nodes.json') validateOutlineNodes(JSON.parse(bytes));
+  else if (document) parseObject(bytes.toString(), relative);
+}
+
 async function preparePromotion(importId, operation, abortSignal) {
   const assertNotAborted = () => { if (abortSignal?.aborted) throw abortSignal.reason || new DOMException('aborted', 'AbortError'); };
   assertNotAborted();
-  const staging = await getStagingProject(importId);
-  if (!staging) { const error = new Error('Staging project not found'); error.code = 'staging_missing'; throw error; }
-  const sourceDir = projectDir(importId);
-  if ((await require('./reviewRecords').list(sourceDir)).length) throw Object.assign(new Error('请完成候选事实审阅后再创建项目'), { code: 'unresolved_facts' });
-  const targetDir = operation.targetDir;
+  const sourceDir = await checkedProjectDir(importId);
+  const { targetDir, tempDir, result } = operation;
   const canonical = storage.canonicalRoot;
   const source = canonical(sourceDir), target = canonical(targetDir);
   if (source === target || target.startsWith(source + path.sep) || source.startsWith(target + path.sep)) throw Object.assign(new Error('正式目标目录不能与暂存来源重叠'), { code: 'invalid_import_target', retryable: true });
-  const parentDir = path.dirname(targetDir);
-  const tempDir = operation.tempDir;
-  await fs.mkdir(parentDir, { recursive: true });
+  await fs.mkdir(path.dirname(targetDir), { recursive: true });
+  await fs.mkdir(tempDir);
   storage.registerRoot(tempDir);
-  await storage.writeFile(path.join(tempDir, '.mana', 'promotion-owner.json'), JSON.stringify(require('./promotionTransactions').owner(operation)));
+  const expected = new Map();
+  async function generated(relative, content) {
+    const file = path.join(tempDir, relative);
+    await assertProjectFile(tempDir, file);
+    await storage.writeFile(file, content);
+    expected.set(relative, contentHashExact(content));
+  }
+  await generated(path.join('.mana', 'promotion-owner.json'), JSON.stringify(require('./promotionTransactions').owner(operation)));
 
   async function copyDir(src, dst) {
     assertNotAborted();
-    await fs.mkdir(dst, { recursive: true });
-    const entries = await fs.readdir(src, { withFileTypes: true });
-    for (const entry of entries) {
+    for (const entry of await fs.readdir(src, { withFileTypes: true })) {
       assertNotAborted();
       if (src === path.join(sourceDir, '.mana') && ['transactions', 'storage.lock', 'character-reviews', 'analysis-commit.json', 'promotion-owner.json', 'import-manifest.json'].includes(entry.name)) continue;
       const srcPath = path.join(src, entry.name);
       const dstPath = path.join(dst, entry.name);
-      await require('../store/entityIdentity').assertContainedFile(sourceDir, srcPath);
+      const relative = path.relative(sourceDir, srcPath);
       if (entry.isDirectory()) {
+        await assertContainedFile(sourceDir, srcPath);
+        await assertContainedFile(tempDir, dstPath);
+        await fs.mkdir(dstPath, { recursive: true });
         await copyDir(srcPath, dstPath);
       } else {
-        await fs.copyFile(srcPath, dstPath, fs.constants?.COPYFILE_EXCL || 0);
-      }
-    }
-  }
-    await copyDir(sourceDir, tempDir);
-    // Keep closed fact ledgers as provenance, rebound to the promoted project.
-    const reviewDir = path.join(tempDir, '.mana', 'reviews');
-    let reviewNames = []; try { reviewNames = await fs.readdir(reviewDir); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    for (const name of reviewNames.filter((n) => n.endsWith('.json'))) {
-      const review = await readJson(path.join(reviewDir, name), null);
-      if (!review || review.state === 'review') throw new Error('promotion contains an unresolved fact review');
-      review.sourceRoot = review.root; review.root = targetDir;
-      await require('../store/atomicFile').rawAtomicWriteFile(path.join(reviewDir, name), JSON.stringify(review, null, 2));
-    }
-    assertNotAborted();
-    const result = operation.result;
-    result.title ||= staging.novelMeta.title || '导入的小说';
-    const novelJsonPath = path.join(tempDir, 'novel.json');
-    const novelMeta = await readJson(novelJsonPath, {});
-    const sourceImportMeta = staging.novelMeta?.importMeta || {};
-    delete novelMeta.importMeta;
-    if (sourceImportMeta.sourceType === 'chatbox-html') {
-      const { sourceType, sourceFiles, importedAt, messageCount, sessionTitles, extractedAt, notes } = sourceImportMeta;
-      novelMeta.importMeta = { sourceType, sourceFiles: sourceFiles || [], importedAt: importedAt || new Date().toISOString(), messageCount: messageCount || 0, sessionTitles: sessionTitles || [], extractedAt: extractedAt || '', notes: notes || '', ...(sourceImportMeta.selectionAudit ? { selectionAudit: sourceImportMeta.selectionAudit } : {}), ...(sourceImportMeta.selectionAudits ? { selectionAudits: sourceImportMeta.selectionAudits } : {}) };
-    }
-    novelMeta.id = result.id;
-    novelMeta.title = result.title;
-    novelMeta.updatedAt = new Date().toISOString();
-    await writeJson(novelJsonPath, novelMeta);
-    await storage.writeFile(path.join(tempDir, '.mana-project'), JSON.stringify({ type: 'novel', version: 1, id: result.id, title: result.title, createdAt: new Date().toISOString() }, null, 2));
-
-    const manifest = [];
-    async function scan(dirPath, prefix = '') {
-      for (const entry of (await fs.readdir(dirPath, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
-        const relative = prefix ? path.join(prefix, entry.name) : entry.name;
-        if (relative === path.join('.mana', 'transactions') || relative === path.join('.mana', 'storage.lock')) continue;
-        if (entry.isDirectory()) await scan(path.join(dirPath, entry.name), relative);
-        else {
-          const data = await fs.readFile(path.join(dirPath, entry.name));
-          manifest.push({ path: relative, bytes: data.length, hash: contentHashExact(data) });
+        await assertProjectFile(sourceDir, srcPath);
+        if (await assertContainedFile(tempDir, dstPath) || relative === '.mana-project') throw new Error('unexpected promotion file: ' + relative);
+        if (isReview(relative)) {
+          const review = JSON.parse(await readProjectText(sourceDir, srcPath));
+          await generated(relative, JSON.stringify(promotedReview(relative, review, operation), null, 2));
+        } else {
+          await fs.copyFile(srcPath, dstPath, fs.constants.COPYFILE_EXCL);
+          expected.set(relative, null);
         }
       }
     }
-    await scan(tempDir);
-    assertNotAborted();
-    if (!manifest.some((item) => item.path === 'novel.json') || !manifest.some((item) => item.path === '.mana-project')) throw new Error('promotion manifest is incomplete');
-    await storage.writeFile(path.join(tempDir, '.mana', 'import-manifest.json'), JSON.stringify({ schemaVersion: 2, operationId: operation.operationId, resources: manifest }, null, 2));
-    assertNotAborted();
-    await storage.transaction(tempDir, async () => {});
-    await fs.rm(path.join(tempDir, '.mana', 'transactions'), { recursive: true, force: true });
-    return manifest;
+  }
+  await copyDir(sourceDir, tempDir);
+  assertNotAborted();
+  // Bind the title, provenance and identity to the same bytes that were copied.
+  const meta = await readNovelMetadata(tempDir, { expectedId: importId, missingCode: 'staging_missing' });
+  result.title ||= meta.title || '导入的小说';
+  const now = new Date().toISOString();
+  await generated('novel.json', JSON.stringify(promotedMetadata(meta, result, now), null, 2));
+  await generated('.mana-project', JSON.stringify(projectMarker(result, now), null, 2));
+  const cardFiles = new Set((await listCharacterFiles(tempDir)).map(file => path.join('characters', file)));
+  const cardIds = new Set();
+  const manifest = [];
+  async function scan(dirPath) {
+    for (const entry of (await fs.readdir(dirPath, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+      assertNotAborted();
+      const file = path.join(dirPath, entry.name);
+      const relative = path.relative(tempDir, file);
+      if (relative === path.join('.mana', 'transactions') || relative === path.join('.mana', 'storage.lock')) continue;
+      if (entry.isDirectory()) {
+        await assertContainedFile(tempDir, file);
+        await scan(file);
+      } else {
+        if (!expected.has(relative)) throw new Error('unexpected promotion file: ' + relative);
+        await assertProjectFile(tempDir, file);
+        const data = await fs.readFile(file);
+        validatePromotionDocument(relative, data, cardFiles, cardIds);
+        const hash = contentHashExact(data);
+        if (expected.get(relative) && expected.get(relative) !== hash) throw new Error('promotion file changed: ' + relative);
+        expected.delete(relative);
+        manifest.push({ path: relative, bytes: data.length, hash });
+      }
+    }
+  }
+  await scan(tempDir);
+  assertNotAborted();
+  if (expected.size) throw new Error('promotion manifest is incomplete');
+  const manifestPath = path.join(tempDir, '.mana', 'import-manifest.json');
+  if (await assertContainedFile(tempDir, manifestPath)) throw new Error('unexpected promotion manifest');
+  await storage.writeFile(manifestPath, JSON.stringify({ schemaVersion: 2, operationId: operation.operationId, resources: manifest }, null, 2));
+  assertNotAborted();
+  // All generated writes have committed. Do not delete an unexpected journal.
+  const transactions = path.join(tempDir, '.mana', 'transactions');
+  if (await assertContainedFile(tempDir, transactions)) await fs.rmdir(transactions);
+  return manifest;
 }
 
 const completePromotion = (importId) => storage.exclusive(paths().root, () =>
@@ -391,11 +476,11 @@ async function executePromotion(importId, options, authority) {
   const sourceDir = await checkedProjectDir(importId);
   return require('./promotionTransactions').commit(importId, options,
     (id, operation, signal) => storage.transaction(sourceDir, () => preparePromotion(id, operation, signal)),
-    completePromotion, { ...authority, sourceDir });
+    completePromotion, { ...authority, sourceDir, isPreparedCopy });
 }
 async function cleanupPromotion(importId) {
   const store = new (require('./importRunStore').ImportRunStore)();
-  return require('./promotionTransactions').cleanup(importId, { sourceDir: await checkedProjectDir(importId), read: () => store.findByImportId(importId) });
+  return require('./promotionTransactions').cleanup(importId, { sourceDir: await checkedProjectDir(importId), isPreparedCopy, read: () => store.findByImportId(importId) });
 }
 const recordCancelRequest = (id) => require('./promotionTransactions').requestCancel(id);
 
