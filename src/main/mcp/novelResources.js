@@ -190,11 +190,19 @@ async function buildDescriptors(entry, options, entities) {
     descriptors.push(descriptor);
     entities?.set(descriptor, item);
   }
+  // readTimelineEvent returns the first matching row, even when legacy numeric
+  // and string IDs coincide. Keep every descriptor and its own display title.
+  const firstEventById = new Map();
   for (const item of timeline) {
     const key = novelData.timelineEventIdKey(item?.id);
     if (key === null) continue;
     const id = safeId(key, 'timeline id');
-    descriptors.push({ resourceRef: `timeline:event:${id}`, kind: 'timeline', title: item.title || item.summary || id });
+    const descriptor = { resourceRef: `timeline:event:${id}`, kind: 'timeline', title: item.title || item.summary || id };
+    descriptors.push(descriptor);
+    if (entities) {
+      if (!firstEventById.has(key)) firstEventById.set(key, item);
+      entities.set(descriptor, firstEventById.get(key));
+    }
   }
   for (const item of outlineHierarchy.chapters || []) descriptors.push({ resourceRef: `outline:chapter:${item.volIdx}:${item.secIdx}:${item.chIdx}`, kind: 'outline', title: `第${item.chIdx}章详纲` });
   return descriptors.filter(item => !kinds.size || kinds.has(item.kind)).sort((left, right) => left.resourceRef.localeCompare(right.resourceRef, 'zh-CN'));

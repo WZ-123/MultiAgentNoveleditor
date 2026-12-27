@@ -66,6 +66,60 @@ async function main(){
    }finally{await fs.writeFile(places,before);}
    assert.deepEqual(await data.readWorld(novel.dir),{lore:'铜钥匙属于旧城。',places:[]});
   });
+  await test('timeline sync and search read the event list once plus a separate strict collection', async () => {
+   const { searchResources, readResource } = require('../src/main/mcp/novelResources');
+   const { syncNativeNovelWorkspace } = require('../src/main/codex-runtime/nativeNovelWorkspace');
+   const file = path.join(novel.dir, 'timeline', 'events.jsonl');
+   const rows = Array.from({ length: 32 }, (_, id) => ({ id, event: '小明赶路' + id, legacy: { position: id } }));
+   await fs.writeFile(file, rows.map(row => JSON.stringify(row)).join('\n'));
+   const original = fs.readFile;
+   let reads = 0;
+   fs.readFile = async (target, ...args) => {
+    if (target === file) reads++;
+    return original(target, ...args);
+   };
+   const options = { kinds: ['timeline'], query: '小明' };
+   const ref = 'timeline:event:0';
+   try {
+    const workspace = await syncNativeNovelWorkspace(novel, path.join(root, 'workspaces'));
+    assert.equal(reads, 2, 'sync must not reopen the timeline for each event');
+    assert.deepEqual(JSON.parse(workspace.snapshots.get(ref).content), rows[0]);
+    reads = 0;
+    const found = await searchResources(novel, options);
+    assert.equal(reads, 2, 'search must not reopen the timeline for each event');
+    assert.equal(found.total, rows.length + 1);
+    assert.equal(found.data.find(item => item.resourceRef === ref).sourceHash, workspace.snapshots.get(ref).sourceHash);
+    reads = 0;
+    const scoped = await searchResources(novel, { ...options, allowedResourceRefs: [ref] });
+    assert.equal(reads, 1, 'a scoped event must not read the strict collection');
+    assert.deepEqual(scoped.data.map(item => item.resourceRef), [ref]);
+   } finally { fs.readFile = original; }
+   await fs.writeFile(file, JSON.stringify({ id: 0, event: '已抵达' }));
+   assert.equal(JSON.parse((await readResource(novel, ref)).content).event, '已抵达');
+   assert.equal((await searchResources(novel, options)).total, 0);
+  });
+  await test('legacy duplicate events retain descriptor order and first-match content beside malformed lines', async () => {
+   const { listResources, searchResources, readResource, readWorkspaceResources } = require('../src/main/mcp/novelResources');
+   const file = path.join(novel.dir, 'timeline', 'events.jsonl');
+   const first = { id: 0, summary: '旧标题', event: '抵达旧港', involvedCharacters: ['甲'] };
+   const duplicate = { id: '0', title: '后来的标题', event: '另一条记录' };
+   await fs.writeFile(file, [JSON.stringify(first), '{broken', '{}', JSON.stringify(duplicate)].join('\n'));
+   const ref = 'timeline:event:0';
+   const options = { kinds: ['timeline'], allowedResourceRefs: [ref], query: '抵达旧港' };
+   const listed = await listResources(novel, options);
+   assert.deepEqual(listed.data, [first.summary, duplicate.title].map(title => ({ resourceRef: ref, kind: 'timeline', title })));
+   const direct = await readResource(novel, ref);
+   assert.deepEqual(JSON.parse(direct.content), first);
+   const found = await searchResources(novel, options);
+   assert.deepEqual(found.data, listed.data.map(item => ({
+    ...item, sourceHash: direct.sourceHash, snippet: direct.content, evidenceAuthority: false,
+   })));
+   const snapshots = (await Array.fromAsync(readWorkspaceResources(novel))).filter(item => item.kind === 'timeline');
+   assert.deepEqual(snapshots, [direct, direct]);
+   await assert.rejects(readResource(novel, 'timeline:event:missing'), { code: 'context_incomplete' });
+   await assert.rejects(readResource(novel, 'timeline:all'), { code: 'timeline_corrupt', line: 2 });
+   await assert.rejects(searchResources(novel, { ...options, allowedResourceRefs: ['timeline:all'] }), { code: 'timeline_corrupt' });
+  });
   console.log('mcp-scoped-resource-queries: '+passed+' scenarios passed');
  }finally{await fs.rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
 }
