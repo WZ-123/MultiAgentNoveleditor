@@ -1483,8 +1483,9 @@ class CodexSessionService extends EventEmitter {
       return this._rejectNativeApproval(run, itemId, error);
     }
     let candidateReview;
+    const preview = [];
     try {
-      candidateReview=await candidateDelivery.reviewNativeCandidate(this,run,evidence);
+      candidateReview=await candidateDelivery.reviewNativeCandidate(this,run,evidence,{ preview });
       if(candidateReview?.decision==='revise') {
         run.reviewRejectedItems ||= new Set();run.reviewRejectedItems.add(itemId);
         throw contractError('candidate_revision_required：独立候选审查要求修订。'+JSON.stringify({summary:candidateReview.summary,issues:candidateReview.report.issues,reviews:candidateReview.report.reviews}),'candidate_revision_required');
@@ -1528,6 +1529,7 @@ class CodexSessionService extends EventEmitter {
         arguments: {
           reason: params.reason || 'Codex 原生 apply_patch 将修改受控小说镜像；确认后由宿主原子写入真实小说。',
           nativeChanges,
+          ...(preview.length ? { preview } : {}),
           candidateReview,
         },
       });

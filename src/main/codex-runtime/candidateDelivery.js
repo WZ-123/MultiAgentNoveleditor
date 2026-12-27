@@ -44,9 +44,9 @@ function beforeView(evidence) {
     return {resourceRef,mode,beforeContent};
   });
 }
-async function reviewNativeCandidate(service, run, evidence, {controller = new AbortController()} = {}) {
+async function reviewNativeCandidate(service, run, evidence, {controller = new AbortController(), preview} = {}) {
   if (!evidence.length) return null;
-  const staged=await require('./writingPreparationStage').reviewForCommit(run,{evidence});
+  const staged=await require('./writingPreparationStage').reviewForCommit(run,{evidence, preview});
   if(staged){run.candidateReview=staged;return staged;}
   evidence=await require('./roleplaySession').completeCandidateEvidence(run,evidence);
   // Review the canonical bytes that the formal transaction will store. Native
@@ -81,6 +81,7 @@ async function reviewNativeCandidate(service, run, evidence, {controller = new A
         if (baseline) change.beforeContent = baseline.content;
         change.afterContent = require('../mcp/mutationService').canonicalCandidate(ref, change.afterContent, baseline);
         change.afterHash = require('./contracts').hash(change.afterContent);
+        if (ref.startsWith('asset:')) preview?.push({ resourceRef: ref, mode: change.mode, before: actual?.content ?? null, after: change.afterContent });
       }
       dependencies.push({ resourceRef: ref, hash });
       // Retained sources remain version dependencies; only relevant/cited

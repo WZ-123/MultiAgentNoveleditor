@@ -83,6 +83,20 @@ async function checkAssetPreparation(entry, workspace) {
   assert.equal((await prepareNovelPatch({ preparationId: prep.preparationId }, ctx)).patch, prep.patch);
   await assert.rejects(prepareNovelPatch({ changes: [{ ...change, content: '{"id":"b"}' }] }, ctx), /asset:a/);
   assert.equal((await readResource(entry, ref)).sourceHash, resource.sourceHash);
+
+  // Reusing a frozen postwrite review bypasses the regular review loop.
+  const candidate = { preparationId: material.id, revision: material.revision };
+  const run = { runId, entry,
+    preparationStage: { phase: 'native_commit', postwrite: { phase: 'completed' }, candidate },
+    reviewSubmission: { origin: 'host_readonly_analysis', candidate, report: {} },
+  };
+  const preview = [];
+  const evidence = [{ resourceRef: ref, mode: 'replace', beforeContent: 'partial mirror', beforeHash: resource.sourceHash,
+    afterContent: material.contents[ref], afterHash: material.expectedResources[0].mirrorHash }];
+  const review = await require('../src/main/codex-runtime/candidateDelivery').reviewNativeCandidate({}, run, evidence, { preview });
+  assert.equal(review.source, 'frozen_postwrite');
+  assert.deepEqual(preview, [{ resourceRef: ref, mode: 'replace', before: resource.content, after: JSON.stringify(expected, null, 2) }]);
+  assert.equal(evidence[0].beforeContent, 'partial mirror');
 }
 
 async function run(tmp) {
@@ -178,15 +192,27 @@ async function run(tmp) {
     await fs.writeFile(file, partial + '\n');
     const diff = '@@\n-' + mirror.replace(/\n$/u, '').split('\n').join('\n-') + '\n+' + partial + '\n';
     reviewText = '';
-    await completedPatch(name, [{ path: 'assets/a.json', kind: { type: 'update' }, diff }], async () => {
+    const changes = [{ path: 'assets/a.json', kind: { type: 'update' }, diff }];
+    if (name === '首轮改名') {
+      await fs.writeFile(path.join(workspace.root, 'chapters/chapter-002.md'), '同批章节。\n');
+      changes.push({ path: 'chapters/chapter-002.md', kind: { type: 'add' }, diff: '同批章节。\n' });
+    }
+    await completedPatch(name, changes, async () => {
       assert.equal((await readResource(entry, 'asset:a')).sourceHash, formal.sourceHash);
       const view = JSON.parse(reviewText.split('\n').find(line => line.startsWith('{"protocolVersion":')));
       const reviewed = view.sources.find(source => source.resourceRef === 'asset:a');
-      assert.equal(reviewed.lines.map(line => line.text).join('\n'), JSON.stringify({ ...JSON.parse(formal.content), name }, null, 2));
+      const after = reviewed.lines.map(line => line.text).join('\n');
+      assert.equal(after, JSON.stringify({ ...JSON.parse(formal.content), name }, null, 2));
+      const request = notifications.findLast(event => event.type === 'confirmation_requested');
+      assert.deepEqual(request.arguments.preview, [{ resourceRef: 'asset:a', mode: 'replace', before: formal.content, after }]);
+      assert.deepEqual(request.arguments.nativeChanges.map(item => item.diff), changes.map(item => item.diff));
+      const pending = service.pendingConfirmations.get(request.confirmationId);
+      assert.equal(pending.evidence[0].afterContent, partial + '\n');
+      assert.equal(pending.fingerprint, require('../src/main/codex-runtime/nativeChangePolicy').nativeChangeFingerprint(request.arguments.nativeChanges));
     });
     const saved = await readResource(entry, 'asset:a');
     assert.deepEqual(JSON.parse(saved.content), { ...JSON.parse(formal.content), name });
-    assert.equal(notifications.at(-1).committedResources[0].newHash, saved.sourceHash);
+    assert.equal(notifications.at(-1).committedResources.find(change => change.resourceRef === 'asset:a').newHash, saved.sourceHash);
   }
 
   delete require.cache[require.resolve('../src/main/store/novelData')];

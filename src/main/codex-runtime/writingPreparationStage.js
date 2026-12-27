@@ -145,13 +145,13 @@ async function assertDependencies(run) {
     if((actual?.sourceHash||null)!==source.hash)throw contractError('候选依据资料已变化：'+source.resourceRef,'preparation_dependency_changed');
   }
 }
-async function reviewForCommit(run,{preparationId,revision,evidence}={}){
+async function reviewForCommit(run,{preparationId,revision,evidence,preview}={}){
  const stage=run.preparationStage,submission=run.reviewSubmission;
  if(stage?.phase!=='native_commit'||stage.postwrite?.phase!=='completed'||submission?.origin!=='host_readonly_analysis'||!submission.candidate||submission.candidate.preparationId!==stage.candidate?.preparationId||submission.candidate.revision!==stage.candidate.revision)return null;
  if(preparationId!=null&&(preparationId!==stage.candidate.preparationId||revision!==stage.candidate.revision))return null;
  if(require('./postwrite').blocked({report:submission.report})||run.reviewRejectedItems?.size||run.candidateReview?.decision==='revise')return null;
  const material=await materialFor(run);await assertDependencies(run);
- if(evidence)await assertCommitCandidate(run,evidence);
+ if(evidence)await assertCommitCandidate(run,evidence,preview);
  return {key:'postwrite:'+material.id+':'+material.revision,status:'completed',decision:'ready',source:'frozen_postwrite',summary:submission.report.readingAssessment?.rationale||'完整写后修订及独立复审已完成；复用同一冻结版本的真实审查结果。',report:structuredClone(submission.report),dependencies:structuredClone(stage.dependencies||[]),readOnly:true,preparationId:material.id,revision:material.revision};
 }
 function resetFinishedStage(service, run) {
@@ -184,7 +184,7 @@ async function commitInput(service, run) {
   service._emitEvent({type:'writing_commit_started',runId:run.runId,conversationId:run.conversationId});
   return [{ type: 'text', text: '提交本任务已冻结的候选，不重新创作。调用 novel_tools.prepare_novel_patch，参数 ' + JSON.stringify({ preparationId: material.id, expectedRevision: material.revision }) + '，把返回的 structuredContent.patch 原样交给原生 apply_patch；沿用正常批准流程。完成后读回正式资源。'+(run.taskConstraints.reviewRequired?'调用 novel_tools.check_writing_task 核对正式版本与独立候选审查的一致性；同一版本沿用已有审查，不重新分析。':'')+'拒绝、冲突、停止或没有正式保存时如实说明；最终草稿仍有缺项须报告，不额外改写冻结候选。\n原始用户任务仅作本对话上下文，当前写入仍限上述冻结版本：'+JSON.stringify({request:run.requestText,originalRequest:run.taskRequestText}) }];
 }
-async function assertCommitCandidate(run, evidence) {
+async function assertCommitCandidate(run, evidence, preview) {
   if (!run.preparationStage) {
     const refs=evidence.map(e=>e.resourceRef);
     if(typeof run.requestText==='string'&&evidence.some(e=>e.resourceRef.startsWith('chapter:')&&typeof e.afterContent==='string'&&e.afterContent.trim())&&!requiresRoleplayCandidate(run,refs))throw contractError('正文必须先调用 prepare_novel_patch 完成全文审查、完整旧稿修订和复审；使用工具返回的最终 patch，不能直接写入初稿。','postwrite_preparation_required');
@@ -201,6 +201,12 @@ async function assertCommitCandidate(run, evidence) {
     const expected = change.baseHash === 'absent' ? hash(null) : change.baseHash;
     if ((actual?.sourceHash || hash(null)) !== expected) throw contractError('候选依据版本已变化：' + change.resourceRef, 'preparation_baseline_changed');
     if (!evidence.some(item => item.resourceRef === change.resourceRef && item.beforeHash === expected)) throw contractError('原生补丁原版本与候选不同', 'preparation_baseline_changed');
+    if (preview && change.resourceRef.startsWith('asset:')) {
+      const { resourceRef } = change;
+      const after = require('../mcp/mutationService').canonicalCandidate(resourceRef, material.contents[resourceRef], actual);
+      if (hash(after) !== material.expectedResources.find(item => item.resourceRef === resourceRef)?.hash) throw contractError('资产内容与冻结候选不同', 'preparation_content_mismatch');
+      preview.push({ resourceRef, mode: actual ? 'replace' : 'create', before: actual?.content ?? null, after });
+    }
   }
 }
 async function settleStage(run, terminal) {
