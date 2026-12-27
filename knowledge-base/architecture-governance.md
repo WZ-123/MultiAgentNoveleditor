@@ -1,5 +1,7 @@
 # 架构治理记录
 
+[从 64cb6cd 开始的架构复查与任务池](#配额导入和桌面接口复查)
+
 2026-12-12 三条工作树与主开发稿的实际整合和复验见[工作树整合记录](#2026-12-12-三条工作树与主开发稿整合)。
 
 2026-12-03 最新进度、决策、提交和复验见[本轮审阅会话与写作权限治理](#2026-12-03-审阅会话写作权限与旧测试迁移)。
@@ -51,7 +53,7 @@ flowchart LR
 | --- | --- | --- |
 | 界面与样式 | App 负责项目和编辑器组合，components 下的章节、资料、导入和聊天面板提供交互。index.css、Tailwind、HeroUI 与 CodeMirror 分别负责工作台样式、布局、界面控件与编辑器 | 活动项目、页签和选区在渲染进程。章节保存队列按项目与文件归属，资料草稿有资源/代次身份。异步响应需核对所属目标。 |
 | 中文文本、小说结构与文风评估 | src/domain；通过导出的纯函数调用 | React 和主进程共享原文位置、结构序列化和确定性正文评估。宿主不应从仅被 Vite 打包的前端目录加载代码。 |
-| 桌面 API 与远程传输 | preload 暴露 window.mana，src/main/ipc 注册处理器，lan/remoteServer 与 ipcBridge 执行授权后的远程调用 | 普通值/错误回包由 safeIpc 负责。携带错误码、修复信息、日志和特殊载荷的入口有各自契约。LAN 会话与远端权限在主机校验。 |
+| 桌面 API 与远程传输 | preload 暴露 window.mana，src/main/ipc 注册处理器，lan/remoteServer 与 ipcBridge 执行授权后的远程调用 | 普通回包和可选的日志前缀由 safeIpc 负责，小说及常规导入用 safeIpcWithCode 保留 errorCode。聊天先按 publicChatThread 投影。模型及运行时的 code、details、references 等保持专属契约。LAN 会话与远端权限在主机校验。 |
 | 项目身份、磁盘和缓存 | store/novels、paths、novelData、projectTransactions。MCP 的 novelResources 和 mutationService 在资源引用与正式数据之间转换 | 注册表保存正式身份，目录、磁盘版本、事务决定和提交回执决定正式值。搜索索引、模型镜像、界面树和历史快照各有不同有效期。详见[数据与编辑器](data-and-editor.md)。 |
 | 导入、合并与补全 | IPC → ImportSagaService → analysisJobs、stagingStorage、reviewRecords、mergeSessions；兼容宿主命令仍走同一状态机 | ImportRun 保存代次与取消/提交决定，执行模块管理任务和工作材料。角色联网补全需要资料来源、逐项审阅和目标基线。详见[导入](import-and-merge.md)和[补全](character-enrichment-system.md)。 |
 | 聊天与写作 | ipc/codex → CodexSessionService → 官方 App Server；MCP 暴露受限读工具，原生补丁通过宿主批准后写入 | 聊天分支在 chatHistory，正在运行的任务在服务实例及 chatRuns，角色阶段在 roleplaySessions，读证据、候选版本、审核与正式提交各有对应记录。详见[运行契约](codex-native-runtime-contract.md)。 |
@@ -620,6 +622,53 @@ Node 24.19.0 的 `npm test -- test:unit` 跑完 138 个注册文件，退出码 
 最终代码提交 `53aed35` 使用 Node 24.19.0 从头运行 `npm test -- test:unit`，133 个测试文件全部完成，单独核对导入安全套件的 26/26 完成标记。生产构建处理 3743 个模块，构建产物校验通过；架构检查覆盖 264 个模块、773 条本地导入，循环依赖边为 0，代码质量审计为 0 项。桌面导入与离线流程 34/34。另在隐藏静音桌面实际点击角色补全，模型等待期间通过桌面导入接口重新登记目录，核对界面显示位置变化、两目录无过期审阅、重试及重开后在新位置确认保存。角色与文风测试使用受控的模拟模型。截图与全量测试日志保存于本审阅工作树的 `artifacts/architecture-governance/draft-review/`。
 
 任务池的章节原子保存、配额触发边界、短时写入与长任务审阅的项目目录归属已分别提交。索引重建继续留待确认。原开发目录按 `c461f78` 工作副本快照复核，166 项既有改动均保留。
+
+## 配额、导入和桌面接口复查
+
+2026-12-28（本机时间），分支 `codex/governance-1227` 从 `64cb6cd` 创建。主目录未提交的 edge-cases.md 未带入。沿用上方模块和状态所有权表、十二领域清单及历史决策。本次静态基线为 265 个生产模块、833 条本地边、0 条循环边。静态图不推断网络、事件、磁盘、HTML 和运行时拼接的依赖。
+
+### 进度与决策
+
+| 问题与变更 | 选择依据、调用者和验证 |
+| --- | --- |
+| `c6fa8ef` 导入队列 | 满载时已取消的请求原来一直等到有空位。入队前和实际调用前均检查，保留排队中的监听。analysisJobs、styleAnalysis、characterEnricher 共用 asyncTasks 的并发换算。批量按序返回和嵌套调用共享容量的职责不同，保留两个调度入口。style-analysis-pipeline 覆盖上下限、原取消原因及后续任务。 |
+| `6179824`、`094c958` 网页取证 | 代理请求完成后仍持有调用者信号，断流时可能一直等待。networkFetch 统一代理选择、单次期限、应答失败及监听清理，Bing 和网页读取只提供原信号与时限。主动取消打断退避，单次超时可以重试。network-fetch 通过模拟请求、流和取证工具验证，无外网代理握手证据。 |
+| `3cebbb9`、`604c74f` 桌面和局域网 | 按真实回包分两类，避免将错误码加到所有接口。保留导入分析及收尾的无错误码回包和分别记录的日志。原先抛出 null 会在读取 message 时再次抛错。ipc-error-logging 覆盖消息投影、日志对象、权限、离线读回、重试参数和失败。 |
+| `5654f69` 存储空间 | 将 store/storageQuota.js 迁至 domain/storageQuota.mjs。配置归 appConfig，未保存输入归设置页，换算与阈值由领域规则负责，删除次序、锁和未同步保护留在各存储。旧版配置 true、[1] 被乘法变成 1 MB，实际删除了超限旧对话。启动、新建对话、手动清理均先验类型。数字字符串继续生效，超过上限才清理到 90%。 |
+| `dc4e7f3`、`a2a440b` 工程约束 | CommonJS 未读绑定检查复用 ESLint 作用域，排除遮蔽、裸加载及 rest 排除项。移除配额重复导入和另 8 个未读绑定。依赖检查覆盖 module.require 与 Vite 根路径，文本和 URL 导入核对存在性及分层，不虚构运行时循环。后者为构造反例，现有生产调用没有这些写法。现有 PR 工作流运行 test:architecture，主测试另覆盖规则反例。 |
+
+### 后续迁移与复审
+
+| 批次 | 证据与边界 |
+| --- | --- |
+| `68c60aa` 设置显示 | 初次桌面磁盘结果正确，但数字框收到 true 反复触发渲染警告，数组也会显示为合法额度。改为空白并保留原值供保存校验。重新执行 16 项，无该警告。异常配置保存失败，两个按钮均清理 0 项，文件逐字节不变。合法字符串 10 对 10.25 MB 占用各清理 1 项，提示数量和磁盘相符。[清理前画面](../artifacts/architecture-governance/quota-import-ipc/storage-quota-overflow.png) |
+| `c358f3d` 导入来源 | 生产早已取消 4 万字符切片，旧模块只剩测试依赖。删除 resultMerger 和迁移六处调用。用 10 万汉字、20 个表情及段尾核对非文风领域的提取、复核及落盘全文，文风仍走采样。测试同名角色的身份与引文，替代检查旧导出名字。迁移前后数据安全 28 项、并发恢复 22 项、来源 15 项及身份专项通过。旧集成脚本只验证语法和第 11 段。 |
+| `8f83cf1` 会话状态 | 无生产或测试调用的两个 pending 状态写入口已删除。新任务仍由原生运行管理。旧档改名保留两个历史字段，切换分支由 chatTree 作废，重新生成写入新运行编号。 |
+| `1a4bfad` 代理握手 | 独立复审发现 CONNECT 完成前请求尚未取得套接字，销毁请求不足以停止等待。将信号交给每次请求独占的 https-proxy-agent 5 连接选项。真实本机 TCP 对端确认取消后关闭，成功隧道 GET 收到 ok。HTTP 与 HTTPS 代理的挂起、认证及监听清理另用模拟流核对。升级代理库需复核该选项。 |
+| `2f88b1f` 依赖判定 | 复审复现局部 require 误报、固定模板属性漏报。Espree 语法树交给 ESLint 判断全局引用。修前修后生产图一致，单次生成图约从 0.23 秒增至 0.81 秒。动态拼接的模块名仍不推断。 |
+
+### 当前地图与验证范围
+
+[逐文件依赖图](../artifacts/architecture-governance/quota-import-ipc/dependencies.dot) 为 264 个模块、840 条边、零循环。新增调用指向共享配额和 IPC 规则。[重复函数清单](../artifacts/architecture-governance/quota-import-ipc/duplicates.json) 剩两个启动回调与两个取消回调，归属不同生命周期，抽到公共层只会增加转发。该扫描只识别语法同构，不证明全库没有语义重复。
+
+| 领域 | 修改入口与本轮范围 |
+| --- | --- |
+| UI 和设计系统、状态流 | 设置表单归 useAppSettingsForm，StorageSettings 只显示草稿、提交和刷新。沿用现有组件和样式，无全局视觉改版。 |
+| 业务模型、数据访问和缓存 | 配额纯计算与删除锁分离。导入全文归 analysisJobs，已核对落盘及重新分析。聊天分支失效归 chatTree。未变更磁盘格式、缓存期限或正式写入权限。 |
+| API、错误重试、日志 | IPC 保留各回包，网络重试只处理单次失败。调用者取消优先。保留既有日志前缀，测试原始错误对象不进入公开回包。 |
+| 配置、权限与身份 | appConfig 持有配置，网络按原环境变量次序取代理。LAN 桥接允许读状态、拒绝远程改开关，聊天分支隐去私有推理文本。未变更授权机制。 |
+| 命名目录、工具与模块边界 | 删除旧切片和失效写接口。领域计算可供两侧导入，存储模块不进入渲染层。不按文件长度拆分，不为旧路径新增转发。 |
+| 测试、构建和开发工具 | 两份新增回归已注册到 run-unit-tests；架构规则复用现有 PR 工作流。无新增依赖。 |
+
+macOS arm64、Node 24.19.0、本地原生运行时 0.166.0。首次主测试缺少隔离树运行时，接入本机已有缓存后 `npm test -- test:unit` 串行 148 个文件退出 0。该次运行与分批改动有时间重叠，日志确认已执行新全文用例及取消重试用例。未将其当作最终提交的全量复跑。最后三批后在 `2f88b1f` 对应源码上另跑 [10 个文件 68 项](../artifacts/architecture-governance/quota-import-ipc/checks.log)，含聊天旧档、代理握手、IPC、架构、代码质量及合成 ASAR。Vite 生产构建 3747 模块通过。
+
+隐藏静音 Electron 使用临时资料和本地模拟供应商。导入及[离线预览](../artifacts/architecture-governance/quota-import-ipc/offline-saved-records.png) 35/35，来源和设置 16/16，编辑器 7/7 和[重启读回](../artifacts/architecture-governance/quota-import-ipc/editor-workflow-restart.png)，原生聊天[批准](../artifacts/architecture-governance/quota-import-ipc/codex-native-approved-write.png)、拒绝、部分保存、继续和[重启](../artifacts/architecture-governance/quota-import-ipc/codex-native-restart-resume.png)两阶段通过。以上链接画面已人工打开检查。编辑器及原生启动日志出现 macOS sandbox_extension_issue_file_to_process 警告，进程仍正常完成。未在最后三批后重跑桌面；未测试真实外网 TLS 代理、付费模型、线上服务、完整发布包或其他系统。
+
+### 本轮任务池
+
+- 搜索设置允许选择 1–30，配置默认 10，角色补全实际最多 6。提高并发会改变网络负载，缩小设置范围会改变旧配置的展示。保留原限制，等待产品确认。
+- 静态零入边逐项追查。三个桌面入口、两个 Relay 入口、React 入口及两个登录脚本由进程、页面或窗口直接加载。types.js 供 JSDoc 使用，feishuAdapter.js 由维护脚本加载。两份变更预览、chatThreadScope 和 agentPrompts 有历史测试直接引用，保留原对照，不按零入边自动删除。
+- 继续保留上文待确认的发布分支、索引损坏恢复、离线删除范围、项目副本回执归属、用户会话异常后的行为及历史样本决策。本批不改变这些产品行为。
 
 ## 2026-12-12 三条工作树与主开发稿整合
 

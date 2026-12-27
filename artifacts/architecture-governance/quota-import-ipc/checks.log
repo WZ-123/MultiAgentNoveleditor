@@ -1,0 +1,94 @@
+Architecture verified across 264 modules and 840 local imports. Cyclic edges: 0.
+✔ test/architecture.test.js (2187.155666ms)
+PASS rename preserves legacy pending state and changing branches invalidates it
+PASS regeneration preserves old chain, selected descendants and sibling navigation
+PASS stale revisions, cross-project and off-branch mutations rejected
+PASS late runtime checkpoint retains manual text and updates execution evidence
+PASS single deletion keeps descendants; subtree deletion preserves siblings; undo retains new conversation
+PASS empty path is explicit and legacy history remains readable
+PASS edited root creates a sibling and restores original selected chain
+PASS two clients cannot overwrite the same revision
+PASS fresh host process reads persisted version selection and undoable deletion
+PASS production runtime reserves once, truncates context, uses a fresh task and scopes conversation state
+PASS save-and-send startup failure keeps durable user variant and retries without duplicate users
+PASS edited original request invalidates old continuation but permits new attempts
+chat-tree: ok (12 groups)
+✔ test/chat-tree.test.js (1410.572708ms)
+✔ moving dataTabLabel below the actual editorTabs initialization reintroduces the historical error (182.793458ms)
+✔ tracks lexical bindings and synchronous array callbacks without executing closures returned to React (1.738959ms)
+✔ JSX observes component and member bindings, keeps the automatic runtime and ignores native tags (1.831833ms)
+✔ audits top-level returns according to entry, extension and host directory (10.568875ms)
+✔ CommonJS reports unread bindings even when the same module or a shadowing name is used (1.326209ms)
+✔ CommonJS respects side effects, lexical require, exports, rest exclusions and JSX (1.44425ms)
+VERIFY_PASS aggregate-release receipts=5 output=/var/folders/br/44srhwzs2dg61r7fgk_g2drc0000gp/T/codex-receipt-gate-e97juU/manifest.json
+TEST_PASS codex-package-signature-regression
+✔ test/codex-package-signature-regression.test.js (382.852459ms)
+✔ LAN and offline IPC log original failures once and return only the message (42.496959ms)
+✔ ordinary IPC errors stay silent, including non-Error throws (0.180416ms)
+▶ novel, import and history preserve their own error codes, logging and public results
+  ✔ novel:list throws Error: busy (0.181167ms)
+  ✔ import:get throws Error: busy (0.063209ms)
+  ✔ import:analyze throws Error: busy (0.044625ms)
+  ✔ import:finalizeAnalysis throws Error: busy (0.050833ms)
+  ✔ chatHistory:getThread throws Error: busy (0.054958ms)
+  ✔ novel:list throws null (0.051333ms)
+  ✔ import:get throws null (0.0425ms)
+  ✔ import:analyze throws null (0.04775ms)
+  ✔ import:finalizeAnalysis throws null (0.039375ms)
+  ✔ chatHistory:getThread throws null (0.040208ms)
+✔ novel, import and history preserve their own error codes, logging and public results (46.105292ms)
+▶ desktop and LAN IPC preserve the event, result, and public error message
+  ✔ creating a chat only enforces a valid configured MB limit (158.853917ms)
+✔ desktop and LAN IPC preserve the event, result, and public error message (251.384375ms)
+✔ dynamic tool dispatch binds both thread and turn and rejects project tool authority (1.261708ms)
+✔ tool failure is a public failure result; host neither retries nor fabricates success (0.140042ms)
+✔ in-flight callback cannot return successful evidence after cancellation (1.920208ms)
+✔ one-shot research refuses write/project/identity contexts before any runtime call (2.407792ms)
+✔ thread start exposes dynamic definitions while disabling provider web search and project MCP (0.260875ms)
+✔ native failed dynamic call remains recoverable and does not interrupt the research turn (0.518ms)
+✔ evidence records only successfully fetched exact text; cancellation closes subsequent calls (0.468625ms)
+✔ one-shot passes fetched evidence to inspector and closes tools after completion (1.432125ms)
+✔ native can choose another URL after a failed dynamic call in the same turn (0.488708ms)
+✔ abort interrupts the active one-shot, closes callbacks and archives its own thread (0.407125ms)
+✔ abort during native startup cleans up and interrupts the late turn result (0.333916ms)
+✔ proxy JSON success releases the caller signal and keeps HTTPS proxy priority (3.067542ms)
+✔ request failure releases the caller signal (0.536542ms)
+✔ page fetch rejects partial proxy response on error (0.778167ms)
+✔ page fetch rejects partial proxy response on aborted (0.357375ms)
+✔ page fetch rejects partial proxy response on close (0.304584ms)
+✔ cancellation destroys an active request and skips a pre-cancelled request (0.266459ms)
+✔ without proxy the page reader uses native fetch with a timeout (17.170041ms)
+✔ a proxy request with a caller signal still obeys its timeout (0.334875ms)
+✔ a per-attempt timeout can retry with a fresh deadline and the same caller (401.495458ms)
+✔ caller cancellation stops retries immediately before request (0.361833ms)
+✔ caller cancellation stops retries immediately during request (0.099708ms)
+✔ caller cancellation stops retries immediately during retry delay (0.3725ms)
+✔ Bing and page reads each keep one deadline and propagate caller cancellation (0.518125ms)
+✔ cancellation closes pending CONNECT to HTTP proxy (4.32825ms)
+✔ cancellation closes pending CONNECT to HTTPS proxy (0.505167ms)
+✔ authenticated CONNECT passes only the origin request through the tunnel (1.777292ms)
+✔ style extraction tasks run concurrently and one independent verifier composes only after all finish (12.014833ms)
+✔ a failed observation worker aborts siblings and never publishes a partial synthesis (3.100375ms)
+✔ independent verifier must return final data with supported evidence and actual reading (0.519834ms)
+✔ source author constraints remain in local observations and final verification; invented host constraints are rejected (0.608916ms)
+✔ shards preserve exact source offsets and Unicode boundaries, including a single long physical line (2.212792ms)
+✔ malformed and ambiguous observation envelopes remain errors rather than guessed drafts (0.323625ms)
+✔ raw import style uses the common 50000-character cap and remaps sample evidence back to original source lines (23.737667ms)
+✔ domain workers and nested calls enforce the same concurrency limits (1.834417ms)
+✔ already cancelled requests reject before a busy provider frees a slot (0.272875ms)
+✔ nested style tasks share domain native-call capacity and cancelled queued work releases its place (0.368875ms)
+✔ full style analysis observes contiguous source beyond fifty thousand characters with at most three active calls (23.206083ms)
+✔ generic page transport retains complete text with Infinity and forwards cancellation (11.299916ms)
+✔ Bing retains real HTTP(S) links without character-specific domain rewriting or filtering (0.875333ms)
+✔ general search keeps cultural source order independently of provider completion order (0.335541ms)
+✔ native fallback transports the application cultural search language (0.161ms)
+✔ source directions preserve the query and only add the chosen site constraint (0.449ms)
+✔ general source selection reaches a real search without caller-only character metadata (0.38675ms)
+ℹ tests 68
+ℹ suites 0
+ℹ pass 68
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 4481.573916
