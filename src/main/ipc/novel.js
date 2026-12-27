@@ -1,7 +1,6 @@
 'use strict';
 
 const { ipcMain } = require('electron');
-const fs = require('node:fs').promises;
 const path = require('node:path');
 const novelsStore = require('../store/novels');
 const novelData = require('../store/novelData');

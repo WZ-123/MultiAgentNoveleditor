@@ -16,6 +16,19 @@ function binding(source, identifier) {
   }
 }
 
+function isCommonJsImport(source, def) {
+  if (source.ast.sourceType !== 'commonjs' || def.type !== 'Variable' || def.parent.kind !== 'const') return false;
+  const { id, init } = def.node;
+  // Destructuring with rest can intentionally exclude an otherwise unread key.
+  if (id.type !== 'Identifier' && !(id.type === 'ObjectPattern'
+    && id.properties.every(property => property.type === 'Property' && property.value.type === 'Identifier'))) return false;
+  let call = init;
+  while (call?.type === 'MemberExpression' && !call.computed) call = call.object;
+  return call?.type === 'CallExpression' && call.callee.type === 'Identifier' && call.callee.name === 'require'
+    && call.arguments.length === 1 && typeof call.arguments[0].value === 'string'
+    && !binding(source, call.callee)?.defs.length;
+}
+
 function reactHook(source, callee) {
   const member = callee.type === 'MemberExpression' && !callee.computed;
   const base = member ? callee.object : callee;
@@ -67,7 +80,8 @@ const bindingRule = {
           for (const variable of scope.variables) {
             const def = variable.defs[0];
             if (!def) continue;
-            if (def.type === 'ImportBinding' && !variable.references.length && !jsxBindings.has(variable)) {
+            if ((def.type === 'ImportBinding' || isCommonJsImport(source, def))
+              && !variable.references.some(reference => reference.isRead()) && !jsxBindings.has(variable)) {
               context.report({ node: def.name, messageId: 'UNUSED_IMPORT', data: { name: variable.name } });
             }
             if (def.type !== 'ClassName' && !(def.type === 'Variable' && ['const', 'let'].includes(def.parent.kind))) continue;

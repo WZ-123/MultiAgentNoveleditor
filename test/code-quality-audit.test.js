@@ -94,3 +94,30 @@ test('audits top-level returns according to entry, extension and host directory'
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('CommonJS reports unread bindings even when the same module or a shadowing name is used', () => {
+  const source = `
+    const quotaTarget = require('./storageQuota');
+    const { getQuotaTarget, oldName: unused } = require('./storageQuota');
+    const stale = require('node:fs').promises;
+    function read(quotaTarget) { return getQuotaTarget(quotaTarget); }
+    module.exports = read;`;
+  const issues = auditSource(source, { allowTopLevelReturn: true });
+  assert.deepEqual(issues.map(issue => [issue.line, issue.type, issue.message]), [
+    [2, 'UNUSED_IMPORT', 'imported "quotaTarget" is never used'],
+    [3, 'UNUSED_IMPORT', 'imported "unused" is never used'],
+    [4, 'UNUSED_IMPORT', 'imported "stale" is never used'],
+  ]);
+});
+
+test('CommonJS respects side effects, lexical require, exports, rest exclusions and JSX', () => {
+  const source = `
+    require('./register');
+    const { privateKey, ...publicApi } = require('./api');
+    const Panel = require('./panel');
+    function load(require) { const local = require('./local'); }
+    const dynamic = require(path);
+    module.exports = { publicApi, render: () => <Panel/> };`;
+  assert.deepEqual(auditSource(source, { allowTopLevelReturn: true }), []);
+  assert.deepEqual(auditSource("const local = require('./local');"), []);
+});

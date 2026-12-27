@@ -10,10 +10,9 @@ const { createHash } = require('node:crypto');
 const fs = require('node:fs').promises;
 const { assertEntityId, entityFileName, safeEntityPath, assertContainedFile } = require('./entityIdentity');
 const fastGlob = require('fast-glob');
-const lockfile = require('proper-lockfile');
 const { novelPaths, ensureNovelLayout, generateId, outlineVolumePath, outlineSectionPath, outlineChapterPath, outlineVolumeDir, outlineSectionDir } = require('./paths');
 const { CHARACTER_MEMORY_CATEGORIES, emptyCharacterMemory } = require('../../domain/characterMemory.mjs');
-const { parseFrontmatter, serializeFrontmatter, readFrontmatterFromFile, computeNextInsertName } = require('./frontmatter');
+const { parseFrontmatter, serializeFrontmatter, computeNextInsertName } = require('./frontmatter');
 const { readJson, writeJson, listJsonFiles, deleteFile, appendJsonl, readJsonl } = require('./jsonStore');
 const storage = require('./projectTransactions');
 const {

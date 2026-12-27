@@ -1,7 +1,6 @@
 'use strict';
 
 const { ipcMain, dialog } = require('electron');
-const fs = require('node:fs').promises;
 const path = require('node:path');
 const fileParser = require('../import/fileParser');
 const stagingProject = require('../import/stagingProject');
@@ -15,7 +14,6 @@ const { paths: getPaths } = require('../store/paths');
 const novelData = require('../store/novelData');
 const characterUpdates = require('../import/characterUpdates');
 const { assertEntityId } = require('../store/entityIdentity');
-const resultMerger = require('../import/resultMerger');
 const { ImportSagaService } = require('../import/importSaga');
 
 let importSaga = null;
