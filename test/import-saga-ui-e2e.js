@@ -304,6 +304,117 @@ async function runImportSagaUiRegressionTest(mainWindow) {
     const run = await new (require(path.join(root, 'src/main/import/importRunStore')).ImportRunStore)().findByImportId(imported.id);
     const engine = require(path.join(root, 'src/main/import/mergeSessions'));
     const session = await engine.getMergeSession(run.mergeSessionId);
+    const mergeFlow = code => flow(`
+      const row = label => [...document.querySelectorAll('button')].find(b => b.querySelector('span.truncate')?.textContent === label);
+      const open = async label => { row(label).click(); await sleep(100); };
+      const note = () => document.querySelector('fieldset textarea[placeholder]');
+      const editor = () => document.querySelector('fieldset textarea:not([placeholder])');
+      const action = async label => {
+        const btn = [...document.querySelectorAll('fieldset button')].find(b => b.textContent.trim() === label && visible(b));
+        if (!btn || btn.disabled) throw Error('merge action unavailable: ' + label);
+        btn.click(); await sleep(80);
+      };
+      const input = async (el, value) => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, value);
+        el.dispatchEvent(new Event('input', { bubbles:true })); await sleep(60);
+      };
+      const settled = () => wait(() => button('保存并退出') && !button('保存并退出').disabled, 'merge acknowledgement missing');
+      const match = async id => {
+        const select = document.querySelector('select[aria-label="角色身份匹配"]');
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, id);
+        select.dispatchEvent(new Event('change', { bubbles: true })); await sleep(80);
+        if (select.value !== id) throw Error('character target unavailable: ' + id);
+      };
+      ${code}
+    `);
+    await mergeFlow(`
+      await open('world/lore.md');
+      await input(note(), '仅世界观的批注');
+      await action('编辑');
+      await input(editor(), '世界观未提交草稿');
+      await open('world/places.json');
+    `);
+    await screenshot('merge-navigation-other-file');
+    await mergeFlow(`
+      if (editor() || note().value !== '') throw Error('world/lore.md editor or note leaked into world/places.json');
+      await open('world/lore.md');
+      if (editor()?.value !== '世界观未提交草稿' || note().value !== '仅世界观的批注') throw Error('navigation lost the original draft or note');
+    `);
+    await screenshot('merge-navigation-resumed-draft');
+    const decide = engine.applyDecision;
+    try {
+      engine.applyDecision = async () => { throw Error('测试审阅写入失败'); };
+      await mergeFlow(`
+        await action('保存');
+        await wait(() => document.querySelector('[role="alert"]')?.textContent.includes('测试审阅写入失败'), 'failed edit not reported');
+        if (editor()?.value !== '世界观未提交草稿' || note().value !== '仅世界观的批注') throw Error('failed edit lost its draft');
+      `);
+      await screenshot('merge-edit-failed-retained');
+    } finally { engine.applyDecision = decide; }
+    await mergeFlow(`
+      await click('继续审阅'); await action('保存'); await settled();
+      if (editor()) throw Error('acknowledged editor did not close');
+    `);
+    const reviewed = await engine.getMergeSession(run.mergeSessionId);
+    const edited = reviewed.items.find(item => item.label === 'world/lore.md');
+    assert.equal(edited.resolvedContent, '世界观未提交草稿');
+    assert.equal(edited.userNote, '仅世界观的批注');
+    assert.equal(reviewed.items.find(item => item.label === 'world/places.json').resolution, null);
+    try {
+      engine.applyDecision = async () => { throw Error('测试改选保存失败'); };
+      await mergeFlow(`
+        await action('接受现有版');
+        await wait(() => document.querySelector('[role="alert"]')?.textContent.includes('测试改选保存失败'), 'failed choice not reported');
+        if (!button('保存并退出').disabled || row('world/lore.md').textContent.includes('已解决')) throw Error('failed choice exposed an older decision');
+      `);
+    } finally { engine.applyDecision = decide; }
+    await mergeFlow(`
+      await click('继续审阅'); await action('接受现有版'); await settled();
+      await action('重置'); await settled();
+      if (note().value !== '') throw Error('reset retained the note');
+      await open('界面新增角色'); await action('接受现有版'); await settled();
+      await input(note(), '仅独立身份'); await action('编辑');
+      if (editor()?.value !== '') throw Error('empty existing version replaced with imported content');
+      if (!button('保存并退出').disabled || row('界面新增角色').textContent.includes('已解决')) throw Error('editing exposed the old choice');
+      await input(editor(), '取消后不再使用的草稿');
+      await action('取消'); await settled(); await action('编辑');
+      if (editor()?.value !== '' || note().value !== '仅独立身份') throw Error('cancel did not discard only the editor text');
+      await input(editor(), '仅独立角色的草稿');
+      await match('ui-same-name-old');
+      if (editor() || note().value) throw Error('draft crossed character identities');
+      if (!button('保存并退出').disabled || row('界面新增角色').textContent.includes('已解决')) throw Error('unconfirmed identity exposed a previous decision');
+      await input(note(), '仅同名角色'); await action('编辑');
+      const card = JSON.parse(editor().value);
+      if (card.id !== 'ui-same-name-old' || card.personality !== '谨慎') throw Error('editor is not based on selected identity');
+      await match('');
+      if (editor()?.value !== '仅独立角色的草稿' || note().value !== '仅独立身份') throw Error('lost independent draft');
+      await action('取消'); await settled();
+      if (!row('界面新增角色').textContent.includes('已解决')) throw Error('alternate draft blocked the confirmed choice');
+      await match('ui-same-name-old');
+      if (JSON.parse(editor().value).id !== 'ui-same-name-old' || note().value !== '仅同名角色') throw Error('lost matched draft');
+      await action('取消');
+    `);
+    let aiInput;
+    nativeService.runOneShot = async request => {
+      aiInput = JSON.parse(request.text.split('\n').at(-1));
+      return { text: JSON.stringify({ status:'keep_imported', content:null }) };
+    };
+    try {
+      await mergeFlow(`await action('AI合并'); await settled();`);
+      assert.equal(aiInput.userNote, '仅同名角色');
+      assert.equal(JSON.parse(aiInput.versions.imported).id, 'ui-same-name-old');
+      assert.equal(JSON.parse(aiInput.versions.existing).personality, '现有同名渔夫');
+      const matched = (await engine.getMergeSession(run.mergeSessionId)).items.find(item => item.type === 'character');
+      assert.equal(matched.identityTarget, 'ui-same-name-old');
+      assert.equal(matched.resolvedContent, aiInput.versions.imported);
+    } finally { nativeService.runOneShot = originalOneShot; }
+    await screenshot('merge-reviewed-identity-sources');
+    await mergeFlow(`
+      await action('重置'); await settled(); await match('');
+      if (editor() || note().value) throw Error('explicit reset left a stale identity draft');
+      await action('接受导入版'); await settled();
+    `);
+    pass('IMPORT_UI_merge_drafts_isolated_by_item_and_target_with_failure_retry_empty_edit_and_AI_input');
     // Production AI-merge IPC and session store, deterministic transport failures.
     const worldItem = session.items.find(item => item.label === 'world/lore.md');
     if (!worldItem) throw new Error('AI merge world item missing');

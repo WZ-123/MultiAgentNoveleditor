@@ -1,5 +1,4 @@
 import { styleBody, styleEdit } from '../domain/styleEnvelope.mjs';
-import { useState } from 'react';
 import { Check, Edit3, Sparkles, RotateCcw, AlertCircle, AlertTriangle, Info } from 'lucide-react';
 
 const severityConfig = {
@@ -8,11 +7,7 @@ const severityConfig = {
   minor: { icon: Info, color: 'text-blue-400', bg: 'bg-blue-500/10', label: '轻微' },
 };
 
-export function MergeConflictItem({ item, onResolve, onReset, onAiMerge, aiMerging }) {
-  const [editing, setEditing] = useState(false);
-  const [editText, setEditText] = useState('');
-  const [noteText, setNoteText] = useState(item?.userNote || '');
-
+export function MergeConflictItem({ item, draft, note, onDraftChange, onResolve, onReset, onAiMerge, aiMerging }) {
   if (!item) {
     return (
       <div className="flex items-center justify-center h-full text-gray-500 text-xs">
@@ -25,27 +20,9 @@ export function MergeConflictItem({ item, onResolve, onReset, onAiMerge, aiMergi
   const SevIcon = cfg.icon;
   const isResolved = item.status === 'resolved';
 
-  function handleEdit() {
-    const text=item.resolvedContent || item.leftContent || '';setEditText(item.type==='style'?styleBody(text):text);
-    setEditing(true);
-  }
-
-  function handleSaveEdit() {
-    onResolve('edited', item.type==='style'?styleEdit(editText,item.resolvedContent||item.leftContent||''):editText);
-    setEditing(false);
-  }
-
-  function handleStartAiMerge() {
-    if (onAiMerge) onAiMerge(item.id, noteText);
-  }
-
-  function handleAcceptLeft() {
-    onResolve('left', item.leftContent);
-  }
-
-  function handleAcceptRight() {
-    onResolve('right', item.rightContent);
-  }
+  const baseline = item.resolvedContent ?? item.leftContent ?? '';
+  const editText = draft?.editText ?? (item.type === 'style' ? styleBody(baseline) : baseline);
+  const closeEdit = () => onDraftChange({ editing: false, editText: undefined });
 
   return (
     <div className="flex flex-col h-full text-xs">
@@ -80,11 +57,11 @@ export function MergeConflictItem({ item, onResolve, onReset, onAiMerge, aiMergi
         </div>
 
         {/* Resolved content preview */}
-        {isResolved && item.resolvedContent && (
+        {isResolved && item.resolvedContent != null && (
           <div>
             <div className="text-[11px] font-semibold text-amber-400 mb-0.5">合并结果:</div>
             <div className="bg-amber-500/5 border border-amber-500/30 rounded p-2 text-[11px] font-mono whitespace-pre-wrap max-h-40 overflow-y-auto text-gray-200">
-              {item.type==='style'?styleBody(item.resolvedContent):item.resolvedContent}
+              {(item.type==='style'?styleBody(item.resolvedContent):item.resolvedContent) || '(空)'}
             </div>
           </div>
         )}
@@ -95,8 +72,8 @@ export function MergeConflictItem({ item, onResolve, onReset, onAiMerge, aiMergi
           <textarea
             className="w-full bg-vscode-sidebar border border-vscode-panel-border rounded p-1.5 text-[11px] text-gray-300 outline-none focus:border-blue-500 resize-none"
             rows={2}
-            value={noteText}
-            onChange={(e) => setNoteText(e.target.value)}
+            value={note}
+            onChange={(e) => onDraftChange({ note: e.target.value })}
             placeholder="例如：将两个版本的背景描述合并..."
           />
         </div>
@@ -106,34 +83,34 @@ export function MergeConflictItem({ item, onResolve, onReset, onAiMerge, aiMergi
       <div className="px-3 py-2 border-t border-vscode-panel-border flex items-center gap-1.5 flex-wrap shrink-0">
         <button
           type="button"
-          onClick={handleAcceptLeft}
+          onClick={() => onResolve('left')}
           className="px-2 py-1 bg-blue-700 text-white rounded hover:bg-blue-600 text-[11px] flex items-center gap-1"
         >
           <Check size={11} /> 接受导入版
         </button>
         <button
           type="button"
-          onClick={handleAcceptRight}
+          onClick={() => onResolve('right')}
           className="px-2 py-1 bg-green-700 text-white rounded hover:bg-green-600 text-[11px] flex items-center gap-1"
         >
           <Check size={11} /> 接受现有版
         </button>
         <button
           type="button"
-          onClick={handleEdit}
+          onClick={() => onDraftChange({ editing: true, editText })}
           className="px-2 py-1 bg-vscode-active-item text-gray-300 rounded hover:bg-vscode-active-item/80 text-[11px] flex items-center gap-1"
         >
           <Edit3 size={11} /> 编辑
         </button>
         <button
           type="button"
-          onClick={handleStartAiMerge}
+          onClick={onAiMerge}
           disabled={aiMerging}
           className="px-2 py-1 bg-purple-700 text-white rounded hover:bg-purple-600 disabled:opacity-40 text-[11px] flex items-center gap-1"
         >
           <Sparkles size={11} /> {aiMerging ? 'AI合并中...' : 'AI合并'}
         </button>
-        {item.status !== 'pending' && (
+        {(item.status !== 'pending' || item.resolution) && (
           <button
             type="button"
             onClick={() => onReset(item.id)}
@@ -145,18 +122,18 @@ export function MergeConflictItem({ item, onResolve, onReset, onAiMerge, aiMergi
       </div>
 
       {/* Edit modal */}
-      {editing && (
-        <div className="absolute inset-0 z-10 bg-black/70 flex items-center justify-center" onClick={() => setEditing(false)}>
+      {draft?.editing && (
+        <div className="absolute inset-0 z-10 bg-black/70 flex items-end justify-center" onClick={closeEdit}>
           <div className="bg-vscode-panel-bg border border-vscode-panel-border rounded-lg p-3 w-[500px] max-w-[90vw]" onClick={(e) => e.stopPropagation()}>
             <div className="text-gray-200 font-semibold text-sm mb-2">编辑合并结果</div>
             <textarea
               className="w-full h-48 bg-vscode-sidebar border border-vscode-panel-border rounded p-2 text-xs font-mono text-gray-300 outline-none focus:border-blue-500 resize-none"
               value={editText}
-              onChange={(e) => setEditText(e.target.value)}
+              onChange={(e) => onDraftChange({ editText: e.target.value })}
             />
             <div className="flex justify-end gap-2 mt-2">
-              <button type="button" onClick={() => setEditing(false)} className="px-3 py-1 text-gray-400 hover:text-gray-200 text-xs">取消</button>
-              <button type="button" onClick={handleSaveEdit} className="px-3 py-1 bg-blue-700 text-white rounded hover:bg-blue-600 text-xs">保存</button>
+              <button type="button" onClick={closeEdit} className="px-3 py-1 text-gray-400 hover:text-gray-200 text-xs">取消</button>
+              <button type="button" onClick={() => onResolve('edited', item.type === 'style' ? styleEdit(editText, baseline) : editText)} className="px-3 py-1 bg-blue-700 text-white rounded hover:bg-blue-600 text-xs">保存</button>
             </div>
           </div>
         </div>
