@@ -82,7 +82,7 @@ const provider = { sendMessage: async ({ messages, abortSignal, inspectResult, m
     return { content: [{ type: 'text', text: typeof output === 'string' ? output : JSON.stringify(output) }] };
   } finally { active--; }
 } };
-let offlineIndexWrites = 0, offlineIndexWritesInProjectTransaction = 0, offlineProjectTransactionDepth = 0;
+let failOfflineIndexWrite = false, offlineTransactions = 0, offlineIndexWrites = 0, offlineIndexWritesInProjectTransaction = 0, offlineProjectTransactionDepth = 0;
 const originalLoad = Module._load;
 Module._load = function(request, parent, isMain) {
   if (request === 'electron') return { ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) }, webContents: { getAllWebContents: () => [] } };
@@ -105,14 +105,16 @@ Module._load = function(request, parent, isMain) {
     return { ...store, writeJson: async (file, ...args) => {
       if (String(file) === path.join(process.env.MANA_USER_DATA_ROOT, 'offline-logs', 'index.json')) {
         offlineIndexWrites++;
+        if (failOfflineIndexWrite) throw new Error('fixture offline index write failed');
         if (offlineProjectTransactionDepth > 0) offlineIndexWritesInProjectTransaction++;
       }
       return store.writeJson(file, ...args);
     } };
   }
-  if (parent?.filename.endsWith('offlineLog.js') && request === './projectTransactions') {
+  if (parent?.filename.endsWith('offlineSync.js') && request === '../store/projectTransactions') {
     const transactions = originalLoad.call(this, request, parent, isMain);
     return { ...transactions, transaction: (dir, callback, options) => transactions.transaction(dir, async (...args) => {
+      offlineTransactions++;
       offlineProjectTransactionDepth++;
       try { return await callback(...args); } finally { offlineProjectTransactionDepth--; }
     }, options) };
@@ -133,6 +135,7 @@ async function approveFacts(root, reviewId) {
 const identity = require('../src/main/store/entityIdentity');
 const plans = require('../src/main/import/resourcePlan');
 const offline = require('../src/main/store/offlineLog');
+const { syncEntry } = require('../src/main/sync/offlineSync');
 const enricher = require('../src/main/import/characterEnricher');
 const { ImportSagaService } = require('../src/main/import/importSaga');
 require('../src/main/ipc/novel').registerNovelIpc();
@@ -275,24 +278,26 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
         return originalReadFile(target, ...args);
       };
 
-      const receipt = await offline.syncEntry(novelId, 'sync-target');
+      const receipt = await syncEntry(novelId, 'sync-target');
       assert.equal(receipt.status, 'already_saved_locally');
       assert.equal(reads.get(files.target), 1);
       assert.equal(reads.has(files.other), false);
       assert.equal(reads.has(files.own), false);
 
       await fs.rm(files.target);
-      assert.deepEqual(await offline.syncEntry(novelId, 'sync-target'), receipt);
+      assert.deepEqual(await syncEntry(novelId, 'sync-target'), receipt);
       assert.equal(reads.get(files.target), 1);
 
-      await assert.rejects(offline.syncEntry(novelId, 'sync-own-missing'), /离线记录载荷缺失 \(sync-own-missing\)/);
+      await assert.rejects(syncEntry(novelId, 'sync-own-missing'), /离线记录载荷缺失 \(sync-own-missing\)/);
       assert.equal(reads.get(files.own), 1);
       assert.equal(reads.has(files.other), false);
+      await write(files.own, JSON.stringify({ id: 'sync-own-missing', payload: { summary: '旧版摘要' } }));
+      await assert.rejects(syncEntry(novelId, 'sync-own-missing'), /旧离线记录/);
       await write(files.own, row('sync-own-missing'));
-      const retryReceipt = await offline.syncEntry(novelId, 'sync-own-missing');
+      const retryReceipt = await syncEntry(novelId, 'sync-own-missing');
       assert.equal(retryReceipt.status, 'already_saved_locally');
       assert.equal(retryReceipt.entryId, 'sync-own-missing');
-      assert.equal(reads.get(files.own), 2);
+      assert.equal(reads.get(files.own), 3);
       assert.equal(reads.has(files.other), false);
     } finally {
       fs.readFile = originalReadFile;
@@ -312,16 +317,18 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     assert.equal(await data.readChapter(novel.dir, 'chapter-001.md'), '用户后来编辑');
     assert.equal(await data.readStyleMemory(novel.dir), style);
     const bad = await offline.appendEntry({ novelId: novel.id, type: 'outline', action: 'replace', payload: {} });
-    await assert.rejects(offline.syncEntry(novel.id, bad.id), /unsupported/);
+    await assert.rejects(offline.confirmEntry(novel.id, bad.id,
+      () => ({ novelId: 'other', entryId: bad.id })), /receipt does not match/);
+    await assert.rejects(syncEntry(novel.id, bad.id), /unsupported/);
     await assert.rejects(offline.markSynced([bad.id]), /receipt/);
-    await assert.rejects(offline.syncEntry('other', bad.id), /another novel/);
+    await assert.rejects(syncEntry('other', bad.id), /another novel/);
     assert.ok((await offline.listUnsyncedEntries(novel.id)).some((e) => e.id === bad.id));
     const { hash } = require('../src/main/codex-runtime/contracts');
     const pending = await offline.appendEntry({ novelId: novel.id, type: 'style', action: 'update', change: { resourceRef: 'style:memory', mode: 'replace', baseHash: hash(style), content: '待提交全文' } });
-    const receipt = await offline.syncEntry(novel.id, pending.id);
+    const receipt = await syncEntry(novel.id, pending.id);
     assert.equal(receipt.status, 'committed'); assert.equal(await data.readStyleMemory(novel.dir), '待提交全文');
     await data.writeStyleMemory(novel.dir, '再次编辑');
-    assert.deepEqual(await offline.syncEntry(novel.id, pending.id), receipt);
+    assert.deepEqual(await syncEntry(novel.id, pending.id), receipt);
     assert.equal(await data.readStyleMemory(novel.dir), '再次编辑');
     await invoke('networkStatus:set', { status: 'online' });
   });
@@ -330,11 +337,13 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     const { hash } = require('../src/main/codex-runtime/contracts');
     await data.writeStyleMemory(target.dir, '事务前文风');
     const entry = await offline.appendEntry({ novelId: target.id, type: 'style', change: { resourceRef: 'style:memory', mode: 'replace', baseHash: hash('事务前文风'), content: '离线提交文风' } });
+    offlineTransactions = 0;
     offlineIndexWrites = 0;
     offlineIndexWritesInProjectTransaction = 0;
 
-    const receipt = await offline.syncEntry(target.id, entry.id);
+    const receipt = await syncEntry(target.id, entry.id);
     assert.equal(receipt.status, 'committed');
+    assert.equal(offlineTransactions, 1);
     assert.equal(offlineIndexWritesInProjectTransaction, 0);
     assert.equal(offlineProjectTransactionDepth, 0);
     assert.equal(offlineIndexWrites, 1);
@@ -345,9 +354,31 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     assert.equal(Object.hasOwn(indexed, 'expectedHash'), false);
 
     await data.writeStyleMemory(target.dir, '提交后的用户修改');
-    assert.deepEqual(await offline.syncEntry(target.id, entry.id), receipt);
+    assert.deepEqual(await syncEntry(target.id, entry.id), receipt);
     assert.equal(offlineIndexWrites, 1);
     assert.equal(await data.readStyleMemory(target.dir), '提交后的用户修改');
+  });
+  await test('a failed offline index write retries the durable receipt without replaying the edit', async () => {
+    const target = await novels.createNovel({ dir: path.join(root, 'offline-index-retry') });
+    const { hash } = require('../src/main/codex-runtime/contracts');
+    await data.writeStyleMemory(target.dir, '原文');
+    const entry = await offline.appendEntry({ novelId: target.id, type: 'style',
+      change: { resourceRef: 'style:memory', mode: 'replace', baseHash: hash('原文'), content: '离线修改' } });
+    const sync = () => invoke('offlineLog:syncEntry', { novelId: target.id, entryId: entry.id });
+    failOfflineIndexWrite = true;
+    try {
+      await assert.rejects(sync(), /fixture offline index write failed/);
+    } finally {
+      failOfflineIndexWrite = false;
+    }
+    assert.equal(await data.readStyleMemory(target.dir), '离线修改');
+    assert.deepEqual((await offline.listUnsyncedEntries(target.id)).map(row => row.id), [entry.id]);
+    await data.writeStyleMemory(target.dir, '用户后续修改');
+    const [receipt, duplicate] = await Promise.all([sync(), sync()]);
+    assert.deepEqual(duplicate, receipt);
+    assert.equal(receipt.afterHash, hash('离线修改'));
+    assert.equal(await data.readStyleMemory(target.dir), '用户后续修改');
+    assert.deepEqual(await offline.listUnsyncedEntries(target.id), []);
   });
   await test('pending offline writes share the project transaction with normal saves and retain durable receipts', async () => {
     const target = await novels.createNovel({ dir: path.join(root, 'offline-shared') });
@@ -359,18 +390,18 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     fs.open = async (file, ...args) => { if (once && String(file).includes('/style/.memory.md.tmp-')) { once = false; ready(); await pause; } return originalOpen(file, ...args); };
     const user = (async () => { await entered; await data.writeStyleMemory(target.dir, '用户新编辑'); userSaved = true; })();
     try {
-      const committing = offline.syncEntry(target.id, entry.id);
+      const committing = syncEntry(target.id, entry.id);
       await entered; await new Promise((r) => setTimeout(r, 30)); assert.equal(userSaved, false);
       release(); const receipt = await committing; await user;
       assert.equal(await data.readStyleMemory(target.dir), '用户新编辑');
-      assert.deepEqual(await offline.syncEntry(target.id, entry.id), receipt);
+      assert.deepEqual(await syncEntry(target.id, entry.id), receipt);
       assert.equal(await data.readStyleMemory(target.dir), '用户新编辑');
     } finally { release(); fs.open = originalOpen; }
     const { readResource } = require('../src/main/mcp/novelResources');
     await data.writeCharacter(target.dir, { id: 'offline-char', name: '离线角色' });
     const current = await readResource(target, 'character:offline-char');
     const deletion = await offline.appendEntry({ novelId: target.id, type: 'character', action: 'delete', change: { resourceRef: 'character:offline-char', mode: 'delete', baseHash: current.sourceHash } });
-    await offline.syncEntry(target.id, deletion.id); assert.equal(await data.readCharacter(target.dir, 'offline-char'), null);
+    await syncEntry(target.id, deletion.id); assert.equal(await data.readCharacter(target.dir, 'offline-char'), null);
   });
   await test('pending offline writes exclude directory moves and resolve the moved registration for later sync', async () => {
     const target = await novels.createNovel({ dir: path.join(root, 'offline-move-old') });
@@ -384,7 +415,7 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     fs.open = async (file, ...args) => { if (once && String(file).includes('/style/.memory.md.tmp-')) { once = false; ready(); await pause; } return originalOpen(file, ...args); };
     let committing, moving;
     try {
-      committing = offline.syncEntry(target.id, entry.id);
+      committing = syncEntry(target.id, entry.id);
       await bounded(entered, 'pending write entry');
       let moveSettled = false;
       moving = novels.importExistingNovel(movedDir).then((result) => { moveSettled = true; return result; });
@@ -403,15 +434,15 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
       assert.equal((await novels.getNovelById(target.id)).dir, movedDir);
       assert.equal(await data.readStyleMemory(target.dir), '离线候选');
       assert.equal(await data.readStyleMemory(movedDir), '旧文风');
-      assert.deepEqual(await offline.syncEntry(target.id, entry.id), receipt);
+      assert.deepEqual(await syncEntry(target.id, entry.id), receipt);
       assert.equal(await data.readStyleMemory(movedDir), '旧文风');
 
       const movedEntry = await offline.appendEntry({ novelId: target.id, type: 'style', change: { resourceRef: 'style:memory', mode: 'replace', baseHash: hash('旧文风'), content: '搬迁后提交' } });
-      const movedReceipt = await offline.syncEntry(target.id, movedEntry.id);
+      const movedReceipt = await syncEntry(target.id, movedEntry.id);
       assert.equal(movedReceipt.status, 'committed');
       assert.equal(await data.readStyleMemory(movedDir), '搬迁后提交');
       assert.equal(await data.readStyleMemory(target.dir), '离线候选');
-      assert.deepEqual(await offline.syncEntry(target.id, movedEntry.id), movedReceipt);
+      assert.deepEqual(await syncEntry(target.id, movedEntry.id), movedReceipt);
       assert.equal(await data.readStyleMemory(movedDir), '搬迁后提交');
     } finally {
       release();

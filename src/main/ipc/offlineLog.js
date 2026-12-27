@@ -3,6 +3,7 @@
 const { safeIpc } = require('./safeIpc');
 const { ipcMain } = require('electron');
 const offlineLog = require('../store/offlineLog');
+const { syncEntry } = require('../sync/offlineSync');
 
 const loggedIpc = handler => safeIpc(handler, '[offlineLog ipc]');
 
@@ -19,7 +20,7 @@ function registerOfflineLogIpc() {
     return offlineLog.listUnsyncedByType(novelId);
   }));
 
-  ipcMain.handle('mana:offlineLog:syncEntry', loggedIpc(async (_e, { novelId, entryId }) => offlineLog.syncEntry(novelId, entryId)));
+  ipcMain.handle('mana:offlineLog:syncEntry', loggedIpc(async (_e, { novelId, entryId }) => syncEntry(novelId, entryId)));
 
   ipcMain.handle('mana:offlineLog:markSynced', loggedIpc(async (_e, { entryIds }) => {
     return offlineLog.markSynced(entryIds);

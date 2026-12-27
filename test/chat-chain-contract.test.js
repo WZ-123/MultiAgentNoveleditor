@@ -9,6 +9,7 @@ async function main() {
   const novels = require('../src/main/store/novels');
   const history = require('../src/main/store/chatHistory');
   const offline = require('../src/main/store/offlineLog');
+  const { syncEntry } = require('../src/main/sync/offlineSync');
   const modelConfig = require('../src/main/modelConfig');
   const { CodexSessionService } = require('../src/main/codex-runtime/codexSessionService');
   const a = await novels.createNovel({ title: '甲', dir: path.join(tmp, 'a') });
@@ -335,7 +336,7 @@ async function main() {
       payload: { marker: key, text: key === 'oldest' ? '已确认日志'.repeat(2048) : key },
     });
     offlineEntries[key] = entry;
-    if (key !== 'pending') await offline.syncEntry(novelId, entry.id);
+    if (key !== 'pending') await syncEntry(novelId, entry.id);
   }
   const offlineDir = path.join(process.env.MANA_USER_DATA_ROOT, 'offline-logs');
   const offlineIndexPath = path.join(offlineDir, 'index.json');

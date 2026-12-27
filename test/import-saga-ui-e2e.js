@@ -592,7 +592,7 @@ async function runImportSagaUiRegressionTest(mainWindow) {
     await screenshot('offline-pending-preview');
     await flow(`await click('确认并提交待保存变更'); await wait(() => !document.body.innerText.includes('检测到离线编辑记录'), 'pending offline commit did not finish');`);
     if (await data.readStyleMemory(factNovel.dir) !== '界面待提交全文'.repeat(300)) throw new Error('pending offline payload lost bytes');
-    const pendingReceipt = await offlineApi.syncEntry(factNovel.id, pendingOffline.id);
+    const pendingReceipt = await require(path.join(root, 'src/main/sync/offlineSync')).syncEntry(factNovel.id, pendingOffline.id);
     if (pendingReceipt.status !== 'committed') throw new Error('pending offline receipt missing');
     pass('IMPORT_UI12_pending_offline_preview_commits_full_payload_with_durable_receipt');
 

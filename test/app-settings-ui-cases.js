@@ -189,7 +189,7 @@ async function runAppSettingsUiCases(win, shot) {
   const thread = await history.createThread({ title: '存储上限测试' });
   await history.appendMessage(thread.id, history.createMessage({ role: 'user', text }));
   const entry = await offline.appendEntry({ novelId: 'quotaTest', type: 'style', persistence: 'local_committed', payload: { text } });
-  await offline.syncEntry(entry.novelId, entry.id);
+  await require('../src/main/sync/offlineSync').syncEntry(entry.novelId, entry.id);
   const chatDir = path.join(root, 'chat-threads');
   const logDir = path.join(root, 'offline-logs');
   const chatFile = path.join(chatDir, thread.id + '.json');

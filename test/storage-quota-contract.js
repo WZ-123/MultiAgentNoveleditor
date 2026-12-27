@@ -38,6 +38,7 @@ module.exports = async function runStorageQuotaContract() {
 
   const history = require('../src/main/store/chatHistory');
   const offline = require('../src/main/store/offlineLog');
+  const { syncEntry } = require('../src/main/sync/offlineSync');
   const root = process.env.MANA_USER_DATA_ROOT;
   const chatDir = path.join(root, 'chat-threads');
   const logDir = path.join(root, 'offline-logs');
@@ -52,7 +53,7 @@ module.exports = async function runStorageQuotaContract() {
   for (let index = 0; index < 3; index++) {
     const novelId = `book${index}`;
     const entry = await offline.appendEntry({ type: 'style', novelId, persistence: 'local_committed', payload: { text: '临时内容'.repeat(900) } });
-    await offline.syncEntry(novelId, entry.id);
+    await syncEntry(novelId, entry.id);
     entries.push(entry);
     if (index < 2) await new Promise(resolve => setTimeout(resolve, 10));
   }

@@ -54,18 +54,6 @@ async function _writeIndex(index) {
   await writeJson(indexPath(), index);
 }
 
-function _todayStr() {
-  return new Date().toISOString().slice(0, 10);
-}
-
-// ---------- network detection ----------
-
-function getNetworkStatus() {
-  // In main process we don't have navigator.onLine.
-  // We rely on the renderer telling us, or we infer from recent API failures.
-  return 'unknown';
-}
-
 // ---------- log entry CRUD ----------
 
 async function appendEntry({ type, action, targetId, targetName, payload, networkStatus, novelId, persistence = 'pending', change }) {
@@ -84,7 +72,7 @@ async function appendEntry({ type, action, targetId, targetName, payload, networ
     synced: false,
     novelId: novelId || null,
   };
-  const date = _todayStr();
+  const date = entry.timestamp.slice(0, 10);
   const file = logFilePath(novelId, date);
   const line = JSON.stringify(entry) + '\n';
   await fs.appendFile(file, line, 'utf8');
@@ -226,47 +214,11 @@ async function enforceQuota(maxBytes) {
   return { deleted };
 }
 
-
-// Local IPC logs describe operations already committed to this same disk. They
-// are acknowledged without executing them a second time. Legacy summaries lack
-// that proof and must never become overwrite payloads.
+// Keep index mutations serialized until the host has produced a receipt.
+// A failed commit or index write leaves the entry available for retry.
 const { ResourceLockService } = require('./resourceLockService');
 const syncLocks = new ResourceLockService();
-async function _commitPendingEntry(novelId, entryId, entry) {
-  const change = entry.change;
-  if (!change || !['create', 'replace', 'delete', 'patch'].includes(change.mode) || !change.resourceRef || !change.baseHash) {
-    throw new Error(`unsupported or incomplete offline operation: ${entry.type}/${entry.action}`);
-  }
-  const prefix = { character: 'character:', chapter: 'chapter:', world: 'world:', style: 'style:', timeline: 'timeline:', outline: 'outline:', asset: 'asset:' }[entry.type];
-  if (!prefix || !change.resourceRef.startsWith(prefix)) throw new Error('offline operation target/type mismatch');
-  const novels = require('./novels');
-  const { hash } = require('../codex-runtime/contracts');
-  const { prepareChanges } = require('../mcp/mutationService');
-  const { readResource, writeResource, deleteResource } = require('../mcp/novelResources');
-  return novels.withRegisteredNovel(novelId, async (target) => {
-    // Logical offline changes use the same domain stores inside the shared
-    // project transaction. They do not enter the independent writing queue.
-    return require('./projectTransactions').transaction(target.dir, async () => {
-      const prepared = await prepareChanges(target, { reason: `offline ${entryId}`, changes: [change] });
-      const candidate = prepared.resources[0];
-      if (change.mode === 'delete') {
-        await deleteResource(target, change.resourceRef).catch(error => {
-          if (error.code === 'unsupported_resource_deletion') throw new Error(`unsupported offline deletion: ${change.resourceRef}`);
-          throw error;
-        });
-      } else {
-        await writeResource(target, change.resourceRef, candidate.after);
-      }
-      const current = await readResource(target, change.resourceRef).catch((error) => {
-        if (change.mode === 'delete' && ['ENOENT', 'context_incomplete'].includes(error.code)) return { sourceHash: hash(null) };
-        throw error;
-      });
-      if (current.sourceHash !== candidate.afterHash) throw new Error('offline storage readback mismatch');
-      return { entryId, novelId, status: 'committed', resourceRef: change.resourceRef, afterHash: candidate.afterHash };
-    }, { id: `offline-${entryId}`, fingerprint: hash(change) });
-  }, 'offline target novel is missing');
-}
-async function syncEntry(novelId, entryId) {
+async function confirmEntry(novelId, entryId, getReceipt) {
   if (!novelId) throw new Error('offline sync requires a bound novel');
   return syncLocks.withLocks(['offline-index'], async () => {
     const index = await _readIndex();
@@ -275,19 +227,15 @@ async function syncEntry(novelId, entryId) {
     if (indexed.synced) return indexed.receipt;
     const [entry] = await _loadSelectedEntries([indexed]);
     if (!entry || entry.schemaVersion !== 2) throw new Error('旧离线记录缺少完整数据或保存凭证，请审阅，禁止自动覆盖');
-    let receipt;
-    if (entry.persistence === 'local_committed') {
-      receipt = { entryId, novelId, status: 'already_saved_locally', payloadHash: entry.payloadHash, acknowledgedAt: new Date().toISOString() };
-    } else {
-      receipt = await _commitPendingEntry(novelId, entryId, entry);
-    }
+    const receipt = await getReceipt(entry);
+    if (receipt?.entryId !== entryId || receipt?.novelId !== novelId) throw new Error('offline receipt does not match entry');
     await markSynced([entryId], { [entryId]: receipt });
     return receipt;
   });
 }
 
 module.exports = {
-  syncEntry,
+  confirmEntry,
   appendEntry: (entry) => syncLocks.withLocks(['offline-index'], () => appendEntry(entry)),
   listUnsyncedEntries,
   listUnsyncedByType,
