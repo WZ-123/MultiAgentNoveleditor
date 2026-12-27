@@ -120,6 +120,36 @@ async function run() {
   assert.match((await readResource(entry, 'outline:chapter:1:2:3')).content, /独立资源写入/u);
   assert.equal(await novelData.readOutlineChapter(entry.dir, 1, 2, 3), '# 第3章：回声\n\n- 目标：确认独立资源写入。\n');
 
+  // An explicitly requested replacement can repair bad rows, never adopt a linked file.
+  const otherBook = await novels.createNovel({ title: '独立时间线', dir: path.join(tmp, 'timeline-source') });
+  const otherFile = path.join(otherBook.dir, 'timeline/events.jsonl');
+  const timelineFile = path.join(entry.dir, 'timeline/events.jsonl');
+  const sourceRows = Buffer.from('{"id":0,"event":"另一部书"}\n');
+  await fsp.writeFile(otherFile, sourceRows);
+  for (const link of [fsp.symlink, fsp.link]) {
+    await link(otherFile, timelineFile);
+    try {
+      for (const operation of [
+        () => novelData.listTimeline(entry.dir),
+        () => novelData.readTimelineStrict(entry.dir),
+        () => readResource(entry, 'timeline:all'),
+        () => readResource(entry, 'timeline:event:0'),
+        () => novelData.appendTimelineEvent(entry.dir, { id: 'new', event: '新增' }),
+        () => novelData.appendTimelineEvent(entry.dir, { event: '自动编号' }),
+        () => novelData.updateTimelineEvent(entry.dir, 0, { title: '修改' }),
+        () => novelData.replaceTimelineEvent(entry.dir, '0', null),
+        () => novelData.replaceTimeline(entry.dir, []),
+        () => novelData.dedupeTimeline(entry.dir),
+        () => novelData.syncTimelineEventsForChapter(entry.dir, 'chapter-001.md', []),
+      ]) await assert.rejects(operation, { code: 'invalid_resource_name' }, link.name + ' ' + operation);
+      assert.deepEqual(await fsp.readFile(otherFile), sourceRows);
+      assert.equal((await fsp.stat(timelineFile)).ino, (await fsp.stat(otherFile)).ino);
+    } finally {
+      await fsp.unlink(timelineFile);
+    }
+  }
+  assert.deepEqual(await novelData.readTimelineStrict(entry.dir), []);
+
   const timelineEvent = await applyPrepared(entry, await prepareChanges(entry, {
     reason: '创建可独立寻址的时间线事件',
     changes: [{ resourceRef: 'timeline:event:black-tide-01', mode: 'create', content: { id: 'black-tide-01', when: '第1章', description: '黑潮抵达外港', chapterRef: 'chapter-001.md' } }],
@@ -128,7 +158,6 @@ async function run() {
   assert.match((await readResource(entry, 'timeline:event:black-tide-01')).content, /黑潮抵达外港/u);
 
   // Legacy numeric IDs share their text reference, and must keep their on-disk type.
-  const timelineFile = path.join(entry.dir, 'timeline/events.jsonl');
   const neighbor = { id: 'other', event: '邻近旧记录', extra: { source: 7 } };
   await fsp.writeFile(timelineFile, [neighbor, { id: 0, event: '旧零号记录' }].map(row => JSON.stringify(row)).join('\n') + '\n');
   const zeroRef = 'timeline:event:0';

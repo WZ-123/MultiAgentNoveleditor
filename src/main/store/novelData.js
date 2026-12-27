@@ -13,7 +13,7 @@ const { novelPaths, ensureNovelLayout, generateId, outlineVolumePath, outlineSec
 const { computeChapterDisplayName, resolveDirectoryChapterNaming, toChineseNum } = require('../../domain/chapterNaming.mjs');
 const { CHARACTER_MEMORY_CATEGORIES, emptyCharacterMemory } = require('../../domain/characterMemory.mjs');
 const { parseFrontmatter, serializeFrontmatter, computeNextInsertName } = require('./frontmatter');
-const { readJson, writeJson, deleteFile, appendJsonl, readJsonl } = require('./jsonStore');
+const { readJson, writeJson, deleteFile, appendJsonl, parseJsonl } = require('./jsonStore');
 const storage = require('./projectTransactions');
 const {
   chapterIdentityKey: fileIdentityKey,
@@ -950,17 +950,34 @@ function timelineSearchRecordError(event) {
   return null;
 }
 
+// Timeline readers need the original bytes: strict reads diagnose a physical
+// line, while append must preserve even undecodable rows.
+async function readTimelineBytes(np) {
+  if (!await assertProjectFile(np.root, np.timelineEvents)) return Buffer.alloc(0);
+  return fs.readFile(np.timelineEvents);
+}
+
+async function writeTimelineBytes(np, bytes) {
+  await assertProjectFile(np.root, np.timelineEvents);
+  ensureNovelLayout(np.root);
+  await storage.writeFile(np.timelineEvents, bytes);
+}
+
+function writeTimelineRows(np, rows) {
+  const content = rows.map(row => JSON.stringify(row)).join('\n');
+  return writeTimelineBytes(np, content ? content + '\n' : '');
+}
+
 async function listTimeline(novelDir, options = {}) {
   const np = novelPaths(novelDir);
   const { validateRecords = false, ...readOptions } = options;
-  return readJsonl(np.timelineEvents, { ...readOptions, ...(validateRecords ? { validate: timelineSearchRecordError } : {}) });
+  return parseJsonl(await readTimelineBytes(np), { ...readOptions, ...(validateRecords ? { validate: timelineSearchRecordError } : {}) });
 }
 
 // Mutations that derive a new timeline from existing rows use this read.
 // Every existing line must decode to an object; legacy fields are allowed.
 async function readTimelineStrict(novelDir) {
-  const np = novelPaths(novelDir);
-  return readJsonl(np.timelineEvents, {
+  return listTimeline(novelDir, {
     validateUtf8: true,
     validate: (event) => _isPlainObject(event) ? null : '时间线记录必须是对象',
     onError: (diagnostic) => {
@@ -983,30 +1000,27 @@ async function readTimelineEvent(novelDir, id) {
 }
 
 async function appendTimelineEvent(novelDir, event) {
-  const np = ensureNovelLayout(novelDir);
+  const np = novelPaths(novelDir);
   const ev = normalizeTimelineEvent(event);
   return fileLocks.withLocks([np.timelineEvents], async () => {
+    const previous = await readTimelineBytes(np);
     if (timelineEventIdKey(event.id) !== null) {
-      const existing = await readJsonl(np.timelineEvents);
+      const existing = parseJsonl(previous);
       if (existing.some((item) => timelineEventHasId(item, ev.id))) {
         throw new Error(`timeline event already exists: ${ev.id}; use update_timeline`);
       }
     }
-    const previous = await fs.readFile(np.timelineEvents).catch((error) => {
-      if (error.code === 'ENOENT') return Buffer.alloc(0);
-      throw error;
-    });
     // Append only: preserve every existing byte, including damaged lines, and
     // add exactly the separator needed to keep the new JSON value independent.
     const separator = previous.length && previous[previous.length - 1] !== 0x0a ? '\n' : '';
     const appended = Buffer.from(separator + JSON.stringify(ev) + '\n', 'utf8');
-    await storage.writeFile(np.timelineEvents, Buffer.concat([previous, appended]));
+    await writeTimelineBytes(np, Buffer.concat([previous, appended]));
     return ev;
   });
 }
 
 async function updateTimelineEvent(novelDir, id, patch) {
-  const np = ensureNovelLayout(novelDir);
+  const np = novelPaths(novelDir);
   if (timelineEventIdKey(id) === null) throw new Error('timeline id required');
   return fileLocks.withLocks([np.timelineEvents], async () => {
     const events = await readTimelineStrict(novelDir);
@@ -1015,39 +1029,35 @@ async function updateTimelineEvent(novelDir, id, patch) {
     const current = events[index];
     const next = normalizeTimelineEvent({ ...(patch || {}), id: current.id }, current);
     events[index] = next;
-    const content = events.map((event) => JSON.stringify(event)).join('\n');
-    await fs.mkdir(path.dirname(np.timelineEvents), { recursive: true });
-    await storage.writeFile(np.timelineEvents, content ? `${content}\n` : '', 'utf8');
+    await writeTimelineRows(np, events);
     return next;
   });
 }
 
 async function replaceTimelineEvent(novelDir, id, value) {
-  const np = ensureNovelLayout(novelDir);
+  const np = novelPaths(novelDir);
   const events = await readTimelineStrict(novelDir);
   if (value !== null && !timelineEventHasId(value, id)) throw new Error('timeline identity mismatch');
   const index = events.findIndex(event => timelineEventHasId(event, id));
   if (value === null) { if (index >= 0) events.splice(index, 1); }
   else if (index >= 0) events[index] = normalizeTimelineEvent({ ...value, id: events[index].id });
   else events.push(normalizeTimelineEvent(value));
-  await storage.writeFile(np.timelineEvents, events.map(event => JSON.stringify(event)).join('\n') + (events.length ? '\n' : ''), 'utf8');
+  await writeTimelineRows(np, events);
 }
 
 async function replaceTimeline(novelDir, events) {
-  const np = ensureNovelLayout(novelDir);
+  const np = novelPaths(novelDir);
   if (!Array.isArray(events)) throw new Error('timeline must be an array');
   const normalized = events.map((event) => normalizeTimelineEvent(event));
 
   return fileLocks.withLocks([np.timelineEvents], async () => {
-    await fs.mkdir(path.dirname(np.timelineEvents), { recursive: true });
-    const content = normalized.map((event) => JSON.stringify(event)).join('\n');
-    await storage.writeFile(np.timelineEvents, content ? `${content}\n` : '', 'utf8');
+    await writeTimelineRows(np, normalized);
     return normalized;
   });
 }
 
 async function dedupeTimeline(novelDir, options = {}) {
-  const np = ensureNovelLayout(novelDir);
+  const np = novelPaths(novelDir);
   const keep = options?.keep === 'first' ? 'first' : 'last';
   return fileLocks.withLocks([np.timelineEvents], async () => {
     const existing = await readTimelineStrict(novelDir);
@@ -1075,9 +1085,7 @@ async function dedupeTimeline(novelDir, options = {}) {
     }
 
     const deduped = keep === 'last' ? kept.reverse() : kept;
-    const content = deduped.map((event) => JSON.stringify(event)).join('\n');
-    await fs.mkdir(path.dirname(np.timelineEvents), { recursive: true });
-    await storage.writeFile(np.timelineEvents, content ? `${content}\n` : '', 'utf8');
+    await writeTimelineRows(np, deduped);
     return {
       before: existing.length,
       after: deduped.length,
@@ -1145,7 +1153,7 @@ async function validateTimelineCoverage(novelDir, events) {
 
 async function syncTimelineEventsForChapter(novelDir, chapterRef, events) {
   if (!chapterRef) throw new Error('syncTimelineEventsForChapter requires chapterRef');
-  const np = ensureNovelLayout(novelDir);
+  const np = novelPaths(novelDir);
   const incoming = dedupeTimelineEvents((Array.isArray(events) ? events : []).map((event) => ({
     ...(event || {}),
     chapterRef,
@@ -1163,9 +1171,7 @@ async function syncTimelineEventsForChapter(novelDir, chapterRef, events) {
       return byChapter || (a.index - b.index);
     });
     const nextEvents = withOrder.map((entry) => entry.event);
-    const content = nextEvents.map((event) => JSON.stringify(event)).join('\n');
-    await fs.mkdir(path.dirname(np.timelineEvents), { recursive: true });
-    await storage.writeFile(np.timelineEvents, content ? `${content}\n` : '', 'utf8');
+    await writeTimelineRows(np, nextEvents);
     const validation = await validateTimelineCoverage(novelDir, nextEvents);
     return {
       before: beforeEvents.length,

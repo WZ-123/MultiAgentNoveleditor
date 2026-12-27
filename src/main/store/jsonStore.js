@@ -51,37 +51,31 @@ async function appendJsonl(file, line) {
   return storage.appendFile(file, JSON.stringify(line) + '\n');
 }
 
-async function readJsonl(file, { onError, validate, validateUtf8 = false } = {}) {
-  try {
-    const bytes = await fsp.readFile(file);
-    const values = [];
-    let start = 0;
-    let lineNumber = 1;
-    while (start < bytes.length) {
-      const newline = bytes.indexOf(0x0a, start);
-      const end = newline < 0 ? bytes.length : newline;
-      const rawLine = bytes.subarray(start, end);
-      const currentLine = lineNumber;
-      start = newline < 0 ? bytes.length : newline + 1;
-      lineNumber += 1;
-      if (validateUtf8 && !isUtf8(rawLine)) {
-        onError?.({ line: currentLine, code: 'invalid_utf8', message: `第 ${currentLine} 行 UTF-8 编码无效` });
-        continue;
-      }
-      const line = rawLine.toString('utf8');
-      if (!line.trim()) continue;
-      let value;
-      try { value = JSON.parse(line); }
-      catch { onError?.({ line: currentLine, code: 'invalid_jsonl', message: `第 ${currentLine} 行 JSON 无法解析` }); continue; }
-      const error = validate?.(value);
-      if (error) { onError?.({ line: currentLine, code: 'invalid_record', message: `第 ${currentLine} 行：${error}` }); continue; }
-      if (value) values.push(value);
+function parseJsonl(bytes, { onError, validate, validateUtf8 = false } = {}) {
+  const values = [];
+  let start = 0;
+  let lineNumber = 1;
+  while (start < bytes.length) {
+    const newline = bytes.indexOf(0x0a, start);
+    const end = newline < 0 ? bytes.length : newline;
+    const rawLine = bytes.subarray(start, end);
+    const currentLine = lineNumber;
+    start = newline < 0 ? bytes.length : newline + 1;
+    lineNumber += 1;
+    if (validateUtf8 && !isUtf8(rawLine)) {
+      onError?.({ line: currentLine, code: 'invalid_utf8', message: `第 ${currentLine} 行 UTF-8 编码无效` });
+      continue;
     }
-    return values;
-  } catch (err) {
-    if (err.code === 'ENOENT') return [];
-    throw err;
+    const line = rawLine.toString('utf8');
+    if (!line.trim()) continue;
+    let value;
+    try { value = JSON.parse(line); }
+    catch { onError?.({ line: currentLine, code: 'invalid_jsonl', message: `第 ${currentLine} 行 JSON 无法解析` }); continue; }
+    const error = validate?.(value);
+    if (error) { onError?.({ line: currentLine, code: 'invalid_record', message: `第 ${currentLine} 行：${error}` }); continue; }
+    if (value) values.push(value);
   }
+  return values;
 }
 
 async function pathExists(p) {
@@ -100,6 +94,6 @@ module.exports = {
   readAllJson,
   deleteFile,
   appendJsonl,
-  readJsonl,
+  parseJsonl,
   pathExists,
 };
