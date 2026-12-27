@@ -1,19 +1,11 @@
 'use strict';
 
+const { safeIpc } = require('./safeIpc');
 const { ipcMain } = require('electron');
 const appConfig = require('../store/appConfig');
 const lanRemote = require('../lan/remoteServer');
 
-function safeIpc(handler) {
-  return async (event, ...args) => {
-    try {
-      return { ok: true, value: await handler(event, ...args) };
-    } catch (err) {
-      console.error('[lanRemote ipc]', err);
-      return { ok: false, error: err.message || String(err) };
-    }
-  };
-}
+const loggedIpc = handler => safeIpc(handler, '[lanRemote ipc]');
 
 function normalizePort(port) {
   const n = Number(port || lanRemote.DEFAULT_PORT);
@@ -22,7 +14,7 @@ function normalizePort(port) {
 }
 
 function registerLanRemoteIpc() {
-  ipcMain.handle('mana:lan:getStatus', safeIpc(async () => {
+  ipcMain.handle('mana:lan:getStatus', loggedIpc(async () => {
     const cfg = await appConfig.load();
     return {
       ...lanRemote.getStatus(),
@@ -30,7 +22,7 @@ function registerLanRemoteIpc() {
     };
   }));
 
-  ipcMain.handle('mana:lan:setEnabled', safeIpc(async (_event, { enabled, port } = {}) => {
+  ipcMain.handle('mana:lan:setEnabled', loggedIpc(async (_event, { enabled, port } = {}) => {
     const cfg = await appConfig.load();
     const lanConfig = {
       ...(cfg.lanRemote || {}),
@@ -45,7 +37,7 @@ function registerLanRemoteIpc() {
     };
   }));
 
-  ipcMain.handle('mana:lan:rotateCode', safeIpc(async () => {
+  ipcMain.handle('mana:lan:rotateCode', loggedIpc(async () => {
     const cfg = await appConfig.load();
     return {
       ...lanRemote.rotateCode(),

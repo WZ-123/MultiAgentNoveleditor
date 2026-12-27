@@ -105,6 +105,7 @@ const tests = [
   'test/chat-feedback-payload.test.js',
   'test/feedback-sync.test.js',
   'test/ipc-result-contract.test.js',
+  'test/ipc-error-logging.test.js',
   'test/app-config-concurrency.test.js',
   'test/license-session-storage-faults.test.js',
   'test/license-session-manager-regression.test.js',
