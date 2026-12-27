@@ -454,34 +454,43 @@ function _activeAssetGrantEntries(asset) {
     .filter((entry) => entry && entry.revoked !== true && _cleanStr(entry.charId));
 }
 
-function normalizeAsset(asset = {}) {
-  if (!asset || typeof asset !== 'object' || Array.isArray(asset)) return null;
+function normalizeAsset(asset = {}, { stored = false } = {}) {
+  if (!_isPlainObject(asset)) return null;
   const id = _cleanStr(asset.id) || generateId('asset');
+  // Legacy records used null for absent fields. A new explicit null must
+  // never turn an invalid edit into permission to clear grant history.
   const raw = _cloneStructuredValue(asset);
-  const grantedTo = Array.isArray(asset.grantedTo)
-    ? asset.grantedTo.map((entry) => _cloneStructuredValue(entry)).filter(Boolean)
-    : [];
+  const present = key => _hasOwn(raw, key) && !(stored && raw[key] === null);
+  const isText = value => typeof value === 'string' || Number.isFinite(value);
+  const text = key => {
+    if (present(key) && !isText(raw[key])) throw new Error(`asset:${id} 的 ${key} 格式无效`);
+    return _cleanStr(raw[key]);
+  };
+  const list = (key, valid) => {
+    if (!present(key)) return [];
+    if (!Array.isArray(raw[key]) || !raw[key].every(valid)) throw new Error(`asset:${id} 的 ${key} 格式无效`);
+    return raw[key];
+  };
+  if (present('exclusive') && typeof asset.exclusive !== 'boolean') throw new Error(`asset:${id} 的 exclusive 必须是布尔值`);
   return {
     ...raw,
     schemaVersion: ASSET_SCHEMA_VERSION,
     id,
-    name: _cleanStr(asset.name) || id,
-    type: _cleanStr(asset.type),
-    status: _cleanStr(asset.status) || 'active',
-    aliases: Array.isArray(asset.aliases) ? asset.aliases.map(_cleanStr).filter(Boolean) : [],
-    description: _cleanStr(asset.description),
-    location: _cleanStr(asset.location),
-    ownerId: _cleanStr(asset.ownerId),
-    relatedCharacterIds: Array.isArray(asset.relatedCharacterIds)
-      ? asset.relatedCharacterIds.map(_cleanStr).filter(Boolean)
-      : [],
-    firstAppearanceChapter: _cleanStr(asset.firstAppearanceChapter),
-    lastKnownChapter: _cleanStr(asset.lastKnownChapter),
-    plotImportance: _cleanStr(asset.plotImportance),
-    visibility: _cleanStr(asset.visibility),
-    constraints: _cleanStr(asset.constraints),
+    name: text('name') || id,
+    type: text('type'),
+    status: text('status') || 'active',
+    aliases: list('aliases', isText).map(_cleanStr).filter(Boolean),
+    description: text('description'),
+    location: text('location'),
+    ownerId: text('ownerId'),
+    relatedCharacterIds: list('relatedCharacterIds', isText).map(_cleanStr).filter(Boolean),
+    firstAppearanceChapter: text('firstAppearanceChapter'),
+    lastKnownChapter: text('lastKnownChapter'),
+    plotImportance: text('plotImportance'),
+    visibility: text('visibility'),
+    constraints: text('constraints'),
     exclusive: asset.exclusive === true,
-    grantedTo,
+    grantedTo: list('grantedTo', grant => _cleanStr(grant?.charId)),
   };
 }
 
@@ -530,55 +539,44 @@ async function _writeAssetsIndex(np, items, previous) {
 }
 
 async function _loadAssetStore(np, { writing = false, lookup } = {}) {
-  await assertContainedFile(np.root, np.assetItems);
-  const files = await fs.readdir(np.assetItems, { withFileTypes: true }).catch(error => {
-    if (error.code === 'ENOENT') return [];
-    throw error;
-  });
-  const names = new Set(files.map(file => fileIdentityKey(file.name)));
-  const itemFiles = files.filter(file => file.name.endsWith('.json'));
+  const directory = await assertContainedFile(np.root, np.assetItems);
+  if (directory && !directory.isDirectory()) throw identityError('资产目录不是文件夹');
+  const files = directory ? await fs.readdir(np.assetItems) : [];
+  const names = new Set(files.map(fileIdentityKey));
+  const itemFiles = files.filter(name => name.endsWith('.json'));
   const items = new Map();
   // Exact reads still check all item IDs for duplicates, but an unrelated
   // malformed index or item cannot prevent reading a uniquely identified asset.
   const directRead = lookup && itemFiles.length > 0;
-  if (!directRead) await assertContainedFile(np.root, np.assetsMain);
-  const index = directRead ? null : await readJson(np.assetsMain, { assets: [] });
-  const entries = directRead ? [] : index?.assets;
-  const legacy = index?.storage !== 'items';
+  const text = directRead ? null : await readOptionalProjectText(np.root, np.assetsMain);
+  const index = text === null ? { assets: [] } : JSON.parse(text);
+  const entries = index?.assets;
+  if (!Array.isArray(entries)) throw identityError('资产索引缺少 assets 数组', 'ambiguous_entity_identity');
+  const legacy = index.storage !== 'items';
   // A summary cannot restore the details or grant history of a missing item.
   // Never overwrite a full legacy catalog alongside independently stored items.
   let issue;
-  if (!Array.isArray(entries) || (legacy && itemFiles.length && entries.length)) {
+  if (legacy && itemFiles.length && entries.length) {
     issue = identityError('资产索引与单项文件不一致，需先核对', 'ambiguous_entity_identity');
   }
-  const migrating = !itemFiles.length && legacy && Array.isArray(entries) && entries.length > 0;
+  const migrating = !itemFiles.length && legacy && entries.length > 0;
   for (const entry of migrating ? entries : itemFiles) {
-    let raw, file;
-    if (migrating) raw = entry;
-    else {
-      try {
-        if (!entry.isFile()) throw identityError('资产文件不是常规文件：' + entry.name);
-        file = path.join(np.assetItems, entry.name);
-        raw = await readJson(file);
-      } catch (error) {
-        if (!lookup) throw error;
-        issue = error;
-        continue;
-      }
-    }
-    const id = _cleanStr(raw?.id);
-    if (directRead && id && id !== lookup) continue;
-    if (!id || items.has(id)) {
-      const error = identityError(id ? '资产身份重复：' + id : '资产缺少 ID', 'ambiguous_entity_identity');
+    let id;
+    try {
+      const file = migrating ? null : path.join(np.assetItems, entry);
+      const raw = migrating ? entry : JSON.parse(await readProjectText(np.root, file));
+      id = _cleanStr(raw?.id);
+      if (directRead && id && id !== lookup) continue;
+      if (!id || items.has(id)) throw identityError(id ? '资产身份重复：' + id : '资产缺少 ID', 'ambiguous_entity_identity');
+      const asset = normalizeAsset(raw, { stored: true });
+      if (migrating) asset.migratedAt ||= new Date().toISOString();
+      items.set(id, { asset, file: migrating ? _newAssetPath(np, id, names) : file });
+    } catch (error) {
       if (!lookup || id === lookup) throw error;
       issue = error;
-      continue;
     }
-    const asset = normalizeAsset(raw);
-    if (migrating) asset.migratedAt ||= new Date().toISOString();
-    items.set(id, { asset, file: migrating ? _newAssetPath(np, id, names) : file });
   }
-  if (!legacy && Array.isArray(entries) && entries.some(entry => !items.has(_cleanStr(entry?.id)))) {
+  if (!legacy && entries.some(entry => !items.has(_cleanStr(entry?.id)))) {
     issue = identityError('资产索引缺少对应单项文件，需先核对', 'ambiguous_entity_identity');
   }
   if (issue) {
