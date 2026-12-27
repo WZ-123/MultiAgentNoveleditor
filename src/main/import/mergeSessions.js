@@ -1,13 +1,12 @@
 'use strict';
 
 const path = require('node:path');
-const fs = require('node:fs');
-const fsp = fs.promises;
+const fsp = require('node:fs/promises');
 const crypto = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { paths } = require('../store/paths');
-const { assertEntityId, assignEntityIds, characterFileName, listCharacterFiles, readProjectText, assertContainedFile } = require('../store/entityIdentity');
-const { snapshot, read, commitPlan, conflict, digest } = require('./resourcePlan');
+const { assertEntityId, assignEntityIds, characterFileName, listCharacterFiles, readProjectText, readOptionalProjectText, assertContainedFile } = require('../store/entityIdentity');
+const { snapshot, commitPlan, conflict, digest } = require('./resourcePlan');
 const storage = require('../store/projectTransactions');
 const data = require('../store/novelData');
 const { mergeCharacterContent, preserveScanData } = require('../../domain/mergeCharacter.mjs');
@@ -23,12 +22,12 @@ async function save(session) {
   await storage.transaction(materialRoot(), () => require('../store/jsonStore').writeJson(sessionFile(session.id), session));
 }
 
-function getMergeSession(id) {
-  try {
-    const session = JSON.parse(fs.readFileSync(sessionFile(id), 'utf8'));
-    if (session.id !== id || !Array.isArray(session.items) || !session.novelId || !session.stagingId) throw Object.assign(new Error('合并材料身份损坏'), { code: 'recovery_required', retryable: true });
-    return session;
-  } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+async function getMergeSession(id) {
+  const text = await readOptionalProjectText(paths().root, sessionFile(id));
+  if (text === null) return null;
+  const session = JSON.parse(text);
+  if (session?.id !== id || !Array.isArray(session.items) || !session.novelId || !session.stagingId) throw Object.assign(new Error('合并材料身份损坏'), { code: 'recovery_required', retryable: true });
+  return session;
 }
 
 // V2 sessions may expose different choices on every item. Keep their exact
@@ -60,26 +59,28 @@ function sessionView(session, { sharedCharacters = false } = {}) {
   return view;
 }
 
-function mustGet(id) {
-  const session = getMergeSession(id);
+async function mustGet(id) {
+  const session = await getMergeSession(id);
   if (!session) throw new Error(`Merge session not found: ${id}`);
   return session;
 }
 function editable(session) {
   if (session.plan || session.receipt) throw new Error('merge commit has started; resume finalization before changing decisions');
 }
-async function list(directory, extension) {
+async function list(root, directory, extension) {
+  if (!await assertContainedFile(root, directory)) return [];
   try { return (await fsp.readdir(directory)).filter((name) => name.endsWith(extension)).sort(); }
   catch (error) { if (error.code === 'ENOENT') return []; throw error; }
 }
 async function listResources(root, directory, extension, prefix = '') {
+  if (!await assertContainedFile(root, directory)) return [];
   let entries;
   try { entries = await fsp.readdir(directory, { withFileTypes: true }); }
   catch (error) { if (error.code === 'ENOENT') return []; throw error; }
   const resources = [];
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     const file = path.join(directory, entry.name);
-    await assertContainedFile(root, file);
+    if (entry.isSymbolicLink()) throw identityError('symlink resource is not allowed');
     const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
     if (entry.isDirectory()) resources.push(...await listResources(root, file, extension, relative));
     else if (entry.isFile() && entry.name.endsWith(extension)) resources.push(relative);
@@ -99,40 +100,51 @@ async function checkSourceDependencies(root, dependencies) {
     if ((await snapshot(root, dependency.relative)).beforeHash !== dependency.beforeHash) throw Object.assign(new Error(`扫描后来源章节已变化，请重新扫描：${dependency.relative}`), { code: 'stale_import_review', retryable: true });
   }
 }
-async function buildMergeSession(stagingDir, novelId, novelDir) {
+async function stagingMetadata(stagingDir, expectedId) {
+  await assertContainedFile(path.dirname(stagingDir), stagingDir);
+  return require('../store/novels').readNovelMetadata(stagingDir, { expectedId });
+}
+
+async function scanDependencies(session) {
+  if (session.sourceDependencies) return session.sourceDependencies;
+  if (!session.chapterScan) return [];
+  const meta = await stagingMetadata(session.stagingDir, session.stagingId);
+  return chapterDependencies(meta.importMeta?.existingChapterScan);
+}
+
+async function buildMergeSession(stagingDir, novelId, novelDir, boundId) {
   assertEntityId(novelId);
-  const stagingMeta = JSON.parse(await fsp.readFile(path.join(stagingDir, 'novel.json'), 'utf8'));
+  const stagingMeta = await stagingMetadata(stagingDir, path.basename(stagingDir));
   const chapterScan = stagingMeta.importMeta?.existingChapterScan;
   if (chapterScan && chapterScan.novelId !== novelId) throw new Error('章节扫描只能补充原目标小说');
   if (chapterScan?.sourceNovelDir && storage.canonicalRoot(chapterScan.sourceNovelDir) !== storage.canonicalRoot(novelDir)) throw Object.assign(new Error('章节扫描后原目标目录已变化，请重新扫描'), { code: 'stale_import_review' });
   const sourceDependencies = chapterScan ? chapterDependencies(chapterScan) : [];
   await checkSourceDependencies(novelDir, sourceDependencies);
   // Reopening an unfinished import restores its decisions, including a partial commit.
-  const directory = path.join(paths().root, 'import-merge-sessions');
   const existing = await storage.exclusive(materialRoot(), async () => {
-    for (const file of await list(directory, '.json')) {
-      const session = getMergeSession(path.basename(file, '.json'));
-      if (session.stagingDir === path.resolve(stagingDir) && session.novelId === novelId && session.novelDir === path.resolve(novelDir)) return session;
+    const ids = boundId ? [boundId] : (await list(paths().root, materialRoot(), '.json')).map(file => path.basename(file, '.json'));
+    for (const id of ids) {
+      const session = await mustGet(id);
+      if (session.stagingId === path.basename(stagingDir) && session.stagingDir === path.resolve(stagingDir) && session.novelId === novelId && session.novelDir === path.resolve(novelDir)) return session;
     }
+    if (boundId) throw Object.assign(new Error('合并会话与暂存项目或目标不一致'), { code: 'import_target_mismatch' });
     return null;
   });
   if (existing) return { session: existing, created: false };
 
   const items = [];
   const sourceSnapshots = [];
-  for (const file of await list(path.join(stagingDir, '.mana', 'analysis-sources'), '.txt')) {
+  for (const file of await list(stagingDir, path.join(stagingDir, '.mana', 'analysis-sources'), '.txt')) {
     const relative = `.mana/analysis-sources/${file}`;
-    await assertContainedFile(stagingDir, path.join(stagingDir, relative));
-    const content = await read(path.join(stagingDir, relative));
+    const content = await readProjectText(stagingDir, path.join(stagingDir, relative));
     if (`${crypto.createHash('sha256').update(content).digest('hex')}.txt` !== file) throw new Error('分析来源快照身份损坏');
     const baseline = await snapshot(novelDir, relative);
     if (baseline.before !== null && baseline.before !== content) throw new Error('已有分析来源快照内容冲突');
     sourceSnapshots.push({ ...baseline, after: content });
   }
-  for (const file of await list(path.join(stagingDir, '.mana', 'reviews'), '.json')) {
+  for (const file of await list(stagingDir, path.join(stagingDir, '.mana', 'reviews'), '.json')) {
     const relative = `.mana/reviews/${file}`;
-    await assertContainedFile(stagingDir, path.join(stagingDir, relative));
-    const review = JSON.parse(await read(path.join(stagingDir, relative)));
+    const review = JSON.parse(await readProjectText(stagingDir, path.join(stagingDir, relative)));
     if (review.state === 'review') throw Object.assign(new Error('请完成候选事实审阅后再合并'), { code: 'unresolved_facts' });
     const content = JSON.stringify({ ...review, sourceRoot: review.sourceRoot || review.root, root: path.resolve(novelDir) }, null, 2);
     const baseline = await snapshot(novelDir, relative);
@@ -146,7 +158,7 @@ async function buildMergeSession(stagingDir, novelId, novelDir) {
     if (targetKeys.has(key)) throw new Error(`import resources collide at ${relative}`);
     targetKeys.add(key);
     const directory = path.dirname(path.join(novelDir, relative));
-    const names = type === 'character' ? (characterNames ??= await list(directory, '')) : await list(directory, '');
+    const names = type === 'character' ? (characterNames ??= await list(novelDir, directory, '')) : await list(novelDir, directory, '');
     const file = path.basename(relative);
     const wanted = file.normalize('NFKC').toLowerCase();
     for (const name of names) {
@@ -186,20 +198,17 @@ async function buildMergeSession(stagingDir, novelId, novelDir) {
     // These chapters are immutable analysis sources, never proposed body edits.
     if (chapterScan && domain === 'chapters') continue;
     for (const file of await listResources(stagingDir, path.join(stagingDir, domain), extension)) {
-      await assertContainedFile(stagingDir, path.join(stagingDir, domain, file));
-      let content = await read(path.join(stagingDir, domain, file));
-      if (!content?.trim()) continue;
       const master = domain === 'outlines' && ['main.md', 'outline.md'].includes(file);
       if (master && `${domain}/${file}` !== sourceMaster) continue;
+      let content = await readProjectText(stagingDir, path.join(stagingDir, domain, file));
+      if (!content.trim()) continue;
       const relative = master ? targetMaster : `${domain}/${file}`;
-      if (chapterScan && relative === 'world/meta.json') {
-        const old = await read(path.join(novelDir, relative));
-        if (old !== null) content = JSON.stringify(preserveScanData(JSON.parse(old), JSON.parse(content)), null, 2);
-      }
+      const baseline = chapterScan && relative === 'world/meta.json' ? await snapshot(novelDir, relative) : null;
+      if (baseline?.before != null) content = JSON.stringify(preserveScanData(JSON.parse(baseline.before), JSON.parse(content)), null, 2);
       // Empty staging placeholders do not authorize clearing existing data.
       if (relative === 'world/places.json' && !(JSON.parse(content).places || []).length) continue;
       await add(relative, content, domain === 'chapters' ? 'chapter' : domain === 'outlines' ? 'outline' : domain.replace(/s$/u, ''), relative,
-        relative === 'world/lore.md' ? { id: 'world-lore' } : master ? { outlineMaster: true } : {});
+        relative === 'world/lore.md' ? { id: 'world-lore' } : master ? { outlineMaster: true } : {}, baseline);
     }
   }
   for (const item of items.filter((entry) => entry.type === 'character')) {
@@ -236,7 +245,7 @@ function reviewedCharacterTarget(session, item, id) {
 }
 
 async function resolveConflict(id, itemId, decision, { resolvedContent, userNote, matchCharacterId } = {}) {
-  const session = mustGet(id); editable(session);
+  const session = await mustGet(id); editable(session);
   const item = session.items.find((item) => item.id === itemId);
   if (!item) throw new Error('merge item not found');
   if (!['left', 'right', 'edited', 'ai_merged', 'disputed'].includes(decision)) throw new Error('invalid merge decision');
@@ -258,7 +267,7 @@ async function resolveConflict(id, itemId, decision, { resolvedContent, userNote
   await save(session); return item;
 }
 async function resetItem(id, itemId) {
-  const session = mustGet(id); editable(session);
+  const session = await mustGet(id); editable(session);
   if (itemId !== undefined && (typeof itemId !== 'string' || !itemId || !session.items.some((item) => item.id === itemId))) {
     throw Object.assign(new Error('invalid merge item identity'), { code: 'invalid_merge_item' });
   }
@@ -272,14 +281,13 @@ function summaryFor(session) {
   return { total: session.items.length, resolved: session.items.filter((i) => i.status === 'resolved').length,
     disputed: session.items.filter((i) => i.status === 'disputed').length, pending: session.items.filter((i) => i.status === 'pending').length };
 }
-function getMergeSummary(id) { const s = getMergeSession(id); return s ? summaryFor(s) : null; }
+async function getMergeSummary(id) { const s = await getMergeSession(id); return s ? summaryFor(s) : null; }
 async function commitMerge(id, authority) {
   const session = await storage.exclusive(materialRoot(), () => mustGet(id));
   const run = await authority.read();
   if (session.novelId !== authority.target.id || session.stagingId !== authority.target.importId || storage.canonicalRoot(session.novelDir) !== authority.target.root) throw Object.assign(new Error('合并材料目标与运行身份不一致'), { code: 'recovery_required', retryable: true });
   session.novelDir = authority.target.root;
-  const meta = await require('../store/jsonStore').readJson(path.join(session.novelDir, 'novel.json'), null);
-  if (meta?.id !== authority.target.id) throw Object.assign(new Error('正式目标项目身份已变化'), { code: 'recovery_required', retryable: true });
+  await require('../store/novels').readNovelMetadata(session.novelDir, { expectedId: authority.target.id });
   let plan;
   if (run.commitDecision) {
     if (run.commitDecision.id !== id || !run.commitDecision.plan) throw Object.assign(new Error('合并决定缺少已绑定的文件计划'), { code: 'recovery_required', retryable: true });
@@ -302,16 +310,13 @@ async function commitMerge(id, authority) {
     if (session.items.some(item => item.resolution !== 'right')) changes.push(...(session.sourceSnapshots || []));
     // Read-only source dependencies travel with the durable decision, never as
     // no-op writes to the author's chapters.
-    let sourceDependencies = session.sourceDependencies;
-    if (session.chapterScan && !sourceDependencies) sourceDependencies = chapterDependencies(JSON.parse(await fsp.readFile(path.join(session.stagingDir, 'novel.json'), 'utf8')).importMeta?.existingChapterScan);
-    plan = { id, changes, sourceDependencies: sourceDependencies || [], state: 'prepared' };
+    plan = { id, changes, sourceDependencies: await scanDependencies(session), state: 'prepared' };
   }
   session.plan = plan;
   try {
     const published = await storage.committedReceipt(session.novelDir, plan);
     if (!published) {
-      const dependencies = plan.sourceDependencies || session.sourceDependencies || (session.chapterScan ? chapterDependencies(JSON.parse(await fsp.readFile(path.join(session.stagingDir, 'novel.json'), 'utf8')).importMeta?.existingChapterScan) : []);
-      await checkSourceDependencies(session.novelDir, dependencies);
+      await checkSourceDependencies(session.novelDir, plan.sourceDependencies || await scanDependencies(session));
     }
     if (!run.commitDecision && !published) {
       // Older pending sessions may have captured another card by basename, or
@@ -362,7 +367,7 @@ async function commitMerge(id, authority) {
 async function prepareSession(stagingDir, novelId, novelDir, options) {
   const lock = path.join(paths().root, 'import-merge-executions', 'prepare-' + storage.hash(`${path.resolve(stagingDir)}:${novelId}`));
   return storage.exclusive(lock, async () => {
-    const { session, created } = await storage.transaction(stagingDir, () => storage.transaction(novelDir, () => buildMergeSession(stagingDir, novelId, novelDir)));
+    const { session, created } = await storage.transaction(stagingDir, () => storage.transaction(novelDir, () => buildMergeSession(stagingDir, novelId, novelDir, options?.boundId)));
     if (created) await save(session);
     const { items, identityCandidates } = sessionView(session, options);
     const result = { sessionId: session.id, items, summary: summaryFor(session) };
@@ -388,7 +393,14 @@ async function executeMerge(id, authority) {
 }
 
 async function legacyDecision(importId) {
-  const candidates = await storage.exclusive(materialRoot(), async () => (await list(materialRoot(), '.json')).map((name) => getMergeSession(path.basename(name, '.json'))).filter((s) => s.stagingId === importId && s.plan));
+  const candidates = await storage.exclusive(materialRoot(), async () => {
+    const matches = [];
+    for (const file of await list(paths().root, materialRoot(), '.json')) {
+      const session = await mustGet(path.basename(file, '.json'));
+      if (session.stagingId === importId && session.plan) matches.push(session);
+    }
+    return matches;
+  });
   const decisions = [];
   for (const s of candidates) {
     const receipt = await storage.committedReceipt(s.novelDir, s.plan);
@@ -398,7 +410,7 @@ async function legacyDecision(importId) {
   return decisions[0] || null;
 }
 module.exports = {
-  getMergeSession: (id, options) => storage.exclusive(materialRoot(), () => sessionView(getMergeSession(id), options)),
+  getMergeSession: (id, options) => storage.exclusive(materialRoot(), async () => sessionView(await getMergeSession(id), options)),
   getMergeSummary: id => storage.exclusive(materialRoot(), () => getMergeSummary(id)),
   materialRoot,
   saveMaterial: save,

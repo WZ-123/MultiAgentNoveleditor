@@ -87,18 +87,72 @@ async function ready(service, input = {}) {
         assert.equal((await novels.listNovels()).some((n) => n.dir === target), false);
       } finally { release.release(); fs.copyFile = copy; }
     });
+    await check('merge reads only intact single-link staging bytes and reopens its own reviewed session', async () => {
+      const target = await novels.createNovel({ dir: path.join(temp, 'source-files'), title: '来源完整性' });
+      const service = new ImportSagaService({ analyzer });
+      const run = await ready(service, { targetNovelId: target.id });
+      const root = path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging', (await service.get(run.runId)).importId);
+      const create = () => service.createMerge(run.runId, target.id, { sharedCharacters: true });
+      const body = '\uFEFF来源正文\r\n作者保留 \uFFFD\n';
+      const chapter = path.join(root, 'chapters/chapter-001.md');
+      const lore = path.join(root, 'world/lore.md');
+      const source = path.join(root, '.mana/analysis-sources', require('../src/main/store/resourceIdentity').contentHashExact(body) + '.txt');
+      await fs.mkdir(path.dirname(source), { recursive: true });
+      for (const file of [chapter, lore, source]) await fs.writeFile(file, body);
+      const outside = path.join(temp, 'foreign-file');
+      for (const file of [chapter, lore, source, path.join(root, 'novel.json')]) {
+        await fs.link(file, outside);
+        try { await assert.rejects(create(), /hard links/); }
+        finally { await fs.unlink(outside); }
+      }
+      await fs.writeFile(chapter, Buffer.from([0x61, 0xff]));
+      await assert.rejects(create(), { code: 'invalid_utf8' });
+      await fs.writeFile(chapter, body);
+      const created = await create();
+      const item = created.items.find(row => row.type === 'chapter');
+      assert.equal(item.leftContent, body);
+      assert.equal(created.items.find(row => row.relative === 'world/lore.md').leftContent, body);
+      await merge.resolveConflict(created.sessionId, item.id, 'left');
+      const saved = path.join(mergeSessions.materialRoot(), created.sessionId + '.json');
+      const bytes = await fs.readFile(saved);
+      await fs.link(saved, outside);
+      try {
+        await assert.rejects(merge.getMergeSession(created.sessionId), /hard links/);
+        await assert.rejects(create(), /hard links/);
+        await assert.rejects(merge.resetItem(created.sessionId, item.id), /hard links/);
+        assert.deepEqual(await fs.readFile(outside), bytes);
+      } finally { await fs.unlink(outside); }
+      await fs.writeFile(saved, Buffer.concat([bytes, Buffer.from([0xff])]));
+      await assert.rejects(merge.getMergeSummary(created.sessionId), { code: 'invalid_utf8' });
+      await fs.writeFile(saved, bytes);
+      const unrelated = path.join(mergeSessions.materialRoot(), 'merge-000000.json');
+      await fs.writeFile(unrelated, '{broken');
+      try {
+        const reopened = await service.createMerge(run.runId, target.id, { boundId: 'merge-000000' });
+        assert.equal(reopened.sessionId, created.sessionId);
+        assert.equal(reopened.items.find(row => row.id === item.id).resolvedContent, body);
+      } finally { await fs.unlink(unrelated); }
+      assert.equal((await merge.getMergeSession(created.sessionId)).sourceSnapshots[0].after, body);
+      await service.cancel(run.runId);
+    });
     await check('formal execution cannot read an unacknowledged choice that will roll back', async () => {
       const target = await novels.createNovel({ dir: path.join(temp, 'pending-choice'), title: '取舍隔离' });
       const service = new ImportSagaService({ analyzer }); const run = await ready(service, { targetNovelId: target.id }); const session = await service.createMerge(run.runId, target.id);
-      const sync = require('node:fs'), read = sync.readFileSync, rename = fs.rename, execute = mergeSessions.executeMerge;
-      const reached = barrier(), release = barrier(), entered = barrier(); let pending = false, reads = 0, once = true, failed = false;
+      const read = fs.readFile, rename = fs.rename, execute = mergeSessions.executeMerge;
+      const reached = barrier(), release = barrier(), entered = barrier(); let pending = false, reads = 0, observed = 0, once = true, failed = false;
       fs.rename = async (a, b, ...args) => {
         if (!failed && path.basename(b) === run.runId + '.json') { failed = true; throw Object.assign(new Error('choice authority EIO'), { code: 'EIO' }); }
         const result = await rename(a, b, ...args);
         if (once && path.basename(b) === session.sessionId + '.json') { once = false; pending = true; reached.release(); await release.promise; }
         return result;
       };
-      sync.readFileSync = (file, ...args) => { if (pending && path.basename(String(file)) === session.sessionId + '.json') reads++; return read(file, ...args); };
+      fs.readFile = (file, ...args) => {
+        if (path.basename(String(file)) === session.sessionId + '.json') {
+          observed++;
+          if (pending) reads++;
+        }
+        return read(file, ...args);
+      };
       mergeSessions.executeMerge = (...args) => { entered.release(); return execute(...args); };
       let selecting, submitting;
       try {
@@ -106,10 +160,13 @@ async function ready(service, input = {}) {
         submitting = service.finalize(run.runId); await entered.promise;
         await new Promise((r) => setTimeout(r, 30)); const unacknowledgedReads = reads; pending = false; release.release();
         await selecting; await submitting;
+        const priorReads = observed;
+        await merge.getMergeSummary(session.sessionId);
+        assert.ok(observed > priorReads, 'the material read probe must observe an actual session read');
         assert.equal(unacknowledgedReads, 0, 'the executor must recover/serialize choice material before reading it');
         assert.equal(await fs.access(path.join(target.dir, 'chapters/chapter-001.md')).then(() => true, () => false), false);
         assert.equal((await service.get(run.runId)).commitDecision, null);
-      } finally { pending = false; release.release(); fs.rename = rename; sync.readFileSync = read; mergeSessions.executeMerge = execute; await Promise.allSettled([selecting, submitting].filter(Boolean)); }
+      } finally { pending = false; release.release(); fs.rename = rename; fs.readFile = read; mergeSessions.executeMerge = execute; await Promise.allSettled([selecting, submitting].filter(Boolean)); }
     });
     await check('recovery executes the full authoritative merge plan instead of changed checkpoint choices', async () => {
       const target = await novels.createNovel({ dir: path.join(temp, 'plan-authority'), title: '计划权威' }); const service = new ImportSagaService({ analyzer });

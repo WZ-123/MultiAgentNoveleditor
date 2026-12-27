@@ -272,7 +272,7 @@ class ImportSagaService {
     const target = await this.novels.pathsFor(novelId);
     if (options.novelDir && path.resolve(options.novelDir) !== path.resolve(target.root)) throw errorWithCode('import merge target mismatch', 'import_target_mismatch');
     const prepare = this.merge.prepareSession || this.merge.createMergeSession;
-    const session = await prepare(path.join(this.stagingRoot, run.importId), novelId, target.root, options);
+    const session = await prepare(path.join(this.stagingRoot, run.importId), novelId, target.root, { sharedCharacters: options.sharedCharacters, boundId: run.mergeSessionId });
     await this._command(run.runId, 'mergePrepared', { novelId, sessionId: session.sessionId, summary: session.summary, targetDir: require('../store/projectTransactions').canonicalRoot(target.root) }, { expectedRevision: run.revision });
     return session;
   }
