@@ -52,7 +52,7 @@ async function reviewNativeCandidate(service, run, evidence, {controller = new A
   // Review the canonical bytes that the formal transaction will store. Native
   // apply_patch adds a newline to JSON mirrors; that transport-only newline
   // must not trigger another inference inside an approval request.
-  evidence=evidence.map(change=>{const afterContent=change.afterContent==null?null:require('../mcp/mutationService').canonicalCandidate(change.resourceRef,change.afterContent);return {...change,afterContent,afterHash:require('./contracts').hash(afterContent)};});
+  evidence = evidence.map(change => ({ ...change }));
   service.preparationControllers.set(run.runId, controller);
   const assertLive = () => {
     if (controller.signal.aborted || run.interruptionRequested || run.userRejection || run.finalizing || service.activeRuns.get(run.runId) !== run) throw contractError('候选审查已停止', 'turn_interrupted');
@@ -74,6 +74,14 @@ async function reviewNativeCandidate(service, run, evidence, {controller = new A
       });
       const hash = actual?.sourceHash || null;
       if (change && hash !== (run.workspace.snapshots.get(ref)?.sourceHash || null)) throw contractError('候选原文已变化：' + ref, 'candidate_review_stale');
+      if (change) {
+        // A prior native patch may have left only a partial asset in the mirror.
+        // Use the verified formal version for both the merge and the comparison.
+        const baseline = ref.startsWith('asset:') ? actual : undefined;
+        if (baseline) change.beforeContent = baseline.content;
+        change.afterContent = require('../mcp/mutationService').canonicalCandidate(ref, change.afterContent, baseline);
+        change.afterHash = require('./contracts').hash(change.afterContent);
+      }
       dependencies.push({ resourceRef: ref, hash });
       // Retained sources remain version dependencies; only relevant/cited
       // original text is sent again. The event/state chain already proves the

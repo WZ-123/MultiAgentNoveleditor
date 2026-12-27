@@ -259,11 +259,13 @@ async function buildNovelPatch(args, ctx, cachedIdentity = null) {
     }
     if (ref.startsWith('character-memory:')) assertMemoryBaseline(protectedMemoryBaseline(run,ref),JSON.parse(after));
     if (after && !after.endsWith('\n')) after += '\n';
+    const canonical=require('./mutationService').canonicalCandidate(ref,after,resource);
+    // Later review receives material.contents without the formal baseline.
+    if (ref.startsWith('asset:')) after = canonical + '\n';
     const verifyOnly=ref.startsWith('character-memory:')&&args.roleplaySessionId&&resource&&require('./mutationService').canonicalCandidate(ref,after)===require('./mutationService').canonicalCandidate(ref,resource.content);
     if (!verifyOnly&&(after === before || (before == null && !after))) fail('no_changes', `资源没有实际修改：${ref}，不生成空补丁`);
     if(!verifyOnly)patches.push(nativePatch(relative, before, after));
     contents[ref]=after;
-    const canonical=require('./mutationService').canonicalCandidate(ref,after,resource);
     expectedResources.push({resourceRef:ref,verified:!!verifyOnly,hash:createHash('sha256').update(canonical).digest('hex'),mirrorHash:createHash('sha256').update(after).digest('hex')});
     previews.push({ resourceRef: ref, mode: verifyOnly?'verify':before == null ? 'create' : 'replace', baseHash: resource?.sourceHash || null,
       ...(ref.startsWith('chapter:')?{bodyChineseCharacterCount:bodyChineseCharacterCount(after)}:{}) });

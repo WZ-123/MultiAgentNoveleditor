@@ -605,14 +605,16 @@ async function readAsset(novelDir, id) {
   return items.get(assetId)?.asset || null;
 }
 
-async function upsertAsset(novelDir, asset) {
+async function upsertAsset(novelDir, asset, { snapshot = false } = {}) {
   const id = _cleanStr(asset?.id);
   if (!id) throw new Error('asset.id required');
   const np = novelPaths(novelDir);
   return fileLocks.withLocks([np.assetsMain], async () => {
     const { items, names } = await _loadAssetStore(np, { writing: true });
     const current = items.get(id);
-    const next = normalizeAsset({ ...current?.asset, ...asset, updatedAt: new Date().toISOString() });
+    // Approved snapshots and recovery images already include all fields.
+    // Merging again could restore an extension removed by rollback.
+    const next = normalizeAsset(snapshot ? asset : { ...current?.asset, ...asset, updatedAt: new Date().toISOString() });
     const file = current?.file || _newAssetPath(np, id, names);
     await writeJson(file, next);
     items.set(id, { file, asset: next });

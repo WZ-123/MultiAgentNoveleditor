@@ -39,6 +39,11 @@ function canonicalCandidate(resourceRef, content, snapshot) {
     return stableJson(parseCandidateJson(resourceRef, content, snapshot?.novelId));
   }
   const parsed = parseResourceRef(resourceRef);
+  if (parsed.kind === 'asset') {
+    const asset = parseCandidateJson(resourceRef, content);
+    const previous = snapshot?.content ? parseCandidateJson(resourceRef, snapshot.content) : null;
+    return stableJson(novelData.normalizeAsset({ ...previous, ...asset }));
+  }
   if (parsed.kind === 'character') {
     const value = novelData.normalizeCharacter(parseCandidateJson(resourceRef, content), { migrateLegacy: false });
     if (!value?.id || value.id !== parsed.key) throw new Error(`${resourceRef} 的 character.id 必须与 resourceRef 一致`);

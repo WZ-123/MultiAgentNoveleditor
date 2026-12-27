@@ -47,6 +47,7 @@ function parseResourceRef(resourceRef) {
   for (const [prefix, kind] of prefixes) {
     if (!ref.startsWith(prefix)) continue;
     const key = safeId(ref.slice(prefix.length));
+    if (kind === 'asset' && key !== key.trim()) throw contractError('asset id is invalid', 'tool_scope_denied');
     return { kind, key: kind.startsWith('chapter') ? chapterName(key) : key };
   }
   throw contractError('novel resourceRef is invalid', 'tool_scope_denied');
@@ -237,6 +238,18 @@ function parseCandidateJson(resourceRef, content, novelId) {
   catch { throw new Error(`${resourceRef} 必须是有效 JSON`); }
   if (resourceRef === 'novel:meta') return validateNovelMetadata(value, { expectedId: novelId });
   if (resourceRef === 'world:places') return validatePlaces(value);
+  if (resourceRef.startsWith('asset:')) {
+    if (value?.id !== parseResourceRef(resourceRef).key) throw new Error(`${resourceRef} 的 asset.id 必须与 resourceRef 一致`);
+    const isText = item => typeof item === 'string' || Number.isFinite(item);
+    for (const key of ['name', 'type', 'status', 'description', 'location', 'ownerId', 'firstAppearanceChapter', 'lastKnownChapter', 'plotImportance', 'visibility', 'constraints']) {
+      if (Object.hasOwn(value, key) && !isText(value[key])) throw new Error(`${resourceRef} 的 ${key} 格式无效`);
+    }
+    if (Object.hasOwn(value, 'exclusive') && typeof value.exclusive !== 'boolean') throw new Error(`${resourceRef} 的 exclusive 必须是布尔值`);
+    for (const key of ['aliases', 'relatedCharacterIds', 'grantedTo']) {
+      const valid = key === 'grantedTo' ? grant => isText(grant?.charId) && String(grant.charId).trim() : isText;
+      if (Object.hasOwn(value, key) && !(Array.isArray(value[key]) && value[key].every(valid))) throw new Error(`${resourceRef} 的 ${key} 格式无效`);
+    }
+  }
   return value;
 }
 
@@ -250,7 +263,11 @@ async function writeResource(entry, resourceRef, content) {
     await novelData.writeChapterWithMeta(entry.dir, parsed.key, value, meta, { baseContent: before });
   } else if (parsed.kind === 'character') await novelData.writeCharacter(entry.dir, JSON.parse(value));
   else if (parsed.kind === 'character-memory') await novelData.writeCharacterMemory(entry.dir, JSON.parse(value), parsed.key);
-  else if (parsed.kind === 'asset') await novelData.upsertAsset(entry.dir, JSON.parse(value));
+  else if (parsed.kind === 'asset') {
+    const asset = parseCandidateJson(resourceRef, value);
+    if (stableJson(novelData.normalizeAsset(asset)) !== value) throw new Error(`${resourceRef} 需要完整的资产快照`);
+    await novelData.upsertAsset(entry.dir, asset, { snapshot: true });
+  }
   else if (parsed.kind === 'timeline') await novelData.replaceTimeline(entry.dir, JSON.parse(value));
   else if (parsed.kind === 'timeline-event') {
     await novelData.replaceTimelineEvent(entry.dir, parsed.key, JSON.parse(value));

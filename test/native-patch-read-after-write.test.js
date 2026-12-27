@@ -5,8 +5,87 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 
-async function run() {
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'mana-patch-read-after-write-'));
+async function checkAssetTransactions(entry) {
+  const data = require('../src/main/store/novelData');
+  const { readResource, writeResource } = require('../src/main/mcp/novelResources');
+  const { prepareChanges, applyPrepared, recoverIncompleteTransactions } = require('../src/main/mcp/mutationService');
+  const { syncEntry } = require('../src/main/sync/offlineSync');
+  const ref = 'asset:a';
+  for (const id of ['a', 'b']) await data.upsertAsset(entry.dir, {
+    id, name: id, extension: { origin: 'asset-origin-' + id }, grantedTo: [{ charId: 'lin', note: 'grant-note' }],
+  });
+  const before = await readResource(entry, ref);
+  const other = await readResource(entry, 'asset:b');
+  const original = JSON.parse(before.content);
+  const replace = { resourceRef: ref, mode: 'replace', baseHash: before.sourceHash };
+  const prepare = change => prepareChanges(entry, { reason: '资产改名', changes: [change] });
+  const rename = await prepare({ ...replace, content: JSON.stringify({ ...original, name: '新名称' }) + '\n' });
+  await applyPrepared(entry, rename);
+  const renamed = await readResource(entry, ref);
+  assert.equal(renamed.content, rename.preview[0].after);
+  assert.equal(renamed.sourceHash, rename.preview[0].afterHash);
+  assert.deepEqual(JSON.parse(renamed.content), { ...original, name: '新名称' });
+  replace.baseHash = renamed.sourceHash;
+  for (const content of ['{', '[]', 'null', '{}', '{"id":"b"}', '{"id":"a","grantedTo":"lost"}', '{"id":"a","aliases":false}', '{"id":"a","grantedTo":[{}]}', '{"id":"a","exclusive":"false"}', '{"id":"a","name":{}}']) {
+    await assert.rejects(prepare({ ...replace, content }), /asset:a/);
+  }
+  await assert.rejects(writeResource(entry, ref, other.content), /asset:a/);
+  await assert.rejects(writeResource(entry, ref, { id: 'a', name: '局部输入' }), /asset:a/);
+  await assert.rejects(readResource(entry, 'asset: a'), /invalid/);
+  assert.deepEqual(await readResource(entry, 'asset:b'), other);
+  const create = { resourceRef: 'asset:c', mode: 'create', content: '{"id":"c","name":"新物件"}\n' };
+  const created = await prepare(create);
+  assert.deepEqual(created.preview, (await prepare(create)).preview);
+  await applyPrepared(entry, created);
+  const c = await readResource(entry, 'asset:c');
+  assert.equal(c.sourceHash, created.preview[0].afterHash);
+  assert.equal(Object.hasOwn(JSON.parse(c.content), 'updatedAt'), false);
+  // Reopen a prepared journal after the item reached disk. Restoring the exact
+  // prior snapshot must remove the new extension and reinstate the lost grant.
+  const staged = await prepare({ ...replace, content: { id: 'a', temporary: true, grantedTo: [] } });
+  await applyPrepared(entry, staged);
+  const walFile = path.join(process.env.MANA_USER_DATA_ROOT, 'mutation-service', 'wal.json');
+  const wal = JSON.parse(await fs.readFile(walFile, 'utf8'));
+  wal.transactions.at(-1).status = 'prepared';
+  await fs.writeFile(walFile, JSON.stringify(wal));
+  await recoverIncompleteTransactions();
+  assert.deepEqual(await readResource(entry, ref), renamed);
+  const change = { ...replace, content: '{"id":"a","name":"离线改名"}\n' };
+  const pending = await require('../src/main/store/offlineLog').appendEntry({ novelId: entry.id, type: 'asset', change });
+  const receipt = await syncEntry(entry.id, pending.id);
+  assert.deepEqual(await syncEntry(entry.id, pending.id), receipt);
+  const offline = await readResource(entry, ref);
+  assert.equal(offline.sourceHash, receipt.afterHash);
+  assert.deepEqual(JSON.parse(offline.content), { ...original, name: '离线改名' });
+  const manual = await data.upsertAsset(entry.dir, { id: 'a', description: '手动更新' });
+  assert.notEqual(manual.updatedAt, original.updatedAt);
+  assert.deepEqual(manual.grantedTo, original.grantedTo);
+  await assert.rejects(prepare(change), { code: 'stale_hash' });
+}
+
+async function checkAssetPreparation(entry, workspace) {
+  const runs = require('../src/main/store/chatRuns');
+  const { prepareNovelPatch } = require('../src/main/mcp/writingTools');
+  const { readResource } = require('../src/main/mcp/novelResources');
+  const { hash } = require('../src/main/codex-runtime/contracts');
+  const ref = 'asset:a';
+  const resource = await readResource(entry, ref);
+  const runId = 'asset-preparation';
+  await runs.save({ runId, novelId: entry.id, status: 'running', version: 1, workspaceRoot: workspace.root,
+    items: [], taskConstraints: { operation: 'edit', targetResourceRefs: [ref] } });
+  const ctx = { novel: entry, novelDir: entry.dir, expectedRunId: runId };
+  const change = { resourceRef: ref, baseHash: resource.sourceHash, content: '{"id":"a","name":"待批准"}' };
+  const prep = await prepareNovelPatch({ changes: [change] }, ctx);
+  const material = (await runs.get(runId)).writingPreparations[prep.preparationId];
+  const expected = { ...JSON.parse(resource.content), name: '待批准' };
+  assert.deepEqual(JSON.parse(material.contents[ref]), expected);
+  assert.equal(material.expectedResources[0].hash, hash(JSON.stringify(expected, null, 2)));
+  assert.equal((await prepareNovelPatch({ preparationId: prep.preparationId }, ctx)).patch, prep.patch);
+  await assert.rejects(prepareNovelPatch({ changes: [{ ...change, content: '{"id":"b"}' }] }, ctx), /asset:a/);
+  assert.equal((await readResource(entry, ref)).sourceHash, resource.sourceHash);
+}
+
+async function run(tmp) {
   process.env.MANA_USER_DATA_ROOT = path.join(tmp, 'user-data');
   const novels = require('../src/main/store/novels');
   const novelData = require('../src/main/store/novelData');
@@ -19,7 +98,9 @@ async function run() {
   await novelData.writeCharacter(novel.dir, { id: 'lin', name: '林岚', role: '主角', personality: '谨慎', relationships: {} });
   await novelData.writeCharacter(novel.dir, { id: 'su', name: '苏绾', role: '同伴', personality: '直率', relationships: {} });
   await novelData.writeCharacterMemory(novel.dir, { characterId: 'lin' });
+  await checkAssetTransactions(entry);
   const workspace = await syncNativeNovelWorkspace(entry, path.join(tmp, 'workspaces'));
+  await checkAssetPreparation(entry, workspace);
   const service = new CodexSessionService();
   require('./fixtures/candidate-reviewer')(service);
   const notifications = [];
@@ -86,6 +167,28 @@ async function run() {
   assert.equal(savedMemory.factsKnown.find(item => item.id === 'fact-old-case')?.summary, '苏绾知道旧案的部分线索。');
   assert.equal(savedMemory.relationshipDeltas.find(item => item.id === 'rel-su')?.delta, '从试探转为合作');
 
+  const review = service.runOneShot.bind(service);
+  let reviewText;
+  service.runOneShot = args => { reviewText = args.text; return review(args); };
+  for (const name of ['首轮改名', '第二轮改名']) {
+    const formal = await readResource(entry, 'asset:a');
+    const file = path.join(workspace.root, 'assets/a.json');
+    const mirror = await fs.readFile(file, 'utf8');
+    const partial = JSON.stringify({ id: 'a', name });
+    await fs.writeFile(file, partial + '\n');
+    const diff = '@@\n-' + mirror.replace(/\n$/u, '').split('\n').join('\n-') + '\n+' + partial + '\n';
+    reviewText = '';
+    await completedPatch(name, [{ path: 'assets/a.json', kind: { type: 'update' }, diff }], async () => {
+      assert.equal((await readResource(entry, 'asset:a')).sourceHash, formal.sourceHash);
+      const view = JSON.parse(reviewText.split('\n').find(line => line.startsWith('{"protocolVersion":')));
+      const reviewed = view.sources.find(source => source.resourceRef === 'asset:a');
+      assert.equal(reviewed.lines.map(line => line.text).join('\n'), JSON.stringify({ ...JSON.parse(formal.content), name }, null, 2));
+    });
+    const saved = await readResource(entry, 'asset:a');
+    assert.deepEqual(JSON.parse(saved.content), { ...JSON.parse(formal.content), name });
+    assert.equal(notifications.at(-1).committedResources[0].newHash, saved.sourceHash);
+  }
+
   delete require.cache[require.resolve('../src/main/store/novelData')];
   const coldStore = require('../src/main/store/novelData');
   assert.equal((await coldStore.readCharacter(novel.dir, 'lin')).relationships.su, '互相信任，但林岚尚未说出旧案真相。');
@@ -111,4 +214,10 @@ async function run() {
   console.log('native-patch-read-after-write: ok');
 }
 
-run().catch(error => { console.error(error); process.exitCode = 1; });
+async function main() {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'mana-patch-read-after-write-'));
+  try { await run(tmp); }
+  finally { await fs.rm(tmp, { recursive: true, force: true, maxRetries: 3 }); }
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });
