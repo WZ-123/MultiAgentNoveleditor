@@ -2017,22 +2017,29 @@ async function saveChapterWithRevision(novelDir, name, content, metadata, option
   return { ...result, metadata: finalMeta, revision };
 }
 
-function _safeChapterRevisionStem(name) {
-  return assertChapterName(name);
-}
-
-function _chapterRevisionPaths(novelDir, name) {
-  const np = ensureNovelLayout(novelDir);
-  const stem = _safeChapterRevisionStem(name);
-  return {
-    index: path.join(np.chapterRevisions, `${stem}.jsonl`),
-    snapshots: path.join(np.chapterRevisions, stem),
-  };
-}
-
-async function _writeJsonlFile(file, entries) {
-  const lines = (Array.isArray(entries) ? entries : []).map((entry) => JSON.stringify(entry));
-  await storage.writeFile(file, lines.length ? `${lines.join('\n')}\n` : '');
+// Validate the entire index before consuming or appending to it. Only a
+// selected snapshot needs a file read; older rows may lack a stored hash.
+async function readRevisionIndex(novelDir, safeName) {
+  const root = novelPaths(novelDir).chapterRevisions;
+  const index = path.join(root, safeName + '.jsonl');
+  const snapshots = path.join(root, safeName);
+  const raw = await readOptionalProjectText(novelDir, index);
+  const entries = new Map();
+  for (const line of (raw || '').split('\n')) {
+    if (!line.trim()) continue;
+    let entry;
+    try { entry = JSON.parse(line); }
+    catch { throw identityError('章节修订索引格式错误', 'invalid_revision_index'); }
+    if (typeof entry?.id !== 'string' || /[<>:"|?*]/u.test(assertEntityId(entry.id))
+        || entry.snapshotFile !== entry.id + '.md'
+        || (_hasOwn(entry, 'chapterName') && entry.chapterName !== safeName)
+        || (_hasOwn(entry, 'snapshotHash') && (typeof entry.snapshotHash !== 'string' || !/^[a-f0-9]{64}$/u.test(entry.snapshotHash)))
+        || entries.has(fileIdentityKey(entry.id))) {
+      throw identityError('章节修订索引包含错误或重复的快照标识', 'invalid_revision_index');
+    }
+    entries.set(fileIdentityKey(entry.id), entry);
+  }
+  return { index, snapshots, entries, needsNewline: !!raw && !raw.endsWith('\n') };
 }
 
 async function createChapterRevision(novelDir, name, content, metadata = null, options = {}) {
@@ -2041,12 +2048,16 @@ async function createChapterRevision(novelDir, name, content, metadata = null, o
 
   const source = _cleanStr(options.source) || 'manual';
   const now = new Date();
-  const paths = _chapterRevisionPaths(novelDir, safeName);
-  await fs.mkdir(paths.snapshots, { recursive: true });
+  const paths = await readRevisionIndex(novelDir, safeName);
 
   // Revision IDs identify immutable preview bytes, including autosaves.
   const revisionId = `${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const snapshotFile = `${revisionId}.md`;
+  const file = path.join(paths.snapshots, snapshotFile);
+  if (paths.entries.has(fileIdentityKey(revisionId)) || await assertProjectFile(novelDir, file)) {
+    throw identityError('章节修订快照已存在', 'resource_name_conflict');
+  }
+  const raw = serializeFrontmatter(metadata || {}, String(content ?? ''));
   const entry = {
     id: revisionId,
     chapterName: safeName,
@@ -2056,35 +2067,37 @@ async function createChapterRevision(novelDir, name, content, metadata = null, o
     updatedAt: now.toISOString(),
     contentLength: String(content || '').length,
     snapshotFile,
+    snapshotHash: contentHashExact(raw),
     metadata: metadata || null,
   };
-  await storage.writeFile(path.join(paths.snapshots, snapshotFile), serializeFrontmatter(metadata || {}, String(content ?? '')));
+  await storage.writeFile(file, raw);
+  if (paths.needsNewline) await storage.appendFile(paths.index, '\n');
   await appendJsonl(paths.index, entry);
   return entry;
 }
 
 async function listChapterRevisions(novelDir, name) {
   const safeName = assertChapterName(name);
-  const paths = _chapterRevisionPaths(novelDir, safeName);
-  const entries = await readJsonl(paths.index);
-  return entries
-    .filter((entry) => entry?.id && entry.snapshotFile)
-    .sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
+  const { entries } = await readRevisionIndex(novelDir, safeName);
+  return [...entries.values()].sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
 }
 
 async function readChapterRevision(novelDir, name, revisionId) {
   const safeName = assertChapterName(name);
   const safeRevisionId = _cleanStr(revisionId);
   if (!safeName || !safeRevisionId) throw new Error('chapter name and revisionId are required');
-  const paths = _chapterRevisionPaths(novelDir, safeName);
-  const entries = await readJsonl(paths.index);
-  const entry = entries.find((item) => item?.id === safeRevisionId);
-  if (!entry?.snapshotFile) throw new Error(`chapter revision not found: ${safeRevisionId}`);
-  const raw = await fs.readFile(path.join(paths.snapshots, entry.snapshotFile), 'utf8');
+  const { entries, snapshots } = await readRevisionIndex(novelDir, safeName);
+  const entry = entries.get(fileIdentityKey(safeRevisionId));
+  if (entry?.id !== safeRevisionId) throw new Error(`chapter revision not found: ${safeRevisionId}`);
+  const raw = await readProjectText(novelDir, path.join(snapshots, entry.snapshotFile));
+  const previewHash = contentHashExact(raw);
+  if (entry.snapshotHash && entry.snapshotHash !== previewHash) {
+    throw identityError('历史预览版本已变化，快照与修订索引不符', 'revision_snapshot_mismatch');
+  }
   const { metadata, body } = parseFrontmatter(raw);
   return {
     entry,
-    previewHash: contentHashExact(raw),
+    previewHash,
     targetGeneration: await readChapterGeneration(novelDir, safeName),
     targetHash: storage.hash(await readOptionalProjectText(novelDir, chapterPath(novelDir, safeName))),
     content: metadata ? body : raw,
