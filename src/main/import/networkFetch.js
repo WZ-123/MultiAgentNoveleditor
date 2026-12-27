@@ -33,6 +33,10 @@ function _requestWithAgent(url, options, agent) {
 
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
+  // Until CONNECT completes, the socket belongs to the proxy agent, not req.
+  // v5 forwards proxy options directly to net.connect / tls.connect.
+  if (signal) agent.proxy.signal = signal;
+
   let onAbort;
   return new Promise((resolve, reject) => {
     const reqOpts = {

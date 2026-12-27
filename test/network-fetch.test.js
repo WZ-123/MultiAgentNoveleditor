@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter, getEventListeners } = require('node:events');
-const { PassThrough } = require('node:stream');
+const { Duplex, PassThrough } = require('node:stream');
 const https = require('node:https');
 const { networkFetch, networkFetchJson, hasProxyConfigured } = require('../src/main/import/networkFetch');
 const { fetchWebPage, SOURCES } = require('../src/main/import/searchEngine');
@@ -11,7 +11,7 @@ const { fetchWebPage, SOURCES } = require('../src/main/import/searchEngine');
 const { createResearchTools } = require('../src/main/import/nativeResearchTools');
 
 const url = 'https://example.invalid/page?q=1';
-function setup(t, proxy = true) {
+function clearProxyEnv(t) {
   const names = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'];
   const saved = names.map(name => process.env[name]);
   t.after(() => names.forEach((name, i) => {
@@ -19,6 +19,10 @@ function setup(t, proxy = true) {
     else process.env[name] = saved[i];
   }));
   for (const name of names) delete process.env[name];
+}
+
+function setup(t, proxy = true) {
+  clearProxyEnv(t);
   if (proxy) {
     process.env.HTTPS_PROXY = 'http://preferred.invalid:8080';
     process.env.HTTP_PROXY = 'http://other.invalid:8080';
@@ -159,4 +163,57 @@ test('Bing and page reads each keep one deadline and propagate caller cancellati
   assert.deepEqual(timeout.mock.calls.map(call => call.arguments[0]), [10000, 15000]);
   controller.abort();
   assert.deepEqual(direct.mock.calls.map(call => call.arguments[1].signal.aborted), [true, true]);
+});
+
+function mockProxy(t, secure = false) {
+  clearProxyEnv(t);
+  process.env.HTTPS_PROXY = (secure ? 'https' : 'http') + '://reader:p%40ss@proxy.invalid:8123';
+  const transport = secure ? require('node:tls') : require('node:net');
+  const writes = [];
+  const connect = t.mock.method(transport, 'connect', options => new Duplex({
+    signal: options.signal,
+    read() {},
+    write(chunk, encoding, done) {
+      writes.push(chunk.toString());
+      done();
+    },
+  }));
+  return { connect, writes };
+}
+
+for (const secure of [false, true]) {
+  test('cancellation closes pending CONNECT to ' + (secure ? 'HTTPS' : 'HTTP') + ' proxy', async t => {
+    const { connect, writes } = mockProxy(t, secure);
+    const controller = new AbortController();
+    const pending = networkFetch('http://target.invalid:8000/page', { signal: controller.signal });
+    const socket = connect.mock.calls[0].result;
+    assert.match(writes[0], /^CONNECT target\.invalid:8000 HTTP\/1\.1/);
+    assert.equal(connect.mock.calls[0].arguments[0].port, 8123);
+    controller.abort();
+    await assert.rejects(pending, { name: 'AbortError' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(socket.destroyed, true);
+    assert.equal(socket.listenerCount('readable'), 0);
+    assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+    assert.equal(writes.length, 1);
+  });
+}
+
+test('authenticated CONNECT passes only the origin request through the tunnel', async t => {
+  const { connect, writes } = mockProxy(t);
+  const controller = new AbortController();
+  const pending = networkFetch('http://target.invalid/page', { signal: controller.signal });
+  const socket = connect.mock.calls[0].result;
+  assert.match(writes[0], /^CONNECT target\.invalid:80 HTTP\/1\.1/);
+  assert.ok(writes[0].includes('Proxy-Authorization: Basic ' + Buffer.from('reader:p@ss').toString('base64')));
+  socket.push(Buffer.from('HTTP/1.1 200 Connection established\r\n\r\n'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(writes[1], /^GET \/page HTTP\/1\.1/);
+  assert.doesNotMatch(writes[1], /Proxy-Authorization/i);
+  socket.push(Buffer.from('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok'));
+  socket.push(null);
+  assert.equal(await (await pending).text(), 'ok');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+  assert.equal(socket.destroyed, true);
 });
