@@ -10,6 +10,8 @@ async function run() {
   process.env.MANA_USER_DATA_ROOT = path.join(tmp, 'user-data');
   try {
     await checkWorkspace(tmp);
+    await checkMirrorIdentity(tmp);
+    console.log('native-novel-workspace: ok');
   } finally {
     await fsp.rm(tmp, { recursive: true, force: true });
   }
@@ -88,7 +90,94 @@ async function checkWorkspace(tmp) {
   await fsp.writeFile(path.join(workspace.root, 'unexpected.txt'), '不得提交', 'utf8');
   await assert.rejects(() => collectNativeNovelChanges(workspace), /未知小说文件/u);
   assert.throws(() => resourceRefFromRelativePath('../novel-secret'), /未知小说文件/u);
-  console.log('native-novel-workspace: ok');
+}
+
+async function checkMirrorIdentity(tmp) {
+  const novels = require('../src/main/store/novels');
+  const data = require('../src/main/store/novelData');
+  const { collectNativeNovelChanges, refreshTimelineMirrors, resourceRelativePath,
+    syncNativeNovelWorkspace, workspaceKey } = require('../src/main/codex-runtime/nativeNovelWorkspace');
+  const root = path.join(tmp, 'workspaces');
+  const sync = novel => syncNativeNovelWorkspace(novel, root);
+
+  // Probe this volume rather than assuming a platform's case/Unicode rules.
+  async function aliases(first, second) {
+    const dir = await fsp.mkdtemp(path.join(tmp, 'probe-'));
+    await fsp.writeFile(path.join(dir, first + '.json'), '');
+    return fsp.stat(path.join(dir, second + '.json')).then(() => true, error => {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    });
+  }
+
+  const cases = [['A', 'a'], ['é', 'e\u0301'], ['Ａ', 'A', '月亮']];
+  if (process.platform !== 'win32') {
+    cases[0].push('a:b', 'a_b', '月亮');
+    cases.push(['a:b', 'a_b', '月亮']);
+  }
+  for (const [i, ids] of cases.entries()) {
+    const novel = await novels.createNovel({ title: '名称映射' + i, dir: path.join(tmp, 'names' + i) });
+    for (const id of ids) await data.upsertAsset(novel.dir, { id, name: id });
+    const expected = await data.listAssets(novel.dir);
+    if (await aliases(ids[0], ids[1])) {
+      await assert.rejects(sync(novel), { code: 'workspace_path_conflict' });
+      const assets = path.join(root, workspaceKey(novel.id), 'assets');
+      const [stored] = (await fsp.readdir(assets)).filter(name => ids.slice(0, 2).includes(name.slice(0, -5)));
+      assert.equal(JSON.parse(await fsp.readFile(path.join(assets, stored), 'utf8')).id, stored.slice(0, -5));
+    } else {
+      const workspace = await sync(novel);
+      assert.deepEqual(await collectNativeNovelChanges(workspace), []);
+      const ref = 'asset:' + ids[1];
+      await fsp.writeFile(path.join(workspace.root, resourceRelativePath(ref)), '{"name":"修改"}');
+      const changes = await collectNativeNovelChanges(workspace);
+      assert.deepEqual(changes.map(item => [item.resourceRef, item.mode]), [[ref, 'replace']]);
+    }
+    assert.deepEqual(await data.listAssets(novel.dir), expected);
+  }
+
+  const novel = await novels.createNovel({ title: '时间线映射', dir: path.join(tmp, 'events') });
+  const duplicate = [{ id: 0, title: '甲' }, { id: '0', title: '乙' }];
+  const rows = await data.replaceTimeline(novel.dir, duplicate);
+  const formal = require('../src/main/store/paths').novelPaths(novel.dir).timelineEvents;
+  const before = await fsp.readFile(formal, 'utf8');
+  const legacy = await sync(novel);
+  const timelineDir = path.join(legacy.root, 'timeline');
+  assert.deepEqual((await fsp.readdir(timelineDir)).sort(), ['event-0.json', 'events.json']);
+  assert.deepEqual(JSON.parse(await fsp.readFile(path.join(timelineDir, 'events.json'), 'utf8')), rows);
+  assert.deepEqual(JSON.parse(await fsp.readFile(path.join(timelineDir, 'event-0.json'), 'utf8')), rows[0]);
+  assert.deepEqual(await collectNativeNovelChanges(legacy), []);
+  await refreshTimelineMirrors(novel, legacy, ['timeline:all']);
+  assert.deepEqual(await collectNativeNovelChanges(legacy), []);
+  assert.equal(await fsp.readFile(formal, 'utf8'), before);
+
+  await data.replaceTimeline(novel.dir, [{ id: 'A', title: '原始' }]);
+  const workspace = await sync(novel);
+  const events = path.join(workspace.root, 'timeline/events.json');
+  const first = path.join(workspace.root, 'timeline/event-A.json');
+  const original = await fsp.readFile(first, 'utf8');
+  await fsp.writeFile(events, JSON.stringify(duplicate));
+  assert.deepEqual((await collectNativeNovelChanges(workspace)).map(item => item.resourceRef), ['timeline:all']);
+  const pair = [{ id: 'A', title: '甲' }, { id: 'a', title: '乙' }];
+  await fsp.writeFile(events, JSON.stringify(pair));
+  if (await aliases('event-A', 'event-a')) {
+    await assert.rejects(collectNativeNovelChanges(workspace), { code: 'workspace_path_conflict' });
+    await data.replaceTimeline(novel.dir, pair);
+    await assert.rejects(refreshTimelineMirrors(novel, workspace, ['timeline:all']), {
+      code: 'workspace_path_conflict', details: { stage: 'workspace_refresh' },
+    });
+    assert.equal(await fsp.readFile(first, 'utf8'), original);
+  } else {
+    assert.equal((await collectNativeNovelChanges(workspace))[0].resourceRef, 'timeline:all');
+  }
+  await fsp.writeFile(events, workspace.snapshots.get('timeline:all').content);
+  await fsp.writeFile(path.join(workspace.root, 'timeline/event-%41.json'), original);
+  await assert.rejects(collectNativeNovelChanges(workspace), /重复映射/);
+  await fsp.unlink(path.join(workspace.root, 'timeline/event-%41.json'));
+  await fsp.rename(first, path.join(workspace.root, 'timeline/event-%41.json'));
+  assert.deepEqual(await collectNativeNovelChanges(workspace), []);
+  await fsp.writeFile(path.join(workspace.root, 'timeline/event-%41.json'), '{"id":"A","title":"真变更"}');
+  assert.deepEqual((await collectNativeNovelChanges(workspace)).map(item => item.resourceRef), ['timeline:event:A']);
+  assert.equal((await fsp.readdir(root)).some(name => name.startsWith('.event-paths-')), false);
 }
 
 run().catch((error) => { console.error(error); process.exitCode = 1; });

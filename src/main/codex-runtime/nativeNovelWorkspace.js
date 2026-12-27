@@ -3,6 +3,7 @@
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { timelineEventIdKey } = require('../store/novelData');
 const { listResourceDescriptors, readWorkspaceResources, parseResourceRef, readResource, assertTimelineRepresentation } = require('../mcp/novelResources');
 
 function workspaceKey(novelId) {
@@ -61,6 +62,48 @@ async function listFiles(root, current = root) {
   return files.sort();
 }
 
+function pathConflict(name) {
+  return Object.assign(new Error(`原生工作区重复映射资源或文件名冲突：${name}，请检查编号、大小写和等价字符`), {
+    code: 'workspace_path_conflict',
+  });
+}
+
+async function createMirror(target, content) {
+  // The volume decides which spellings refer to the same file.
+  try {
+    await fsp.writeFile(target, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+  } catch (error) {
+    if (error.code === 'EEXIST') throw pathConflict(path.basename(target));
+    throw error;
+  }
+}
+
+// Whole-timeline edits add event mirrors only after the formal commit. Check
+// conflicts beforehand. Encoded event filenames are ASCII, so only differing
+// case needs a filesystem probe. Repeated refs denote the same projection.
+async function checkEventPaths(root, refs) {
+  const names = new Map();
+  const possibleAliases = new Set();
+  for (const ref of refs) {
+    if (!ref.startsWith('timeline:event:')) continue;
+    const name = path.basename(resourceRelativePath(ref));
+    const key = name.toLowerCase();
+    const first = names.get(key);
+    if (!first) names.set(key, name);
+    else if (first !== name) {
+      possibleAliases.add(first);
+      possibleAliases.add(name);
+    }
+  }
+  if (!possibleAliases.size) return;
+  const probe = await fsp.mkdtemp(path.join(path.dirname(root), '.event-paths-'));
+  try {
+    for (const name of possibleAliases) await createMirror(path.join(probe, name), '');
+  } finally {
+    await fsp.rm(probe, { recursive: true, force: true });
+  }
+}
+
 async function syncNativeNovelWorkspace(entry, workspacesRoot) {
   const root = path.join(workspacesRoot, workspaceKey(entry.id));
   await fsp.rm(root, { recursive: true, force: true });
@@ -68,9 +111,16 @@ async function syncNativeNovelWorkspace(entry, workspacesRoot) {
   const snapshots = new Map();
   for await (const resource of readWorkspaceResources(entry)) {
     const relativePath = resourceRelativePath(resource.resourceRef);
+    const prior = snapshots.get(resource.resourceRef);
+    // Numeric and string event IDs can project the same first row. The full
+    // timeline still contains both original records.
+    if (prior && resource.resourceRef.startsWith('timeline:event:') && prior.content === resource.content) continue;
+    if (prior || resourceRefFromRelativePath(relativePath) !== resource.resourceRef) {
+      throw pathConflict(relativePath);
+    }
     const target = path.join(root, relativePath);
     await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-    await fsp.writeFile(target, resource.content, { encoding: 'utf8', mode: 0o600 });
+    await createMirror(target, resource.content);
     snapshots.set(resource.resourceRef, { ...resource, relativePath });
   }
   return { root, snapshots };
@@ -78,8 +128,22 @@ async function syncNativeNovelWorkspace(entry, workspacesRoot) {
 
 async function refreshTimelineMirrors(entry, workspace, changedRefs) {
   if(!changedRefs.some(ref=>ref==='timeline:all'||ref.startsWith('timeline:event:')))return;
+  try {
+    await updateTimelineMirrors(entry, workspace, changedRefs);
+  } catch (error) {
+    if (error.code !== 'workspace_path_conflict') throw error;
+    error.message = '正式修改已保存，时间线镜像刷新失败。' + error.message;
+    error.details = { stage: 'workspace_refresh' };
+    throw error;
+  }
+}
+
+async function updateTimelineMirrors(entry, workspace, changedRefs) {
   const timeline = await listResourceDescriptors(entry, { kinds: ['timeline'] });
-  const refs = new Set([...workspace.snapshots.keys(), ...timeline.map(d => d.resourceRef)]);
+  const eventRefs = timeline.map(d => d.resourceRef);
+  await checkEventPaths(workspace.root, eventRefs);
+  const refs = new Set([...workspace.snapshots.keys(), ...eventRefs]);
+  let existingNames;
   for(const ref of refs){
     if((ref!=='timeline:all'&&!ref.startsWith('timeline:event:'))||changedRefs.includes(ref))continue;
     const relativePath=resourceRelativePath(ref),target=path.join(workspace.root,relativePath),prior=workspace.snapshots.get(ref);
@@ -89,12 +153,19 @@ async function refreshTimelineMirrors(entry, workspace, changedRefs) {
       if(current===workspace.root)break;
     }
     const mirror=await fsp.readFile(target,'utf8').catch(e=>e.code==='ENOENT'?null:Promise.reject(e));
+    if (mirror !== null) {
+      existingNames ||= new Set(await fsp.readdir(path.dirname(target)));
+      if (!existingNames.has(path.basename(target))) throw pathConflict(relativePath);
+    }
     // Preserve unrelated unapproved edits. They retain their old baseline and
     // will need fresh preparation instead of being silently overwritten.
     if(mirror!==(prior?.content??null))continue;
     let resource;try{resource=await readResource(entry,ref);}catch(e){if(e.code!=='ENOENT'&&e.code!=='context_incomplete'&&e.code!=='timeline_corrupt')throw e;}
     if(!resource){await fsp.rm(target,{force:true});workspace.snapshots.delete(ref);continue;}
-    await fsp.mkdir(path.dirname(target),{recursive:true,mode:0o700});await fsp.writeFile(target,resource.content,{encoding:'utf8',mode:0o600});workspace.snapshots.set(ref,{...resource,relativePath});
+    await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+    if (prior) await fsp.writeFile(target, resource.content, { encoding: 'utf8', mode: 0o600 });
+    else await createMirror(target, resource.content);
+    workspace.snapshots.set(ref, { ...resource, relativePath });
   }
 }
 
@@ -104,7 +175,7 @@ async function collectNativeNovelChanges(workspace) {
   const changes = [];
   for (const relativePath of currentFiles) {
     const resourceRef = resourceRefFromRelativePath(relativePath);
-    if (currentRefs.has(resourceRef)) throw new Error(`原生工作区重复映射资源：${resourceRef}`);
+    if (currentRefs.has(resourceRef)) throw pathConflict(resourceRef);
     currentRefs.add(resourceRef);
     const content = await fsp.readFile(path.join(workspace.root, relativePath), 'utf8');
     const before = workspace.snapshots.get(resourceRef);
@@ -115,6 +186,19 @@ async function collectNativeNovelChanges(workspace) {
     if (!currentRefs.has(resourceRef)) changes.push({ resourceRef, baseHash: before.sourceHash, mode: 'delete' });
   }
   assertTimelineRepresentation(changes.map(c=>c.resourceRef));
+  const timeline = changes.find(change => change.resourceRef === 'timeline:all' && change.mode !== 'delete');
+  if (timeline) {
+    let events;
+    try { events = JSON.parse(timeline.content); }
+    catch { throw new Error('timeline:all 必须是有效 JSON'); }
+    if (Array.isArray(events)) {
+      const ids = events.map(event => timelineEventIdKey(event?.id)).filter(id => id !== null);
+      await checkEventPaths(workspace.root, ids.map(id => 'timeline:event:' + id));
+    }
+  } else if (changes.some(change => change.resourceRef.startsWith('timeline:event:'))) {
+    // Compatible percent-encoded spellings must also fit the next canonical sync.
+    await checkEventPaths(workspace.root, currentRefs);
+  }
   return changes.sort((left, right) => left.resourceRef.localeCompare(right.resourceRef, 'zh-CN'));
 }
 
