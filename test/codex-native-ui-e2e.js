@@ -105,6 +105,74 @@ async function waitForStoredRun(runStore, predicate, description) {
   throw new Error(`persistent run store did not contain ${description}`);
 }
 
+async function mixedApproval(win, novel, runStore) {
+  const request = '混合修改：把资产 asset:a 的名称改为青铜钥匙，其他字段保持原样，并把 chapter-005.md 改为“林澈收好青铜钥匙。”，一起确认后保存。';
+  const refs = ['asset:a', 'chapter:chapter-005.md'];
+  const { readResource } = require('../src/main/mcp/novelResources');
+  const readBoth = () => Promise.all(refs.map(ref => readResource(novel, ref)));
+  const before = await readBoth();
+  const asset = JSON.parse(before[0].content);
+  assert.equal(asset.name, '旧钥匙');
+  assert.deepEqual(asset.extension, { origin: '钟楼' });
+  assert.deepEqual(asset.grantedTo, [{ charId: 'lin', note: '交给林澈' }]);
+  assert.ok(asset.updatedAt);
+  assert.equal(before[1].content, '已经正式保存的第一处。\n');
+  const expected = [JSON.stringify({ ...asset, name: '青铜钥匙' }, null, 2), '林澈收好青铜钥匙。\n'];
+
+  await send(win, request);
+  const card = `document.querySelector('[data-testid="codex-confirmation-card"]')`;
+  await waitFor(win, card);
+  const shown = await win.webContents.executeJavaScript(`(() => {
+    const card = ${card};
+    const entries = [...card.querySelectorAll('details')].filter(el => !el.closest('[data-testid="candidate-review"]'));
+    for (const el of entries) if (!el.open) el.querySelector('summary').click();
+    return {
+      titles: entries.map(el => el.querySelector('summary').textContent.trim()).sort(),
+      diffs: card.querySelectorAll('[data-testid="native-patch-diff"]').length,
+      asset: [...entries.find(el => el.querySelector('summary').textContent.startsWith('asset:a ')).querySelectorAll('pre')].map(el => el.textContent),
+      chapter: [...entries.find(el => el.querySelector('summary').textContent === 'chapter:chapter-005.md').querySelectorAll('[data-testid^="native-patch-line-"]')].map(el => [el.dataset.testid, el.textContent]),
+      decisions: [...card.querySelectorAll('button:enabled')].map(el => el.innerText.trim()),
+    };
+  })()`);
+  assert.deepEqual(shown.titles, ['asset:a · replace', refs[1]]);
+  assert.deepEqual(shown.asset, [before[0].content, expected[0]]);
+  assert.equal(shown.diffs, 1, 'the asset should have no duplicate raw patch');
+  assert.deepEqual(shown.chapter, [['native-patch-line-removed', '-已经正式保存的第一处。'], ['native-patch-line-added', '+林澈收好青铜钥匙。']]);
+  assert.deepEqual(shown.decisions, ['拒绝', '确认写入']);
+  assert.deepEqual(await readBoth(), before, 'neither resource may change before approval');
+
+  // The card has a nested scrolling viewport. Inspect the snapshots and the
+  // chapter separately without changing its size or hiding either decision.
+  for (const [index, name] of ['mixed-asset-before', 'mixed-asset-after', 'mixed-chapter-diff'].entries()) {
+    await win.webContents.executeJavaScript(`(() => {
+      const card = ${card};
+      const targets = [...card.querySelectorAll('details[open] pre')];
+      targets[${index}].scrollIntoView({block:'center',behavior:'instant'});
+      card.scrollIntoView({block:'end',behavior:'instant'});
+    })()`);
+    await screenshot(win, name + '.png');
+  }
+  await win.webContents.executeJavaScript(`[...${card}.querySelectorAll('button')].find(b => b.innerText.trim() === '确认写入').click()`);
+  await waitFor(win, `(() => {
+    const panel = document.querySelector('[data-testid="codex-chat-panel"]');
+    const reply = [...panel.querySelectorAll('[data-testid="codex-message-assistant"]')].at(-1);
+    return panel.dataset.runState === 'completed' && !${card}
+      && ['已保存并读回 2 项资源。','本回合已结束 · 已保存 2 项修改','asset:a · replace','chapter:chapter-005.md · replace'].every(text => reply?.innerText.includes(text));
+  })()`);
+  const record = await waitForStoredRun(runStore, run => run.requestText === request && run.status === 'completed', 'mixed native approval');
+  const saved = record.savedResources;
+  assert.deepEqual(saved.map(item => item.resourceRef).sort(), refs);
+  assert.ok(saved[0].nativeItemId);
+  assert.equal(saved[0].nativeItemId, saved[1].nativeItemId, 'expected one native patch');
+  const after = await readBoth();
+  assert.deepEqual(after.map(item => item.content), expected);
+  for (const item of after) assert.equal(saved.find(r => r.resourceRef === item.resourceRef).newHash, item.sourceHash);
+  await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-testid="codex-message-assistant"] [data-testid="execution-result"]')].at(-1).scrollIntoView({block:'center',behavior:'instant'})`);
+  await screenshot(win, 'mixed-approval-receipt.png');
+  console.log('TEST_PASS mixed_native_approval asset_snapshot_chapter_diff_same_commit');
+  return { runId: record.runId, nativeItemId: saved[0].nativeItemId, savedRefs: refs };
+}
+
 async function runCodexNativeUiE2E(win) {
   const phase = process.env.MANA_CODEX_UI_PHASE || '1';
   const releaseOnly = process.env.MANA_CODEX_UI_PROFILE === 'release';
@@ -343,6 +411,7 @@ async function runCodexNativeUiE2E(win) {
   if (!(await novelData.readChapter(novel.dir, 'chapter-005.md')).includes('已经正式保存的第一处。')) throw new Error('stop rolled back committed content');
   if ((await novelData.readChapter(novel.dir, process.env.MANA_UI_CHAPTER_NAME)) !== '她很疲惫。\n') throw new Error('later stopped save changed the previously approved chapter');
   await screenshot(win, 'chat-chain-partial-save-stopped.png');
+  persistentReceipts.mixedApproval = await mixedApproval(win, novel, runStore);
 
   if (!releaseOnly) {
     async function queueEditorCommand(start, end, label) {
