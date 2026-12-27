@@ -58,6 +58,49 @@ async function realMerge(received) {
   await assert.rejects(read(encoded), { code: 'ENOENT' });
 }
 
+async function characterTargets() {
+  const staging = require('../src/main/import/stagingProject');
+  const merge = require('../src/main/import/mergeEngine');
+  const novels = require('../src/main/store/novels');
+  const target = await novels.createNovel({ title: '错名文件', dir: path.join(tempRoot, 'target') });
+  const stage = await staging.createStagingProject({ chapters: [{ title: '章节', content: '临时正文' }], metadata: { title: '候选' } });
+  const dir = path.join(tempRoot, 'import-staging', stage.importId);
+  const other = path.join(target.dir, 'characters/a.json');
+  const original = JSON.stringify({ id: 'b', name: '小乙', bio: '乙的旧传' });
+  await fs.writeFile(other, original);
+  await fs.writeFile(path.join(dir, 'characters/imported.json'), JSON.stringify({ id: 'a', name: '小甲', bio: '甲的新传' }));
+  await assert.rejects(merge.createMergeSession(dir, target.id, target.dir), { code: 'resource_name_conflict' });
+  assert.equal(await fs.readFile(other, 'utf8'), original);
+
+  // Legacy name determines the ID. The author's filename does not.
+  const left = path.join(target.dir, 'characters/left.json');
+  await fs.writeFile(left, JSON.stringify({ name: 'a', custom: '保留' }));
+  const session = await merge.createMergeSession(dir, target.id, target.dir);
+  const character = session.items.find(item => item.type === 'character');
+  assert.equal(character.relative, 'characters/left.json');
+  assert.equal(character.identityTarget, 'a');
+  for (const item of session.items) await merge.resolveConflict(session.sessionId, item.id, 'left');
+
+  // Simulate an old unresolved session that chose the occupied basename.
+  const material = await merge.getMergeSession(session.sessionId);
+  const wrong = material.items.find(item => item.id === character.id);
+  Object.assign(wrong, wrong.identityBaselines['characters/a.json'], { identityTarget: null, independentCharacterId: 'a' });
+  await require('../src/main/import/mergeSessions').saveMaterial(material);
+  await assert.rejects(merge.finalizeMerge(session.sessionId), { code: 'stale_import_review' });
+  assert.equal(await fs.readFile(other, 'utf8'), original);
+  assert.equal(JSON.parse(await fs.readFile(left)).custom, '保留');
+  const reopened = await merge.getMergeSession(session.sessionId);
+  assert.equal(reopened.items.find(item => item.id === character.id).status, 'pending');
+  await assert.rejects(merge.resolveConflict(session.sessionId, character.id, 'left', { matchCharacterId: null }), { code: 'resource_name_conflict' });
+  await merge.resolveConflict(session.sessionId, character.id, 'left', { matchCharacterId: 'a' });
+  await merge.finalizeMerge(session.sessionId);
+  assert.equal(await fs.readFile(other, 'utf8'), original);
+  const saved = JSON.parse(await fs.readFile(left));
+  assert.equal(saved.id, 'a');
+  assert.equal(saved.bio, '甲的新传');
+  assert.deepEqual(saved, JSON.parse(character.leftContent));
+}
+
 function checkpointCases(received) {
   const { digest } = require('../src/main/import/resourcePlan');
   const change = (relative, before, after) => ({ relative, before, beforeHash: digest(before), after });
@@ -111,6 +154,8 @@ function checkpointCases(received) {
     console.log('TEST_PASS checkpoint identities, deletion, legacy asset catalog and mismatched plans');
     await realMerge(received);
     console.log('TEST_PASS merge and resume preserve character and asset identities after disk changes');
-    console.log('TEST_SUMMARY 3/3 passed, 0 failed');
+    await characterTargets();
+    console.log('TEST_PASS merge refuses occupied destinations and binds legacy identity to the reviewed path');
+    console.log('TEST_SUMMARY 4/4 passed, 0 failed');
   } finally { off(); await fs.rm(tempRoot, { recursive: true, force: true }); }
 })().catch(error=>{console.error(error);process.exitCode=1;});

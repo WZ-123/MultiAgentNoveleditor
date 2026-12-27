@@ -5,9 +5,11 @@ const fs = require('node:fs');
 const fsp = fs.promises;
 const crypto = require('node:crypto');
 const { paths } = require('../store/paths');
-const { assertEntityId, assignEntityIds, characterFileName, listCharacterFiles, assertContainedFile } = require('../store/entityIdentity');
-const { snapshot, read, commitPlan } = require('./resourcePlan');
+const { assertEntityId, assignEntityIds, characterFileName, listCharacterFiles, readProjectText, assertContainedFile } = require('../store/entityIdentity');
+const { snapshot, read, commitPlan, conflict } = require('./resourcePlan');
 const storage = require('../store/projectTransactions');
+const data = require('../store/novelData');
+const { identityError } = require('../store/resourceIdentity');
 
 function sessionFile(id) {
   if (!/^merge-[a-f0-9-]+$/u.test(id)) throw new Error('invalid merge session id');
@@ -118,51 +120,53 @@ async function buildMergeSession(stagingDir, novelId, novelDir) {
     sourceSnapshots.push({ ...baseline, after: content });
   }
   const targetKeys = new Set();
-  async function add(relative, content, type, label, options = {}) {
+  let characterNames;
+  async function add(relative, content, type, label, options = {}, captured) {
     const key = relative.normalize('NFKC').toLowerCase();
     if (targetKeys.has(key)) throw new Error(`import resources collide at ${relative}`);
     targetKeys.add(key);
-    for (const name of await list(path.dirname(path.join(novelDir, relative)), '')) {
-      if (name !== path.basename(relative) && name.normalize('NFKC').toLowerCase() === path.basename(relative).normalize('NFKC').toLowerCase()) throw new Error(`cross-platform import collision: ${relative}`);
+    const directory = path.dirname(path.join(novelDir, relative));
+    const names = type === 'character' ? (characterNames ??= await list(directory, '')) : await list(directory, '');
+    const file = path.basename(relative);
+    const wanted = file.normalize('NFKC').toLowerCase();
+    for (const name of names) {
+      if (name !== file && name.normalize('NFKC').toLowerCase() === wanted) throw identityError(`cross-platform import collision: ${relative}`, 'resource_name_conflict');
     }
-    const baseline = await snapshot(novelDir, relative);
+    const baseline = captured || await snapshot(novelDir, relative);
     const existing = baseline.before;
+    if (type === 'character' && !captured && existing !== null) throw identityError('角色文件名已被占用：' + relative, 'resource_name_conflict');
     items.push({ id: options.id || `resource-${items.length}`, type, label: label || relative, relative,
       severity: existing !== null ? 'normal' : 'minor', leftContent: content, rightContent: existing || '',
       leftSource: 'imported', rightSource: 'existing', resolution: null, resolvedContent: null,
       userNote: '', status: 'pending', ...baseline, ...options });
   }
   // IDs bind resources. Labels only suggest targets for an explicit review decision.
-  const oldCharacters = [];
-  for (const file of (await listCharacterFiles(novelDir)).sort()) {
-    await assertContainedFile(novelDir, path.join(novelDir, 'characters', file));
-    oldCharacters.push({ file, card: JSON.parse(await read(path.join(novelDir, 'characters', file))) });
-  }
   const imported = [];
   for (const file of (await listCharacterFiles(stagingDir)).sort()) {
-    await assertContainedFile(stagingDir, path.join(stagingDir, 'characters', file));
-    imported.push(JSON.parse(await read(path.join(stagingDir, 'characters', file))));
+    imported.push(JSON.parse(await readProjectText(stagingDir, path.join(stagingDir, 'characters', file))));
   }
-  const usedTargets = new Set();
+  const sources = imported.length ? await data.listCharacterSources(novelDir) : new Map();
+  const targets = new Map();
+  const identityBaselines = {};
+  for (const [id, { character, baseline }] of sources) {
+    targets.set(id, { id, name: character.name, relative: baseline.relative, card: JSON.parse(baseline.before) });
+    identityBaselines[baseline.relative] = baseline;
+  }
+  const identityCandidates = [...targets.values()].sort((a, b) => a.relative < b.relative ? -1 : 1);
   for (const card of assignEntityIds(imported, 'character')) {
-    const matches = oldCharacters.filter(({ card: old }) => old.id === card.id);
-    if (matches.length > 1) throw new Error(`ambiguous character identity: ${card.name}`);
-    const old = matches[0];
-    const relative = `characters/${old?.file || characterFileName(card.id)}`;
-    if (usedTargets.has(relative.normalize('NFKC').toLowerCase())) throw new Error('multiple imported characters map to one target');
-    usedTargets.add(relative.normalize('NFKC').toLowerCase());
-    const candidate = { schemaVersion: 1, ...(chapterScan ? preserveScanData(old?.card, card) : card), id: old?.card.id || card.id };
-    await add(relative, JSON.stringify(candidate, null, 2), 'character', card.name, { characterId: candidate.id, importedCard: card, identityTarget: old?.card.id || null,
-      identityCandidates: oldCharacters.map(({ file, card: old }) => ({ id: old.id, name: old.name, relative: `characters/${file}`, card: old })),
-      independentCharacterId: old ? `${card.id}-import-${crypto.randomUUID()}` : card.id, defaultRelative: relative, defaultCharacterId: candidate.id });
+    const old = targets.get(card.id);
+    const relative = old?.relative || 'characters/' + characterFileName(card.id);
+    const candidate = { schemaVersion: 1, ...(chapterScan ? preserveScanData(old?.card, card) : card), id: card.id };
+    await add(relative, JSON.stringify(candidate, null, 2), 'character', card.name, { characterId: card.id, importedCard: card, identityTarget: old ? card.id : null,
+      identityCandidates, independentCharacterId: old ? `${card.id}-import-${crypto.randomUUID()}` : card.id,
+      defaultRelative: relative, defaultCharacterId: card.id }, sources.get(card.id)?.baseline);
   }
   // Every persisted import resource is reviewed. Place objects are reviewed as a
   // complete JSON collection so IDs, extra fields and additions survive decisions.
   const domains = [['world', '.md'], ['world', '.json'], ['chapters', '.md'], ['factions', '.json'],
     ['timeline', '.jsonl'], ['outlines', '.md'], ['outlines', '.json'], ['style', '.md'], ['assets', '.json'], ['summaries', '.md']];
-  const outlineStore = require('../store/novelData');
-  const sourceMaster = path.relative(stagingDir, await outlineStore.resolveOutlineMasterPath(stagingDir)).replaceAll(path.sep, '/');
-  const targetMaster = path.relative(novelDir, await outlineStore.resolveOutlineMasterPath(novelDir)).replaceAll(path.sep, '/');
+  const sourceMaster = path.relative(stagingDir, await data.resolveOutlineMasterPath(stagingDir)).replaceAll(path.sep, '/');
+  const targetMaster = path.relative(novelDir, await data.resolveOutlineMasterPath(novelDir)).replaceAll(path.sep, '/');
   for (const [domain, extension] of domains) {
     // These chapters are immutable analysis sources, never proposed body edits.
     if (chapterScan && domain === 'chapters') continue;
@@ -184,10 +188,11 @@ async function buildMergeSession(stagingDir, novelId, novelDir) {
     }
   }
   for (const item of items.filter((entry) => entry.type === 'character')) {
-    item.identityBaselines = { [item.relative]: { before: item.before, beforeHash: item.beforeHash } };
-    const independentRelative = `characters/${characterFileName(item.independentCharacterId)}`;
-    item.identityBaselines[independentRelative] = await snapshot(novelDir, independentRelative);
-    for (const candidate of item.identityCandidates) item.identityBaselines[candidate.relative] = await snapshot(novelDir, candidate.relative);
+    const independentRelative = 'characters/' + characterFileName(item.independentCharacterId);
+    const independent = independentRelative === item.relative
+      ? { before: item.before, beforeHash: item.beforeHash }
+      : await snapshot(novelDir, independentRelative);
+    item.identityBaselines = { ...identityBaselines, [independentRelative]: independent };
   }
   const session = { id: `merge-${crypto.randomUUID()}`, schemaVersion: 2, chapterScan: !!chapterScan, sourceDependencies, sourceSnapshots, stagingDir: path.resolve(stagingDir), stagingId: path.basename(stagingDir),
     novelId, novelDir: path.resolve(novelDir), items, createdAt: new Date().toISOString() };
@@ -208,6 +213,7 @@ async function resolveConflict(id, itemId, decision, { resolvedContent, userNote
     item.identityBaselines ||= { [item.relative]: { before: item.before, beforeHash: item.beforeHash } };
     const baseline = item.identityBaselines[relative];
     if (!baseline) throw new Error('identity target lacks reviewed baseline');
+    if (!target && baseline.before !== null) throw identityError('独立角色文件已被占用：' + relative, 'resource_name_conflict');
     Object.assign(item, baseline, { relative, characterId: target?.id || item.independentCharacterId, identityTarget: target?.id || null });
     item.leftContent = JSON.stringify({ schemaVersion: 1, ...(session.chapterScan ? preserveScanData(target?.card, item.importedCard) : item.importedCard), id: item.characterId }, null, 2);
     item.rightContent = item.before || '';
@@ -257,7 +263,7 @@ async function commitMerge(id, authority) {
       const after = item.resolution === 'right' ? item.before : item.resolvedContent;
       if (after !== null && item.relative.endsWith('.json')) {
         const object = JSON.parse(after);
-        if (item.type === 'character' && object.id !== item.characterId) throw new Error('resolved character identity must match reviewed target');
+        if (item.type === 'character' && after !== item.before && object.id !== item.characterId) throw new Error('resolved character identity must match reviewed target');
         if (item.relative === 'world/places.json' && !Array.isArray(object.places)) throw new Error('places must be an array');
       }
       if (after !== null && item.relative.endsWith('.jsonl')) for (const line of after.split('\n').filter(Boolean)) JSON.parse(line);
@@ -278,25 +284,44 @@ async function commitMerge(id, authority) {
       await checkSourceDependencies(session.novelDir, dependencies);
     }
     if (!run.commitDecision && !published) {
+      // Older pending sessions may have captured another card by basename, or
+      // missed a legacy card with the same normalized ID under a different name.
+      const characters = session.items.filter(item => item.type === 'character' && item.resolution !== 'right');
+      const verified = new Set();
+      if (characters.length) {
+        const current = await data.listCharacterSources(session.novelDir);
+        for (const item of characters) {
+          const owner = current.get(item.characterId)?.baseline;
+          const matches = item.before === null
+            ? !owner
+            : owner?.relative === item.relative && owner.beforeHash === item.beforeHash;
+          if (!matches) {
+            throw Object.assign(conflict(item.relative), { relative: item.relative });
+          }
+          if (owner) verified.add(item.relative);
+        }
+      }
       for (const item of session.items.filter(item => item.outlineMaster)) {
-        const relative = path.relative(session.novelDir, await require('../store/novelData').resolveOutlineMasterPath(session.novelDir)).replaceAll(path.sep, '/');
+        const relative = path.relative(session.novelDir, await data.resolveOutlineMasterPath(session.novelDir)).replaceAll(path.sep, '/');
         if (relative !== item.relative) throw Object.assign(new Error('审阅后总纲存储入口已变化，请重新审阅'), { code: 'stale_import_review', retryable: true });
       }
-      for (const item of plan.changes) if ((await snapshot(session.novelDir, item.relative)).beforeHash !== item.beforeHash) throw Object.assign(new Error(`审阅后资源已变化：${item.relative}`), { code: 'stale_import_review', retryable: true });
+      for (const item of plan.changes) {
+        if (!verified.has(item.relative) && (await snapshot(session.novelDir, item.relative)).beforeHash !== item.beforeHash) throw conflict(item.relative);
+      }
     }
     await authority.decide({ id, kind: 'merge', sessionId: id, novelId: authority.target.id, importId: authority.target.importId, targetDir: authority.target.root, plan });
     await save(session);
     const receipt = await commitPlan(session.novelDir, plan, () => save(session));
-    await require('../store/novelData').rebuildCharacterIndex(session.novelDir);
+    await data.rebuildCharacterIndex(session.novelDir);
     session.receipt = { ...receipt, novelId: session.novelId, stagingId: session.stagingId, targetDir: session.novelDir }; await save(session);
     return session.receipt;
   } catch (error) {
     if (error.code === 'stale_import_review' && !run.commitDecision) {
       delete session.plan;
       for (const item of session.items) {
-        const relative = item.outlineMaster ? path.relative(session.novelDir, await require('../store/novelData').resolveOutlineMasterPath(session.novelDir)).replaceAll(path.sep, '/') : item.relative;
+        const relative = item.outlineMaster ? path.relative(session.novelDir, await data.resolveOutlineMasterPath(session.novelDir)).replaceAll(path.sep, '/') : item.relative;
         const current = await snapshot(session.novelDir, relative);
-        if (relative !== item.relative || current.beforeHash !== item.beforeHash) Object.assign(item, current, { label: item.outlineMaster ? relative : item.label, rightContent: current.before || '', resolution: null, resolvedContent: null, status: 'pending' });
+        if (error.relative === relative || relative !== item.relative || current.beforeHash !== item.beforeHash) Object.assign(item, current, { label: item.outlineMaster ? relative : item.label, rightContent: current.before || '', resolution: null, resolvedContent: null, status: 'pending' });
       }
       await authority.stale(session, error);
     }
