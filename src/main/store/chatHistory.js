@@ -37,10 +37,14 @@ const threadMutationQueues = new Map();
 const branchMutationPendingCounts = new Map();
 let branchMutationGuard = null;
 
-async function enqueueThreadMutation(threadId, mutation) {
+async function enqueueThreadMutation(threadId, mutation, kind) {
   if (threadId == null || threadId === '') return null;
-  assertThreadId(threadId);
-  return enqueueMutation(threadId, mutation);
+  const file = threadPath(threadId);
+  return enqueueMutation(threadId, async () => {
+    // The guard may wait for work in another process. Do not hold its file lock.
+    if (kind && branchMutationGuard) await branchMutationGuard({ threadId, kind });
+    return withFileLock(file, mutation);
+  });
 }
 
 function enqueueMutation(key, mutation) {
@@ -64,10 +68,7 @@ function isBranchMutationPending(threadId) {
 function enqueueBranchMutation(threadId, kind, mutation) {
   if (threadId == null || threadId === '') return Promise.resolve(null);
   branchMutationPendingCounts.set(threadId, (branchMutationPendingCounts.get(threadId) || 0) + 1);
-  const pending = enqueueThreadMutation(threadId, async () => {
-    if (branchMutationGuard) await branchMutationGuard({ threadId, kind });
-    return mutation();
-  });
+  const pending = enqueueThreadMutation(threadId, mutation, kind);
   return pending.finally(() => {
     const next = Math.max(0, (branchMutationPendingCounts.get(threadId) || 1) - 1);
     if (next) branchMutationPendingCounts.set(threadId, next);
@@ -124,11 +125,6 @@ async function _writeIndex(index) {
   await writeJson(await checkedFile(indexPath()), index);
 }
 
-async function writeThread(threadId, thread) {
-  await checkedFile(indexPath());
-  await writeJson(await checkedFile(threadPath(threadId)), thread);
-}
-
 function withFileLock(file, action) {
   return enqueueMutation(file, async () => {
     await _ensureThreadsDir();
@@ -148,22 +144,21 @@ function indexEntry(thread) {
   return { id, title, novelId, createdAt, updatedAt };
 }
 
-function updateIndexEntry(thread) {
-  return withIndexLock(async index => {
-    const entry = index.threads.find(item => item?.id === thread.id);
-    if (entry) Object.assign(entry,indexEntry(thread));
-    else index.threads.push(indexEntry(thread));
-    await _writeIndex(index);
-  });
-}
-
-async function touchThreadIndex(thread) {
+// The caller holds this conversation's lock from read through commit.
+// Only the metadata update needs to serialize with other conversations.
+async function writeThread(threadId, thread) {
+  await checkedFile(indexPath());
+  await writeJson(await checkedFile(threadPath(threadId)), thread);
   try {
-    await updateIndexEntry(thread);
+    await withIndexLock(async index => {
+      const entry = index.threads.find(item => item?.id === threadId);
+      if (entry) Object.assign(entry, indexEntry(thread));
+      else index.threads.push(indexEntry(thread));
+      await _writeIndex(index);
+    });
   } catch (error) {
-    // The per-thread file is authoritative and has already committed. An
-    // ancillary list timestamp must not turn that commit into a failed request.
-    console.warn('[chatHistory] 对话已保存，列表更新时间更新失败:', error.code || error.message);
+    // Retrying an already committed append or create could duplicate it.
+    console.warn('[chatHistory] 对话已保存，列表更新时间更新失败:', error?.code || error?.message);
   }
 }
 
@@ -194,8 +189,8 @@ function subscribe(listener) {
 
 // ---------- thread CRUD ----------
 
-async function listThreads(novelId) {
-  let threads = await withIndexLock(async index => {
+function listIndexEntries() {
+  return withIndexLock(async index => {
     const files = new Set((await fs.readdir(threadsDir(), { withFileTypes: true }))
       .filter(file => file.isFile() && file.name.endsWith('.json'))
       .map(file => file.name.slice(0, -5)).filter(validThreadId));
@@ -214,10 +209,18 @@ async function listThreads(novelId) {
     if (changed) await _writeIndex({ ...index, threads:entries });
     return entries;
   });
+}
+
+function newestFirst(a, b) {
+  return new Date(b.updatedAt) - new Date(a.updatedAt);
+}
+
+async function listThreads(novelId) {
+  let threads = await listIndexEntries();
   if (novelId !== undefined) {
     threads = threads.filter((t) => t.novelId === novelId || (!t.novelId && !novelId));
   }
-  return threads.sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+  return threads.sort(newestFirst);
 }
 
 async function createThread({ title, novelId, maxBytes } = {}) {
@@ -238,11 +241,8 @@ async function createThread({ title, novelId, maxBytes } = {}) {
     currentNodeId: null,
     codexBinding: null,
   };
-  await withIndexLock(async index => {
-    await writeThread(threadId, thread);
-    index.threads.push(indexEntry(thread));
-    await _writeIndex(index);
-  });
+  await _readIndex(); // Refuse to create in an already malformed index.
+  await enqueueThreadMutation(threadId, () => writeThread(threadId, thread));
   _emitChange({ type: 'create', threadId, thread });
   return thread;
 }
@@ -280,11 +280,11 @@ async function deleteThread(threadId, beforeDelete) {
 
 async function deleteThreadFile(threadId, chooseDelete) {
   const result = await withIndexLock(async index => {
-    const decision = chooseDelete ? await chooseDelete() : 'delete';
-    if (decision !== 'delete') return { decision };
-    // Recheck after any asynchronous archive callback or quota decision.
+    // Recheck after any asynchronous archive callback or quota guard.
     const thread = await getThread(threadId);
     if (!thread) return { decision: 'skip' };
+    const decision = chooseDelete ? await chooseDelete(thread) : 'delete';
+    if (decision !== 'delete') return { decision };
     try { await fs.unlink(threadPath(threadId)); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
     index.threads = index.threads.filter(item => item?.id !== threadId);
@@ -304,7 +304,6 @@ async function renameThread(threadId, title) {
     thread.title = title || thread.title;
     thread.updatedAt = new Date().toISOString();
     await writeThread(threadId, thread);
-    await updateIndexEntry(thread);
     _emitChange({ type: 'rename', threadId, thread });
     return thread;
   });
@@ -349,7 +348,6 @@ async function appendMessage(threadId, message) {
     tree.rememberPath(thread);
     thread.updatedAt = new Date().toISOString();
     await writeThread(threadId, thread);
-    await updateIndexEntry(thread);
     _emitChange({ type: 'append', threadId, message, thread });
     return thread;
   });
@@ -380,7 +378,6 @@ async function ensureRuntimeMessage(threadId, message, parentId) {
     tree.rememberPath(thread);
     thread.updatedAt = new Date().toISOString();
     await writeThread(threadId, thread);
-    await updateIndexEntry(thread);
     _emitChange({ type: 'append', threadId, message: stored, thread });
     return thread;
   });
@@ -457,7 +454,6 @@ async function saveRunMessage(threadId, message) {
     thread.updatedAt = new Date().toISOString();
     await writeThread(threadId, thread);
     _emitChange({ type: 'runtime-checkpoint', threadId, message, thread });
-    await touchThreadIndex(thread);
     return thread;
   });
 }
@@ -480,7 +476,6 @@ async function editMessage(threadId, messageId, newText, options = {}) {
     // rather than resuming a native thread that still contains the old reply.
     tree.changed(thread);
     await writeThread(threadId, thread);
-    await touchThreadIndex(thread);
     _emitChange({ type: 'edit', threadId, messageId, thread });
     return thread;
   });
@@ -530,7 +525,6 @@ async function mutateTree(threadId, kind, options, mutation) {
     mutation(thread);
     tree.changed(thread);
     await writeThread(threadId, thread);
-    await touchThreadIndex(thread);
     _emitChange({ type: kind, threadId, thread });
     return tree.view(thread);
   });
@@ -625,7 +619,6 @@ async function prepareGeneration(threadId, payload) {
     thread.generationRequests ||= {};
     thread.generationRequests[requestKey] = { signature, userMessageId: user.id, revision: thread.revision };
     await writeThread(threadId, thread);
-    await touchThreadIndex(thread);
     _emitChange({ type: 'prepare-generation', threadId, thread });
     return user;
   });
@@ -638,7 +631,6 @@ async function updateThreadNovelId(threadId, novelId) {
   thread.novelId = novelId || null;
   thread.updatedAt = new Date().toISOString();
   await writeThread(threadId, thread);
-  await updateIndexEntry(thread);
   _emitChange({ type: 'move', threadId, novelId: thread.novelId, thread });
   return thread;
   });
@@ -670,9 +662,10 @@ async function _getStorageTotalBytes(verified) {
     try { stat = await fs.lstat(path.join(dir, name)); }
     catch (error) { if (error.code === 'ENOENT') continue; throw error; }
     if (!stat.isFile() || stat.nlink !== 1) continue;
-    if (verified && name !== INDEX_FILE && verified.get(id) !== stat.ctimeMs) {
-      if (!await readCandidate(id)) continue;
-      verified.set(id, stat.ctimeMs);
+    if (verified && name !== INDEX_FILE && verified.get(id)?.ctimeMs !== stat.ctimeMs) {
+      const thread = await readCandidate(id);
+      if (!thread) { verified.delete(id); continue; }
+      verified.set(id, { id, updatedAt: thread.updatedAt, ctimeMs: stat.ctimeMs });
     }
     totalBytes += stat.size;
   }
@@ -688,7 +681,7 @@ async function enforceQuota(maxBytes) {
   if (!maxBytes || maxBytes <= 0) return { deleted: 0 };
   return withFileLock(path.join(threadsDir(), 'quota'), async () => {
     // Reconcile the index before measuring: reconstruction can change its size.
-    const threads = await listThreads();
+    const threads = await listIndexEntries();
     // Keep normal list and under-limit checks cheap. Only a real overflow
     // requires validating bodies, once per unchanged file in this cleanup.
     if (getQuotaTarget(maxBytes, await _getStorageTotalBytes()) === null) return { deleted: 0 };
@@ -697,21 +690,21 @@ async function enforceQuota(maxBytes) {
     if (targetBytes === null) return { deleted: 0 };
 
     let deleted = 0;
-    // Oldest first (listThreads returns newest first, so reverse)
-    for (const t of [...threads].reverse()) {
-      if (!verified.has(t.id)) continue;
+    // Use body timestamps, retaining reverse index order for equal times.
+    const candidates = threads.map(t => verified.get(t.id)).filter(Boolean).sort(newestFirst).reverse();
+    for (const t of candidates) {
       let mutationStarted = false;
       const continueDeleting = await enqueueBranchMutation(t.id, 'quota', async () => {
         mutationStarted = true;
         const p = threadPath(t.id);
         let decision;
         try {
-          decision = await deleteThreadFile(t.id, async () => {
-            try { await fs.lstat(p); }
-            catch { return 'skip'; }
-            // Measure while holding the index lock so completed creates, deletes,
-            // and other index-committed mutations are included in this decision.
-            return await _getStorageTotalBytes(verified) > targetBytes ? 'delete' : 'stop';
+          decision = await deleteThreadFile(t.id, async thread => {
+            const total = await _getStorageTotalBytes(verified);
+            if (total <= targetBytes) return 'stop';
+            // A new commit while the guard was running is not this candidate.
+            if (verified.get(t.id) !== t || thread.updatedAt !== t.updatedAt) return 'skip';
+            return 'delete';
           });
         } catch (error) {
           try {

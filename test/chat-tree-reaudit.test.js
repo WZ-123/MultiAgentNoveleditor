@@ -134,6 +134,127 @@ async function main() {
       finally { history.setBranchMutationGuard(null); }
       assert.equal(await fs.readFile(file, 'utf8'), wrong);
     });
+    const quotaPair = async () => {
+      const pair = [];
+      for (const id of ['a', 'b']) {
+        const thread = await history.createThread({ title: id });
+        await history.appendMessage(thread.id, { id, role: 'user', text: id.repeat(7200) });
+        pair.push(thread.id);
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      return pair;
+    };
+    await storageCase('binding update protects the newest thread and keeps the visible list current', async () => {
+      const [a, b] = await quotaPair();
+      await history.updateCodexBinding(a, { threadId: 'newest' });
+      assert.ok((await history.getThread(a)).updatedAt > (await history.getThread(b)).updatedAt);
+      const listed = (await history.listThreads()).map(item => item.id);
+      const limit = (await history.getStorageStats()).totalBytes - 1;
+      assert.deepEqual(await history.enforceQuota(limit), { deleted: 1 });
+      assert.ok(await history.getThread(a), 'quota removed the most recently bound conversation');
+      assert.equal(await history.getThread(b), null);
+      assert.deepEqual(listed, [a, b]);
+      assert.deepEqual(await history.enforceQuota(limit), { deleted: 0 });
+    });
+    await storageCase('cleanup uses body times even with a stale index and retains reverse index order on ties', async (dir, index) => {
+      const [a, b] = await quotaPair();
+      const stale = JSON.parse(await fs.readFile(index, 'utf8'));
+      stale.threads[0].updatedAt = '2099-01-01T00:00:00.000Z';
+      await fs.writeFile(index, JSON.stringify(stale));
+      const cleanup = async () => history.enforceQuota((await history.getStorageStats()).totalBytes - 1);
+      assert.deepEqual(await cleanup(), { deleted: 1 });
+      assert.equal(await history.getThread(a), null);
+      const second = await history.createThread();
+      const sameTime = await history.getThread(b);
+      await fs.writeFile(path.join(dir, second.id + '.json'), JSON.stringify({ ...sameTime, id: second.id }));
+      const rows = JSON.parse(await fs.readFile(index, 'utf8'));
+      rows.threads[0].updatedAt = '2000-01-01T00:00:00.000Z';
+      await fs.writeFile(index, JSON.stringify(rows));
+      assert.deepEqual(await cleanup(), { deleted: 1 });
+      assert.deepEqual(await history.getThread(b), sameTime);
+    });
+    await storageCase('another process can update the quota candidate while its guard is pending', async () => {
+      const [a, b] = await quotaPair();
+      let updated = false;
+      history.setBranchMutationGuard(async ({ threadId, kind }) => {
+        if (threadId !== a || kind !== 'quota') return;
+        const child = require('node:child_process').spawnSync(process.execPath, ['-e',
+          "require('./src/main/store/chatHistory').updateCodexBinding(process.argv[1], { threadId: 'recent' })", a],
+        { cwd: path.resolve(__dirname, '..'), encoding: 'utf8', timeout: 5000 });
+        updated = child.status === 0;
+      });
+      try {
+        assert.deepEqual(await history.enforceQuota((await history.getStorageStats()).totalBytes - 1), { deleted: 1 });
+        assert.equal(updated, true);
+        assert.equal((await history.getThread(a))?.codexBinding?.threadId, 'recent');
+        assert.equal(await history.getThread(b), null);
+      } finally { history.setBranchMutationGuard(null); }
+    });
+    await storageCase('a queued rename reads after a concurrent deletion and cannot resurrect an old body', async dir => {
+      const thread = await history.createThread();
+      const lock = require('proper-lockfile');
+      const acquire = lock.lock;
+      let deleted = false;
+      lock.lock = async (file, ...args) => {
+        if (!deleted && file === path.join(dir, thread.id + '.json')) {
+          const result = require('node:child_process').spawnSync(process.execPath, ['-e',
+            "require('./src/main/store/chatHistory').deleteThread(process.argv[1])", thread.id],
+          { cwd: path.resolve(__dirname, '..'), timeout: 5000 });
+          assert.equal(result.status, 0);
+          deleted = true;
+        }
+        return acquire(file, ...args);
+      };
+      try { assert.equal(await history.renameThread(thread.id, 'stale'), null); }
+      finally { lock.lock = acquire; }
+      assert.equal(deleted, true);
+      assert.equal(await history.getThread(thread.id), null);
+      assert.deepEqual(await history.listThreads(), []);
+    });
+    await storageCase('four independent processes append without overwriting messages', async () => {
+      const thread = await history.createThread();
+      const run = require('node:util').promisify(require('node:child_process').execFile);
+      await Promise.all(['a', 'b', 'c', 'd'].map(prefix => run(process.execPath, ['-e', `
+        const history = require('./src/main/store/chatHistory');
+        const [thread, prefix] = process.argv.slice(1);
+        (async () => {
+          for (let i = 0; i < 4; i++) await history.appendMessage(thread, { id: prefix + i, role: 'user', text: prefix });
+        })();
+      `, thread.id, prefix], { cwd: path.resolve(__dirname, '..'), timeout: 15000 })));
+      const stored = await history.getThread(thread.id);
+      assert.equal(new Set(stored.messages.map(message => message.id)).size, 16);
+      assert.equal(history.getBranch(stored).length, 16);
+      assert.equal((await history.listThreads())[0].updatedAt, stored.updatedAt);
+    });
+    await storageCase('durable appends and creates survive index failure without caller retries', async () => {
+      const tx = require('../src/main/store/projectTransactions');
+      const original = tx.writeFile;
+      const saved = await history.createThread();
+      let created;
+      tx.writeFile = async (file, ...args) => {
+        if (path.basename(file) === 'index.json') throw new Error('fixture index failure');
+        return original(file, ...args);
+      };
+      try {
+        const result = await history.appendMessage(saved.id, { role: 'user', id: 'once', text: '一次' });
+        assert.equal(result.messages.length, 1);
+        created = await history.createThread();
+      } finally { tx.writeFile = original; }
+      assert.equal((await history.getThread(saved.id)).messages.length, 1);
+      assert.deepEqual(await history.getThread(created.id), created);
+      assert.equal((await history.listThreads()).length, 2);
+    });
+    await storageCase('host submission and revert keep index timestamps in sync', async () => {
+      const thread = await history.createThread();
+      const checkTime = async () => {
+        const saved = await history.getThread(thread.id);
+        assert.equal((await history.listThreads())[0].updatedAt, saved.updatedAt);
+      };
+      await history.ensureUserMessage(thread.id, null, { id: 'submitted', text: '原文' });
+      await checkTime();
+      await history.revertToNode(thread.id, 'submitted');
+      await checkTime();
+    });
     await check('concurrent creates retain every conversation and old missing index rows recover', async () => {
       const novelId = 'concurrent-project';
       const created = await Promise.all(Array.from({length:12}, (_, i) => history.createThread({novelId,title:'并行对话'+i})));
