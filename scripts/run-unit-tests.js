@@ -119,6 +119,7 @@ const tests = [
   'test/candidate-delivery.test.js',
   'test/chat-chain-lan.test.js',
   'test/model-metadata.test.js',
+  'test/model-config-v3-migration.test.js',
   'test/model-config-v6.test.js',
   'test/provider-presets.test.js',
   'test/credential-rotation-consistency.test.js',
