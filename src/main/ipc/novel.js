@@ -20,14 +20,6 @@ const enrichmentRuns = new Map();
 function notifyChapterChanged(name, action, title, novelId) {
   if (!name && action !== 'structure-deleted') return;
   const payload = { name, action, title: title || null, ...(novelId ? { novelId } : {}) };
-  try {
-    const { webContents } = require('electron');
-    for (const wc of webContents.getAllWebContents()) {
-      try { wc.send('mana:chapter:changed', payload); } catch {}
-    }
-  } catch {
-    // ignore renderer sync failures
-  }
   clientEvents.emit('mana:chapter:changed', payload);
 }
 
@@ -51,16 +43,6 @@ function notifyActiveNovelChanged(entry, action) {
     action: action || 'updated',
     entry: entry || null,
   };
-  try {
-    const { webContents } = require('electron');
-    for (const wc of webContents.getAllWebContents()) {
-      try {
-        wc.send('mana:novel:activeChanged', payload);
-      } catch {}
-    }
-  } catch {
-    // ignore renderer sync failures
-  }
   clientEvents.emit('mana:novel:activeChanged', payload);
 }
 
@@ -422,9 +404,6 @@ function registerNovelIpc() {
     const np = await novelsStore.pathsFor(id);
     const notify = (state) => {
       const payload = { novelId: id, ...state };
-      for (const wc of require('electron').webContents.getAllWebContents()) {
-        try { wc.send('mana:novel:styleRegeneration', payload); } catch {}
-      }
       clientEvents.emit('mana:novel:styleRegeneration', payload);
     };
     notify({ state: 'running' });

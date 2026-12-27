@@ -141,19 +141,7 @@ function _emitChange(event) {
     title: event.thread?.title || event.title || null,
     updatedAt: event.thread?.updatedAt || event.updatedAt || new Date().toISOString(),
   };
-  try {
-    clientEvents.emit('chatHistory:changed', payload);
-  } catch {
-    // Non-critical: local store subscribers still run below.
-  }
-  try {
-    const { webContents } = require('electron');
-    for (const wc of webContents.getAllWebContents()) {
-      try { wc.send('chatHistory:changed', payload); } catch {}
-    }
-  } catch {
-    // Non-Electron tests can still use local subscribers.
-  }
+  clientEvents.emit('chatHistory:changed', payload);
   for (const listener of changeListeners) {
     try {
       listener(event);
