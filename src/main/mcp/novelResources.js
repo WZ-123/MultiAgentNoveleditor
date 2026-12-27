@@ -234,7 +234,7 @@ async function writeResource(entry, resourceRef, content) {
     try { const snapshot = await novelData.readChapterWithMeta(entry.dir, parsed.key); meta = snapshot.metadata || {}; before = snapshot.content || ''; } catch (error) { if (error?.code !== 'ENOENT') throw error; }
     await novelData.writeChapterWithMeta(entry.dir, parsed.key, value, meta, { baseContent: before });
   } else if (parsed.kind === 'character') await novelData.writeCharacter(entry.dir, JSON.parse(value));
-  else if (parsed.kind === 'character-memory') await novelData.writeCharacterMemory(entry.dir, JSON.parse(value));
+  else if (parsed.kind === 'character-memory') await novelData.writeCharacterMemory(entry.dir, JSON.parse(value), parsed.key);
   else if (parsed.kind === 'asset') await novelData.upsertAsset(entry.dir, JSON.parse(value));
   else if (parsed.kind === 'timeline') await novelData.replaceTimeline(entry.dir, JSON.parse(value));
   else if (parsed.kind === 'timeline-event') {
@@ -278,8 +278,7 @@ async function readResource(entry, resourceRef) {
   }
   else if (parsed.kind === 'chapter-summary') value = await fsp.readFile(path.join(novelPaths(entry.dir).summaries, `${parsed.key}.md`), 'utf8');
   else if (parsed.kind === 'character') value = await novelData.readCharacter(entry.dir, parsed.key);
-  else if (parsed.kind === 'character-memory') value = await novelData.characterMemoryExists(entry.dir, parsed.key)
-    ? await novelData.readCharacterMemory(entry.dir, parsed.key) : null;
+  else if (parsed.kind === 'character-memory') value = await novelData.readStoredCharacterMemory(entry.dir, parsed.key);
   else if (parsed.kind === 'asset') value = await novelData.readAsset(entry.dir, parsed.key);
   else if (parsed.kind === 'timeline') value = await novelData.readTimelineStrict(entry.dir);
   else if (parsed.kind === 'timeline-event') value = await novelData.readTimelineEvent(entry.dir, parsed.key);

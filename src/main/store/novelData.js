@@ -6,7 +6,6 @@
  */
 
 const path = require('node:path');
-const { createHash } = require('node:crypto');
 const fs = require('node:fs').promises;
 const { assertEntityId, entityFileName, safeEntityPath, assertContainedFile } = require('./entityIdentity');
 const fastGlob = require('fast-glob');
@@ -347,28 +346,36 @@ async function deleteCharacter(novelDir, id) {
   });
 }
 
-function characterMemoryPath(novelDir, characterId) {
-  const np = novelPaths(novelDir);
-  const id = _cleanStr(characterId);
-  if (!id || id.includes('..') || /[\\/\0]/u.test(id)) throw new Error('characterMemory.characterId invalid');
-  // A separate namespace avoids collisions with legacy lossy filenames and cards.
-  return path.join(np.characters, '.memories', `${createHash('sha256').update(id).digest('hex')}.json`);
-}
-
-async function storedCharacterMemory(novelDir, characterId) {
-  const id = _cleanStr(characterId);
-  const missing = Symbol('missing memory');
-  const memory = await readJson(characterMemoryPath(novelDir, id), missing);
-  if (memory !== missing) {
-    normalizeCharacterMemory(memory, id);
-    if (memory.characterId !== id) throw new Error(`角色记忆身份不匹配：${id}`);
-    return memory;
+async function resolveCharacterMemory(novelDir, characterId, { deleting = false } = {}) {
+  const id = assertEntityId(typeof characterId === 'string' ? characterId : _cleanStr(characterId));
+  const { characters } = novelPaths(novelDir);
+  const file = path.join(characters, '.memories', contentHashExact(id) + '.json');
+  const legacy = path.join(characters, id.replace(/[^\w.\-\u4e00-\u9fff]/gu, '_') + '.memory.json');
+  const files = [];
+  let memory = null;
+  for (const target of [file, legacy]) {
+    let value;
+    try {
+      await assertContainedFile(novelDir, path.dirname(target));
+      const info = await fs.lstat(target);
+      if (!info.isFile() || info.nlink > 1) throw identityError('character memory must be a regular file without links');
+      const bytes = await fs.readFile(target);
+      value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    } catch (error) {
+      if (error.code === 'ENOENT') continue;
+      // The hashed filename supports IDs too long for the old on-disk format.
+      if (target === legacy && error.code === 'ENAMETOOLONG') continue;
+      throw error;
+    }
+    if (!_isPlainObject(value) || typeof value.characterId !== 'string' || !value.characterId) throw new Error('characterMemory.characterId required');
+    // Multiple IDs can map to the same legacy filename. Only its exact owner may use it.
+    if (target === legacy && value.characterId !== id) continue;
+    const normalized = normalizeCharacterMemory(value, id);
+    memory ??= normalized;
+    files.push(target);
+    if (!deleting) break;
   }
-  const legacy = path.join(novelPaths(novelDir).characters, `${id.replace(/[^\w.\-\u4e00-\u9fff]/gu, '_')}.memory.json`);
-  const previous = await readJson(legacy, missing);
-  if (previous !== missing && !_isPlainObject(previous)) throw new Error('legacy characterMemory must be an object');
-  // Never borrow another character's legacy file, even if the sanitized IDs collide.
-  return previous?.characterId === id ? previous : null;
+  return { id, file, memory, files };
 }
 
 function normalizeCharacterMemory(memory, characterId) {
@@ -385,20 +392,21 @@ function normalizeCharacterMemory(memory, characterId) {
   return next;
 }
 
+async function readStoredCharacterMemory(novelDir, characterId) {
+  return (await resolveCharacterMemory(novelDir, characterId)).memory;
+}
+
 async function readCharacterMemory(novelDir, characterId) {
-  const memory = await storedCharacterMemory(novelDir, characterId);
-  return memory == null ? emptyCharacterMemory(_cleanStr(characterId)) : normalizeCharacterMemory(memory, characterId);
+  return await readStoredCharacterMemory(novelDir, characterId) ?? emptyCharacterMemory(_cleanStr(characterId));
 }
 
 async function characterMemoryExists(novelDir, characterId) {
-  return !!(await storedCharacterMemory(novelDir, characterId));
+  return !!(await readStoredCharacterMemory(novelDir, characterId));
 }
 
 async function deleteCharacterMemory(novelDir, characterId) {
-  await deleteFile(characterMemoryPath(novelDir, characterId));
-  const id = _cleanStr(characterId);
-  const legacy = path.join(novelPaths(novelDir).characters, `${id.replace(/[^\w.\-\u4e00-\u9fff]/gu, '_')}.memory.json`);
-  if ((await readJson(legacy, null))?.characterId === id) await deleteFile(legacy);
+  const { files } = await resolveCharacterMemory(novelDir, characterId, { deleting: true });
+  for (const file of files) await deleteFile(file);
 }
 
 function mergeMemoryArray(existing, incoming, keyPrefix) {
@@ -416,22 +424,26 @@ function mergeMemoryArray(existing, incoming, keyPrefix) {
   return out;
 }
 
-async function writeCharacterMemory(novelDir, memory) {
-  const normalized = normalizeCharacterMemory(memory, memory?.characterId);
-  if (!normalized.characterId) throw new Error('characterMemory.characterId required');
-  await writeJson(characterMemoryPath(novelDir, normalized.characterId), normalized);
+async function saveCharacterMemory({ id, file }, memory) {
+  const normalized = normalizeCharacterMemory(memory, id);
+  await writeJson(file, normalized);
   return normalized;
 }
 
+async function writeCharacterMemory(novelDir, memory, characterId = memory?.characterId) {
+  if (!memory?.characterId) throw new Error('characterMemory.characterId required');
+  return saveCharacterMemory(await resolveCharacterMemory(novelDir, characterId), memory);
+}
+
 async function patchCharacterMemory(novelDir, characterId, patch = {}) {
-  normalizeCharacterMemory(patch, characterId); // Validate before any append or write.
-  const current = await readCharacterMemory(novelDir, characterId);
-  const next = { ...current, ...(patch && typeof patch === 'object' ? patch : {}) };
-  next.characterId = current.characterId || _cleanStr(characterId);
+  normalizeCharacterMemory(patch, characterId);
+  const resolved = await resolveCharacterMemory(novelDir, characterId);
+  const current = resolved.memory ?? emptyCharacterMemory(resolved.id);
+  const next = { ...current, ...patch };
   for (const key of CHARACTER_MEMORY_CATEGORIES) {
-    next[key] = mergeMemoryArray(current[key], patch?.[key], key);
+    next[key] = mergeMemoryArray(current[key], patch[key], key);
   }
-  return writeCharacterMemory(novelDir, next);
+  return saveCharacterMemory(resolved, next);
 }
 
 // ---------------- Assets ----------------
@@ -2652,7 +2664,7 @@ module.exports = {
   normalizeCharacter,
   listCharacters, readCharacter, writeCharacter, patchCharacter, deleteCharacter,
   rebuildCharacterIndex, readCharacterIndex, listCharacterIndex,
-  readCharacterMemory, writeCharacterMemory, patchCharacterMemory, normalizeCharacterMemory,
+  readStoredCharacterMemory, readCharacterMemory, writeCharacterMemory, patchCharacterMemory, normalizeCharacterMemory,
   characterMemoryExists, deleteCharacterMemory,
   // assets
   normalizeAsset, listAssets, readAsset, upsertAsset, deleteAsset, grantAsset, revokeAsset, applyAssetPatch, auditAssets,

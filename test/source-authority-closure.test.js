@@ -10,7 +10,7 @@ async function main() {
   const novels = require('../src/main/store/novels');
   const { parseFrontmatter, serializeFrontmatter } = require('../src/main/store/frontmatter');
   const { canonicalCandidate, prepareChanges } = require('../src/main/mcp/mutationService');
-  const { readResource } = require('../src/main/mcp/novelResources');
+  const { readResource, writeResource, deleteResource } = require('../src/main/mcp/novelResources');
   const legacy = require('../src/main/store/legacyMigration');
   let count = 0;
   async function test(name, fn) { await fn(); count++; console.log('PASS source-authority ' + name); }
@@ -45,6 +45,98 @@ async function main() {
       assert.deepEqual((await data.readCharacterMemory(a.dir,'absent')).factsKnown,[]);
       const badFile=path.join(a.dir,'characters','.memories',require('node:crypto').createHash('sha256').update('bad').digest('hex')+'.json'); await fs.mkdir(path.dirname(badFile),{recursive:true});
       for(const malformed of [null,false,{characterId:'bad',factsKnown:'旧事实'}]) { await fs.writeFile(badFile,JSON.stringify(malformed));await assert.rejects(data.readCharacterMemory(a.dir,'bad')); }
+    });
+    const memoryFile = id => path.join(a.dir, 'characters', '.memories', require('../src/main/store/resourceIdentity').contentHashExact(id) + '.json');
+    await test('memory read, replacement, patch and deletion agree on the stored identity and shape', async () => {
+      const id = 'owner', ref = 'character-memory:' + id;
+      const file = memoryFile(id);
+      const own = { characterId: id, factsKnown: [{ id: 'owned' }] };
+      const other = { characterId: 'other', factsKnown: [{ id: 'unrelated' }] };
+      await data.writeCharacterMemory(a.dir, own);
+      await data.writeCharacterMemory(a.dir, other);
+      const original = await fs.readFile(file);
+      const unrelated = await fs.readFile(memoryFile('other'));
+      const invalidUtf8 = Buffer.concat([Buffer.from('{"characterId":"owner","note":"'), Buffer.of(255), Buffer.from('"}')]);
+      for (const value of [JSON.stringify(other), '{}', 'null', '{', invalidUtf8, JSON.stringify({ characterId: id, factsKnown: 1 })]) {
+        await fs.writeFile(file, value);
+        for (const operation of [
+          () => readResource(a, ref), () => data.characterMemoryExists(a.dir, id),
+          () => data.writeCharacterMemory(a.dir, own), () => data.patchCharacterMemory(a.dir, id, {}),
+          () => deleteResource(a, ref),
+        ]) {
+          await assert.rejects(operation);
+          assert.deepEqual(await fs.readFile(file), Buffer.from(value));
+        }
+      }
+      await fs.writeFile(file, original);
+      for (const body of [{}, { ...other, factsKnown: [] }]) {
+        await assert.rejects(writeResource(a, ref, body));
+        assert.deepEqual(await fs.readFile(file), original);
+        assert.deepEqual(await fs.readFile(memoryFile('other')), unrelated);
+      }
+    });
+    await test('MCP memory reads use one snapshot when the file disappears', async () => {
+      const id = 'single', ref = 'character-memory:' + id;
+      const file = memoryFile(id);
+      await data.writeCharacterMemory(a.dir, { characterId: id, factsKnown: [{ id: 'seen' }] });
+      const read = fs.readFile;
+      let reads = 0;
+      fs.readFile = async (target, ...args) => {
+        if (target !== file) return read(target, ...args);
+        reads++;
+        const value = await read(target, ...args);
+        await fs.unlink(file);
+        return value;
+      };
+      try {
+        assert.deepEqual(JSON.parse((await readResource(a, ref)).content).factsKnown, [{ id: 'seen' }]);
+        assert.equal(reads, 1);
+      } finally { fs.readFile = read; }
+      await assert.rejects(readResource(a, ref), error => error.details?.reason === 'resource_not_found');
+      assert.deepEqual((await data.readCharacterMemory(a.dir, id)).factsKnown, []);
+    });
+    await test('legacy memory deletion checks both copies first and project rollback restores both', async () => {
+      const id = 'prior+id', ref = 'character-memory:' + id;
+      const file = memoryFile(id);
+      const legacy = path.join(a.dir, 'characters', 'prior_id.memory.json');
+      const old = JSON.stringify({ characterId: id, factsKnown: [{ id: 'first' }], extended: 7 });
+      await fs.writeFile(legacy, old);
+      const updated = await data.patchCharacterMemory(a.dir, id, { factsKnown: [{ id: 'second' }] });
+      assert.deepEqual(updated.factsKnown.map(item => item.id), ['first', 'second']);
+      assert.equal(updated.extended, 7);
+      assert.equal(await fs.readFile(legacy, 'utf8'), old);
+      const current = await fs.readFile(file);
+      await fs.writeFile(legacy, JSON.stringify({ characterId: id, factsKnown: false }));
+      await assert.rejects(deleteResource(a, ref));
+      assert.deepEqual(await fs.readFile(file), current);
+      await fs.writeFile(legacy, old);
+      await assert.rejects(require('../src/main/store/projectTransactions').transaction(a.dir, async () => {
+        await deleteResource(a, ref);
+        for (const target of [file, legacy]) await assert.rejects(fs.stat(target), { code: 'ENOENT' });
+        throw new Error('fixture abort');
+      }), /fixture abort/);
+      assert.deepEqual(await fs.readFile(file), current);
+      assert.equal(await fs.readFile(legacy, 'utf8'), old);
+      await deleteResource(a, ref);
+      for (const target of [file, legacy]) await assert.rejects(fs.stat(target), { code: 'ENOENT' });
+    });
+    await test('canonical and old memory links cannot supply or redirect a record', async () => {
+      const id = 'linked';
+      const outside = path.join(root, 'outside.json');
+      const value = JSON.stringify({ characterId: id, factsKnown: [{ id: 'external' }] });
+      await fs.writeFile(outside, value);
+      for (const link of [memoryFile(id), path.join(a.dir, 'characters', id + '.memory.json')]) {
+        for (const makeLink of [fs.symlink, fs.link]) {
+          await makeLink(outside, link);
+          try {
+            await assert.rejects(data.readCharacterMemory(a.dir, id), /link/);
+            await assert.rejects(data.writeCharacterMemory(a.dir, { characterId: id }), /link/);
+            await assert.rejects(data.deleteCharacterMemory(a.dir, id), /link/);
+            assert.equal((await fs.stat(link)).ino, (await fs.stat(outside)).ino);
+            assert.equal(await fs.readFile(outside, 'utf8'), value);
+          } finally { await fs.unlink(link); }
+        }
+      }
     });
     await test('ordinary Markdown and unsupported YAML preserve all bytes; recognized metadata roundtrips scalar types', async () => {
       for(const text of ['---\n这是一封必须保留的信。\n---\n后续正文。','---\nnote: 信件内容\n---\n后续正文。','引文\n---\ntitle: 内嵌\n---\n正文','---\ntitle: 有标题\n嵌入文档\n---\n正文','---\ntitle: X\nlist: [a,b]\n---\n正文']) {
