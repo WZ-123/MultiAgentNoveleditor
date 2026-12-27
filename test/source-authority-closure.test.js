@@ -264,6 +264,50 @@ async function main() {
       const changed=await evaluateTaskResult(run,true);assert.equal(changed.goalVerified,false);assert.equal(changed.contentReview.ending.status,'stale');
       const unattested=await assessReview(a,{...run,text:'```json\n'+JSON.stringify(report)+'\n```'});assert.equal(unattested.ending.status,'required_not_evaluated');
     });
+    await test('metadata rejects linked files and invalid UTF-8 before reading, saving or deleting', async () => {
+      const entry = await novels.createNovel({ title: '登记原书', dir: path.join(root, 'guarded-meta') });
+      const file = path.join(entry.dir, 'novel.json');
+      const name = 'chapter-001.md';
+      await data.writeChapterWithMeta(entry.dir, name, '原稿', { volume: 1, section: 1 });
+      const structure = { version: 2, volumes: [
+        { id: 'v1', name: '卷一', sections: [{ id: 's1', name: '节一', chapterFiles: [name] }] },
+      ] };
+      const request = { commandId: 'guarded-delete', confirmed: true, volumeId: 'v1', chapterFiles: [name], baseStructure: structure };
+      const foreign = path.join(root, 'foreign.json');
+      const bytes = Buffer.from(JSON.stringify({
+        id: entry.id, title: '同编号外书', annotation: '!', chapterNaming: { rule: '外部{n}' }, structure,
+      }));
+      await fs.writeFile(foreign, bytes);
+      const broken = Buffer.from(bytes);
+      broken[broken.indexOf('!')] = 0xff;
+      for (const makeLink of [fs.symlink, fs.link, null]) {
+        await fs.unlink(file);
+        if (makeLink) await makeLink(foreign, file);
+        else await fs.writeFile(file, broken);
+        const code = makeLink ? 'invalid_resource_name' : 'invalid_utf8';
+        for (const operation of [
+          () => novels.readNovelMetadata(entry.dir, { expectedId: entry.id }),
+          () => novels.openNovel(entry.id),
+          () => novels.importExistingNovel(entry.dir),
+          () => readResource(entry, 'novel:meta'),
+          () => data.readChapterNaming(entry.dir),
+          () => novels.saveNovelMeta(entry.id, { title: '禁止保存' }),
+          () => writeResource(entry, 'novel:meta', { id: entry.id, title: '禁止写入' }),
+          () => data.deleteStructure(entry.dir, request),
+        ]) await assert.rejects(operation(), { code });
+        assert.deepEqual(await fs.readFile(file), makeLink ? bytes : broken);
+        assert.deepEqual(await fs.readFile(foreign), bytes);
+        assert.equal(await data.readChapter(entry.dir, name), '原稿');
+        assert.equal((await novels.listNovels()).find(row => row.id === entry.id).title, entry.title);
+      }
+      // Directory-only callers historically read configuration without a registered ID.
+      const chapterNaming = { rule: '旧稿{n}', separator: '-' };
+      await fs.writeFile(file, JSON.stringify({ chapterNaming, structure, extra: '保留' }));
+      assert.deepEqual(await data.readChapterNaming(entry.dir), chapterNaming);
+      await assert.rejects(novels.openNovel(entry.id), { code: 'recovery_required' });
+      await data.deleteStructure(entry.dir, request);
+      assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).extra, '保留');
+    });
     await test('registered public entry points reject swapped identities without changing bytes and can recover', async () => {
       const first=await novels.createNovel({title:'身份甲',dir:path.join(root,'identity-a')});
       const second=await novels.createNovel({title:'身份乙',dir:path.join(root,'identity-b')});
@@ -294,6 +338,8 @@ async function main() {
       await assert.rejects(fs.stat(path.join(copiedDir,'.mana-project')),error=>error.code==='ENOENT');
       await assert.rejects(fs.stat(path.join(copiedDir,'chapters')),error=>error.code==='ENOENT');
       const alias=path.join(root,'move-source-alias');await fs.symlink(original.dir,alias,'dir');
+      assert.equal((await novels.readNovelMetadata(alias, { expectedId: original.id })).title, original.title);
+      assert.equal(JSON.parse((await readResource({ ...original, dir: alias }, 'novel:meta')).content).id, original.id);
       assert.deepEqual(await novels.createNovel({title:'重复创建',dir:alias}),{id:original.id,title:original.title,dir:alias});
       assert.deepEqual(await fs.readFile(originalFile),originalBytes);
       await assert.rejects(novels.importExistingNovel(copiedDir,{allowMove:false}),error=>error.code==='recovery_required');

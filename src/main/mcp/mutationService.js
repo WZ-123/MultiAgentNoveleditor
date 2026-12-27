@@ -8,8 +8,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const novelData = require('../store/novelData');
 const { rawAtomicWriteFile } = require('../store/atomicFile');
-const { assertProjectFile, readProjectText, readOptionalProjectText } = require('../store/entityIdentity');
-const { validateNovelMetadata } = require('../store/novels');
+const { assertProjectFile, readOptionalProjectText } = require('../store/entityIdentity');
+const { readNovelMetadata } = require('../store/novels');
 const storage = require('../store/projectTransactions');
 const { paths, novelPaths } = require('../store/paths');
 const { hash } = require('../codex-runtime/contracts');
@@ -115,11 +115,11 @@ async function prepareChanges(entry, request) {
 }
 async function withNovelLock(entry, operation) {
   if (typeof entry.id !== 'string' || !entry.id.trim() || !path.isAbsolute(entry.dir)) throw new Error('小说事务身份缺失');
-  const file = path.join(entry.dir, 'novel.json');
+  const root = storage.canonicalRoot(entry.dir);
   // Do not create a project lock directory in place of a moved novel.
-  if (!await assertProjectFile(entry.dir, file)) throw new Error('未找到小说元数据');
+  if (!await assertProjectFile(root, path.join(root, 'novel.json'))) throw new Error('未找到小说元数据');
   return storage.exclusive(entry.dir, async () => {
-    validateNovelMetadata(JSON.parse(await readProjectText(entry.dir, file)), { expectedId: entry.id, file });
+    await readNovelMetadata(entry.dir, { expectedId: entry.id });
     return operation();
   });
 }

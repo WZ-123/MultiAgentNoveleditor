@@ -384,15 +384,21 @@ async function check(name, fn) { try { await fn(); passed++; console.log('PASS',
       for (let j = 0; j < count; j++) {
         await tx.transaction(dir, async () => ({ j }), { id: 'manual-draft:fixture-' + j, fingerprint: 'test-' + j });
       }
-      const journalDir = path.join(tx.canonicalRoot(dir), '.mana', 'transactions');
+      // The OS temp directory can be an alias (e.g. /var → /private/var).
+      // Count every read through either spelling, including duplicate reads.
+      const canonicalDir = tx.canonicalRoot(dir);
+      const pathsFor = (...parts) => [dir, canonicalDir].map(root => path.join(root, ...parts));
+      const metaFiles = new Set(pathsFor('novel.json'));
+      const ledgerFiles = new Set(pathsFor('.mana', 'chapter-delete-receipts.json'));
+      const journalDir = path.join(canonicalDir, '.mana', 'transactions');
       // First access to assets may create an index with its own write receipts.
-      const existing = new Set((await fs.readdir(journalDir)).map(name => path.join(journalDir, name)));
+      const existing = new Set((await fs.readdir(journalDir)).flatMap(name => pathsFor('.mana', 'transactions', name)));
       const read = fs.readFile;
       let receipts = 0, configs = 0, ledgers = 0;
       fs.readFile = async (file, ...args) => {
         if (existing.has(file)) receipts++;
-        if (file === meta) configs++;
-        if (file === path.join(dir, '.mana', 'chapter-delete-receipts.json')) ledgers++;
+        if (metaFiles.has(file)) configs++;
+        if (ledgerFiles.has(file)) ledgers++;
         return read(file, ...args);
       };
       try {

@@ -13,7 +13,7 @@ const { novelPaths, ensureNovelLayout, generateId, outlineVolumePath, outlineSec
 const { computeChapterDisplayName, resolveDirectoryChapterNaming, toChineseNum } = require('../../domain/chapterNaming.mjs');
 const { CHARACTER_MEMORY_CATEGORIES, emptyCharacterMemory } = require('../../domain/characterMemory.mjs');
 const { parseFrontmatter, serializeFrontmatter, computeNextInsertName } = require('./frontmatter');
-const { readJson, writeJson, deleteFile, appendJsonl, parseJsonl } = require('./jsonStore');
+const { writeJson, deleteFile, appendJsonl, parseJsonl } = require('./jsonStore');
 const storage = require('./projectTransactions');
 const {
   chapterIdentityKey: fileIdentityKey,
@@ -2290,7 +2290,7 @@ async function deleteStructureWithLedger(novelDir, request, chapters) {
   const metaFile = novelPaths(novelDir).novelMeta;
   let meta, currentStructure = baseStructure;
   if (!previous) {
-    meta = await readJson(metaFile, null);
+    meta = await require('./novels').readNovelMetadataFile(novelDir);
     // Compare the same recovered membership the user saw, for old and v2 projects.
     // Raw duplicate claims remain an error; recovery must not grant deletion ownership.
     const rawFiles = (meta?.structure?.volumes || []).flatMap(v => (v.sections || []).flatMap(s => s.chapterFiles || []));
@@ -2726,7 +2726,7 @@ async function applyWorldPatch(novelDir, patch = {}) {
 // ---------------- 章节命名规则 ----------------
 
 async function readChapterNaming(novelDir) {
-  const meta = await readJson(novelPaths(novelDir).novelMeta, null);
+  const meta = await require('./novels').readNovelMetadataFile(novelDir);
   return resolveDirectoryChapterNaming(meta?.chapterNaming);
 }
 

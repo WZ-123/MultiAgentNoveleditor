@@ -12,9 +12,10 @@ const fs = require('node:fs').promises;
 const { paths, novelPaths, ensureNovelLayout, generateId } = require('./paths');
 const { createChapterNaming, resolveChapterNaming } = require('../../domain/chapterNaming.mjs');
 const { readJson, writeJson } = require('./jsonStore');
+const { readOptionalProjectText } = require('./entityIdentity');
+const { canonicalRoot } = require('./projectTransactions');
 
 const SCHEMA_VERSION = 1;
-const NOVEL_METADATA_MISSING = Symbol('novel_metadata_missing');
 
 function novelMetadataError(code, message) {
   const error = Object.assign(new Error(message), { code });
@@ -22,10 +23,18 @@ function novelMetadataError(code, message) {
   return error;
 }
 
+// An alias to the project directory is valid. Never resolve a link at the
+// file itself. Older directory-only naming and structure files can lack an ID.
+async function readNovelMetadataFile(dir) {
+  const root = canonicalRoot(dir);
+  const text = await readOptionalProjectText(root, path.join(root, 'novel.json'));
+  return text === null ? undefined : JSON.parse(text);
+}
+
 async function readNovelMetadata(dir, { expectedId = null, allowMissing = false, missingCode = 'recovery_required' } = {}) {
   const file = path.join(dir, 'novel.json');
-  const meta = await readJson(file, NOVEL_METADATA_MISSING);
-  if (meta === NOVEL_METADATA_MISSING) {
+  const meta = await readNovelMetadataFile(dir);
+  if (meta === undefined) {
     if (allowMissing) return null;
     throw novelMetadataError(missingCode, `novel.json missing in ${dir}`);
   }
@@ -265,6 +274,7 @@ async function setChapterNamingRule(id, rule, separator) {
 
 module.exports = {
   SCHEMA_VERSION,
+  readNovelMetadataFile,
   readNovelMetadata,
   validateNovelMetadata,
   listNovels,
