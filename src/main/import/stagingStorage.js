@@ -16,7 +16,10 @@
 
 const fs = require('node:fs').promises;
 const path = require('node:path');
-const { paths, generateId } = require('../store/paths');
+const { assertContainedFile, assertEntityId, listCharacterFiles, readProjectText, readOptionalProjectText } = require('../store/entityIdentity');
+const { readNovelMetadata } = require('../store/novels');
+const { normalizeCharacter, parsePlacesDocument } = require('../store/novelData');
+const { paths, generateId, novelPaths } = require('../store/paths');
 const { readJson, writeJson } = require('../store/jsonStore');
 const storage = require('../store/projectTransactions');
 const { contentHashExact } = require('../store/resourceIdentity');
@@ -35,43 +38,36 @@ function stagingRoot() {
 }
 
 function projectDir(importId) {
-  require('../store/entityIdentity').assertEntityId(importId);
-  return path.join(stagingRoot(), importId);
+  return path.join(stagingRoot(), assertEntityId(importId));
 }
 
 function registryPath() {
   return path.join(stagingRoot(), STAGING_REGISTRY);
 }
 
-async function _ensureStagingDir() {
-  await fs.mkdir(stagingRoot(), { recursive: true });
+async function checkedProjectDir(importId) {
+  const dir = projectDir(importId);
+  // A staging directory belongs to the app, unlike user-selected project aliases.
+  await assertContainedFile(paths().root, dir);
+  return dir;
+}
+
+async function readOptionalObject(root, file) {
+  const text = await readOptionalProjectText(root, file);
+  if (text === null) return null;
+  const value = JSON.parse(text);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid staging record: ' + file);
+  return value;
 }
 
 async function _readRegistry() {
-  return readJson(registryPath(), { projects: [] });
+  const registry = await readOptionalObject(paths().root, registryPath()) ?? { projects: [] };
+  if (!Array.isArray(registry.projects)) throw new Error('Invalid staging project registry');
+  return registry;
 }
 
 async function _writeRegistry(registry) {
-  await _ensureStagingDir();
   await writeJson(registryPath(), registry);
-}
-
-function _novelPaths(projectDir) {
-  storage.registerRoot(projectDir);
-  return {
-    root: projectDir,
-    novelJson: path.join(projectDir, 'novel.json'),
-    chapters: path.join(projectDir, 'chapters'),
-    characters: path.join(projectDir, 'characters'),
-    world: path.join(projectDir, 'world'),
-    outlines: path.join(projectDir, 'outlines'),
-    timeline: path.join(projectDir, 'timeline'),
-    assets: path.join(projectDir, 'assets'),
-    style: path.join(projectDir, 'style'),
-    factions: path.join(projectDir, 'factions'),
-    summaries: path.join(projectDir, 'summaries'),
-    sources: path.join(projectDir, 'sources'),
-  };
 }
 
 async function _ensureNovelLayout(np) {
@@ -115,12 +111,15 @@ async function createStagingProject({ sourceFiles, chapters, metadata, targetNov
   const fingerprint = sourceFiles?.length && isSourceFingerprint(inputFingerprint)
     ? inputFingerprint
     : trustedFingerprint(sourceFiles || [], { chapters: chapters || [], metadata });
-  await _ensureStagingDir();
+  const registry = await _readRegistry();
   const importId = generateId('import');
   const now = new Date().toISOString();
   const expiresAt = new Date(Date.now() + STAGING_TTL_DAYS * 24 * 60 * 60 * 1000).toISOString();
 
-  const np = _novelPaths(projectDir(importId));
+  const dir = projectDir(importId);
+  await fs.mkdir(stagingRoot(), { recursive: true });
+  await fs.mkdir(dir);
+  const np = { ...novelPaths(dir), sources: path.join(dir, 'sources') };
   await _ensureNovelLayout(np);
 
   // Write novel.json
@@ -143,7 +142,7 @@ async function createStagingProject({ sourceFiles, chapters, metadata, targetNov
     },
     fanwork: metadata?.fanwork || { hasFanwork: null, referencedWorks: [] },
   };
-  await writeJson(np.novelJson, novelMeta);
+  await writeJson(np.novelMeta, novelMeta);
   if (metadata?.importMeta) {
     await writeJson(path.join(np.sources, 'import-source.json'), {
       sourceFiles: sourceFiles || [],
@@ -169,8 +168,6 @@ async function createStagingProject({ sourceFiles, chapters, metadata, targetNov
   await fs.writeFile(path.join(np.world, 'lore.md'), '', 'utf8');
 
   // Update registry
-  const registry = await _readRegistry();
-  registry.projects = registry.projects || [];
   registry.projects.push({
     id: importId,
     title: novelMeta.title,
@@ -186,77 +183,64 @@ async function createStagingProject({ sourceFiles, chapters, metadata, targetNov
   return { importId, novelMeta, chapterCount: chapters.length };
 }
 
+async function readStagingMetadata(importId) {
+  const dir = await checkedProjectDir(importId);
+  return readNovelMetadata(dir, { expectedId: importId, allowMissing: true });
+}
+
+async function readChapters(np) {
+  if (!await assertContainedFile(np.root, np.chapters)) return [];
+  const chapters = [];
+  for (const fileName of (await fs.readdir(np.chapters)).sort()) {
+    if (!fileName.endsWith('.md')) continue;
+    const content = await readProjectText(np.root, path.join(np.chapters, fileName));
+    // Raw empty chapters and blank headings both have empty titles.
+    const titleMatch = content.match(/^#[ \t]*(.*)\r?\n/);
+    chapters.push({
+      fileName,
+      title: content === '' ? '' : titleMatch ? titleMatch[1].trim() : fileName,
+      content: content.slice(titleMatch ? titleMatch[0].length : 0).trim(),
+    });
+  }
+  return chapters;
+}
+
+async function readCharacters(np) {
+  const characters = [];
+  const ids = new Set();
+  for (const file of (await listCharacterFiles(np.root)).sort()) {
+    const card = JSON.parse(await readProjectText(np.root, path.join(np.characters, file)));
+    // Validate stored identity, but keep the original fields in the review.
+    const character = normalizeCharacter(card, { stored: true });
+    if (!character) throw new Error('Invalid staging character: ' + file);
+    if (ids.has(character.id)) throw Object.assign(new Error('角色身份对应多个文件：' + character.id), { code: 'ambiguous_entity_identity' });
+    ids.add(character.id);
+    characters.push(card);
+  }
+  return characters;
+}
+
 async function getStagingProject(importId) {
-  const np = _novelPaths(projectDir(importId));
-  const novelMeta = await readJson(np.novelJson, null);
+  const novelMeta = await readStagingMetadata(importId);
   if (!novelMeta) return null;
   const run = await new (require('./importRunStore').ImportRunStore)().findByImportId(importId);
   if (novelMeta.importMeta && run) novelMeta.importMeta.status = projectedStatus(run, novelMeta.importMeta.status);
 
-  // Read chapters
-  const chapterFiles = [];
-  try {
-    const files = await fs.readdir(np.chapters);
-    for (const f of files.sort()) {
-      if (f.endsWith('.md')) {
-        const content = await fs.readFile(path.join(np.chapters, f), 'utf8');
-        // A raw empty file and a blank Markdown heading (`# \n\n`) both have
-        // empty titles; nonempty untitled content keeps the filename fallback.
-        const titleMatch = content.match(/^#[ \t]*(.*)\r?\n/);
-        chapterFiles.push({
-          fileName: f,
-          title: content === '' ? '' : titleMatch ? titleMatch[1].trim() : f,
-          content: content.slice(titleMatch ? titleMatch[0].length : 0).trim(),
-        });
-      }
-    }
-  } catch { /* ignore missing chapters dir */ }
-
-  // Read characters
-  const characters = [];
-  try {
-    const files = await fs.readdir(np.characters);
-    for (const f of files.sort()) {
-      if (f.endsWith('.json')) {
-        const char = await readJson(path.join(np.characters, f), null);
-        if (char) characters.push(char);
-      }
-    }
-  } catch { /* ignore */ }
-
-  // Read world
-  let world = { lore: '', places: [] };
-  try {
-    const lore = await fs.readFile(path.join(np.world, 'lore.md'), 'utf8');
-    const places = await readJson(path.join(np.world, 'places.json'), { places: [] });
-    world = { lore, places: places.places || [] };
-  } catch { /* ignore */ }
-
-  // Read outline
-  let outline = '';
-  try {
-    const outlineFiles = (await fs.readdir(np.outlines)).filter((f) => f.endsWith('.md')).sort();
-    if (outlineFiles.length > 0) {
-      outline = await fs.readFile(path.join(np.outlines, outlineFiles[0]), 'utf8');
-    }
-  } catch { /* ignore */ }
-
-  // Read style
-  let styleMemory = '';
-  try {
-    styleMemory = await fs.readFile(path.join(np.style, 'memory.md'), 'utf8');
-  } catch { /* ignore */ }
-
+  const np = novelPaths(projectDir(importId));
+  const optional = file => readOptionalProjectText(np.root, file);
   return {
     importId,
     novelMeta,
-    worldMeta: await readJson(path.join(np.world, 'meta.json'), null),
-    analysis: await readJson(path.join(np.root, '.mana', 'analysis-summary.json'), null),
-    chapters: chapterFiles,
-    characters,
-    world,
-    outline,
-    styleMemory,
+    worldMeta: await readOptionalObject(np.root, np.worldMeta),
+    analysis: await readOptionalObject(np.root, path.join(np.mana, 'analysis-summary.json')),
+    chapters: await readChapters(np),
+    characters: await readCharacters(np),
+    world: {
+      lore: await optional(np.worldLore) ?? '',
+      places: parsePlacesDocument(await optional(np.worldPlaces)).places,
+    },
+    outline: await optional(np.outlineMaster) ?? await optional(np.outlineMain) ?? '',
+    styleMemory: await optional(np.styleMemory) ?? '',
   };
 }
 
@@ -270,7 +254,7 @@ async function listStagingProjects(fingerprint) {
     const project = { ...p, status: projectedStatus(run, p.status) };
     if (project.status === 'active' && !run && !isSourceFingerprint(p.sourceFingerprint)) {
       // Unclaimed eligibility is optional; unreadable legacy metadata must not hide this row.
-      const saved = await readJson(path.join(projectDir(p.id), 'novel.json'), null).catch(() => null);
+      const saved = await readStagingMetadata(p.id).catch(() => null);
       if (saved && !saved.importMeta?.runId) project.unclaimed = true;
     }
     return project;
@@ -283,40 +267,22 @@ function projectedStatus(run, fallback) {
   return run?.state === 'cancelled' ? 'cancelled' : run?.state === 'completed' ? run.targetNovelId ? 'merged' : 'promoted' : fallback;
 }
 
-async function discardStagingProject(importId) {
-  const registry = await _readRegistry();
-  const p = (registry.projects || []).find((x) => x.id === importId);
-  if (!p) return false;
-  p.status = 'discarded';
-  await _writeRegistry(registry);
-
-  // Update novel.json status too
-  const np = _novelPaths(projectDir(importId));
-  try {
-    const novelMeta = await readJson(np.novelJson, null);
-    if (novelMeta?.importMeta) {
-      novelMeta.importMeta.status = 'discarded';
-      await writeJson(np.novelJson, novelMeta);
-    }
-  } catch { /* ignore */ }
-
-  return true;
-}
-
 async function updateStagingStatus(importId, status) {
   const registry = await _readRegistry();
-  const p = (registry.projects || []).find((x) => x.id === importId);
-  if (!p) return false;
-  p.status = status;
-  await _writeRegistry(registry);
-
-  const np = _novelPaths(projectDir(importId));
-  const novelMeta = await readJson(np.novelJson, null);
-  if (!novelMeta?.importMeta) throw new Error('staging metadata is missing');
-  novelMeta.importMeta.status = status;
-  await writeJson(np.novelJson, novelMeta);
-
-  return true;
+  const project = registry.projects.find(entry => entry.id === importId);
+  if (!project) return false;
+  const dir = await checkedProjectDir(importId);
+  return storage.transaction(dir, async () => {
+    const meta = await readNovelMetadata(dir, { expectedId: importId, allowMissing: status === 'discarded' });
+    if (meta) {
+      if (!meta.importMeta || typeof meta.importMeta !== 'object' || Array.isArray(meta.importMeta)) throw new Error('staging metadata is missing');
+      meta.importMeta.status = status;
+      await writeJson(path.join(dir, 'novel.json'), meta);
+    }
+    project.status = status;
+    await _writeRegistry(registry);
+    return true;
+  });
 }
 
 async function cleanupExpiredProjects(cancelImport) {
@@ -326,7 +292,7 @@ async function cleanupExpiredProjects(cancelImport) {
     if (new Date(entry.expiresAt).getTime() >= Date.now() && entry.status !== 'discarded') continue;
     const run = await cancelImport(entry.id);
     if (!['cancelled', 'completed'].includes(run.state)) continue;
-    await storage.exclusive(projectDir(entry.id), async () => {
+    await storage.exclusive(await checkedProjectDir(entry.id), async () => {
       // Keep the lease directory while held; remove it after the owner releases.
       for (const name of await fs.readdir(projectDir(entry.id))) if (name !== '.mana') await fs.rm(path.join(projectDir(entry.id), name), { recursive: true, force: true });
     });
@@ -420,21 +386,22 @@ async function preparePromotion(importId, operation, abortSignal) {
 }
 
 const completePromotion = (importId) => storage.exclusive(paths().root, () =>
-  storage.transaction(projectDir(importId), () => updateStagingStatus(importId, 'promoted')));
+  updateStagingStatus(importId, 'promoted'));
 async function executePromotion(importId, options, authority) {
+  const sourceDir = await checkedProjectDir(importId);
   return require('./promotionTransactions').commit(importId, options,
-    (id, operation, signal) => storage.transaction(projectDir(id), () => preparePromotion(id, operation, signal)), completePromotion, authority);
+    (id, operation, signal) => storage.transaction(sourceDir, () => preparePromotion(id, operation, signal)),
+    completePromotion, { ...authority, sourceDir });
 }
 async function cleanupPromotion(importId) {
   const store = new (require('./importRunStore').ImportRunStore)();
-  return require('./promotionTransactions').cleanup(importId, { read: () => store.findByImportId(importId) });
+  return require('./promotionTransactions').cleanup(importId, { sourceDir: await checkedProjectDir(importId), read: () => store.findByImportId(importId) });
 }
 const recordCancelRequest = (id) => require('./promotionTransactions').requestCancel(id);
 
 module.exports = {
   createStagingProject, getStagingProject, listStagingProjects, checkDuplicateImport, findDuplicateSource,
-  markDiscarded: id => storage.exclusive(paths().root, () =>
-    storage.transaction(projectDir(id), () => discardStagingProject(id))),
+  markDiscarded: id => storage.exclusive(paths().root, () => updateStagingStatus(id, 'discarded')),
   updateStagingStatus, cleanupExpiredProjects,
   executePromotion, cleanupPromotion, recordCancelRequest,
   getPromotion: require('./promotionTransactions').get,

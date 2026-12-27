@@ -45,6 +45,75 @@ async function run() {
   const failures = [];
   async function check(name, fn) { try { await fn(); console.log('PASS ' + name); } catch (error) { failures.push({ name, error }); console.error('FAIL ' + name + '\n' + error.stack); } }
   try {
+    const storage = require('../src/main/import/stagingStorage');
+    const stagingRoot = path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging');
+    await check('staging preview refuses foreign chapters, invalid bytes and partial lists after I/O failure', async () => {
+      const { importId } = await staging.createStagingProject({ chapters: ['甲', '乙', '丙'].map(content => ({ content })) });
+      const dir = path.join(stagingRoot, importId), middle = path.join(dir, 'chapters/chapter-002.md');
+      const foreign = path.join(temp, 'other-book.md');
+      await fs.writeFile(foreign, '外书私稿');
+      await fs.unlink(middle);
+      await fs.link(foreign, middle);
+      await assert.rejects(staging.getStagingProject(importId), /hard links/);
+      await fs.unlink(middle);
+      await fs.writeFile(middle, Buffer.from([0xff]));
+      await assert.rejects(staging.getStagingProject(importId), { code: 'invalid_utf8' });
+      await fs.writeFile(middle, '乙');
+      const original = fs.readFile;
+      fs.readFile = async (file, ...args) => {
+        if (file === middle) throw Object.assign(new Error('read failed'), { code: 'EIO' });
+        return original(file, ...args);
+      };
+      try { await assert.rejects(staging.getStagingProject(importId), { code: 'EIO' }); }
+      finally { fs.readFile = original; }
+      assert.deepEqual((await staging.getStagingProject(importId)).chapters.map(c => c.content), ['甲', '乙', '丙']);
+    });
+    await check('staging preview keeps original sorted cards, master precedence and independent optional files', async () => {
+      const { importId } = await staging.createStagingProject({ chapters: [] });
+      const dir = path.join(stagingRoot, importId);
+      const write = (file, value) => fs.writeFile(path.join(dir, file), value);
+      const first = { id: 'legacy:id', name: '甲', custom: { extra: true } }, last = { name: '乙' };
+      await write('characters/c.json', JSON.stringify(last));
+      await write('characters/a.json', JSON.stringify(first));
+      await write('characters/a.memory.json', '{"characterId":"legacy:id"}');
+      await write('characters/b.json', '{');
+      await assert.rejects(staging.getStagingProject(importId), SyntaxError);
+      await write('characters/b.json', JSON.stringify(first));
+      await assert.rejects(staging.getStagingProject(importId), { code: 'ambiguous_entity_identity' });
+      await fs.unlink(path.join(dir, 'characters/b.json'));
+      await fs.unlink(path.join(dir, 'world/lore.md'));
+      await write('world/places.json', '{"places":[{"name":"旧城"}]}');
+      await write('outlines/000-other.md', '分卷');
+      await write('outlines/main.md', '旧总纲');
+      const preview = await staging.getStagingProject(importId);
+      assert.deepEqual(preview.characters, [first, last]);
+      assert.deepEqual(preview.world, { lore: '', places: [{ name: '旧城' }] });
+      assert.equal(preview.outline, '旧总纲');
+      assert.equal(preview.worldMeta, null);
+      assert.equal(preview.analysis, null);
+      await write('outlines/outline.md', '');
+      assert.equal((await staging.getStagingProject(importId)).outline, '');
+      await fs.unlink(path.join(dir, 'style/memory.md'));
+      await fs.symlink(path.join(dir, 'outlines/main.md'), path.join(dir, 'style/memory.md'));
+      await assert.rejects(staging.getStagingProject(importId), /symlink/);
+    });
+    await check('staging status never changes a foreign or unreadable project or its registry row', async () => {
+      const { importId, novelMeta } = await staging.createStagingProject({ chapters: [] });
+      const file = path.join(stagingRoot, importId, 'novel.json');
+      const registry = path.join(stagingRoot, 'staging-registry.json');
+      const before = await fs.readFile(registry);
+      for (const invalid of [JSON.stringify({ ...novelMeta, id: 'foreign' }), Buffer.from([0xff])]) {
+        await fs.writeFile(file, invalid);
+        await assert.rejects(staging.getStagingProject(importId));
+        await assert.rejects(storage.updateStagingStatus(importId, 'merged'));
+        await assert.rejects(storage.markDiscarded(importId));
+        assert.deepEqual(await fs.readFile(file), Buffer.from(invalid));
+        assert.deepEqual(await fs.readFile(registry), before);
+      }
+      await fs.writeFile(file, JSON.stringify(novelMeta));
+      assert.equal(await storage.markDiscarded(importId), true);
+      assert.equal((await staging.getStagingProject(importId)).novelMeta.importMeta.status, 'discarded');
+    });
     await check('nested storage scopes keep their own journal when addressed through a parent path alias', async () => {
       const storage = require('../src/main/store/projectTransactions');
       const real = path.join(temp, 'real-parent'), alias = path.join(temp, 'alias-parent');
