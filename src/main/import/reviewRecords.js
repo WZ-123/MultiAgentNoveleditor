@@ -3,31 +3,55 @@
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
-const { readJson, writeJson } = require('../store/jsonStore');
+const { writeJson } = require('../store/jsonStore');
+const { assertContainedFile, readProjectText, readOptionalProjectText } = require('../store/entityIdentity');
 const storage = require('../store/projectTransactions');
 const { commitPlan, conflict } = require('./resourcePlan');
+const validId = id => typeof id === 'string' && /^review-[a-f0-9-]+$/u.test(id);
+const summaryFile = root => path.join(root, '.mana', 'analysis-summary.json');
+function mismatch() {
+  return Object.assign(new Error('review target mismatch'), { code: 'recovery_required' });
+}
 function file(root, id) {
-  if (!/^review-[a-f0-9-]+$/u.test(id)) throw new Error('invalid review id');
+  if (!validId(id)) throw new Error('invalid review id');
   return path.join(root, '.mana', 'reviews', `${id}.json`);
 }
-async function create(root, input) {
-  const review = { ...input, schemaVersion: 2, id: `review-${randomUUID()}`, root: path.resolve(root), state: 'review', decisions: {}, createdAt: new Date().toISOString() };
-  review.fields = require('./reviewOperations').bindFields(review.plan.changes, review.fields);
-  review.plan.id = review.id;
-  await writeJson(file(root, review.id), review);
-  if (review.kind === 'analysis') {
-    for (const prior of await list(root)) if (prior.id !== review.id && prior.kind === 'analysis') {
-      await writeJson(file(root, prior.id), { ...prior, state: 'superseded', supersededBy: review.id });
-    }
-  }
+function parseReview(text, root, id) {
+  const review = JSON.parse(text);
+  if (review?.id !== id || review.plan?.id !== id || ![1, 2].includes(review.schemaVersion)
+    || typeof review.root !== 'string' || !path.isAbsolute(review.root) || storage.canonicalRoot(review.root) !== root
+    || !['review', 'committed', 'cancelled', 'superseded'].includes(review.state)
+    || !Array.isArray(review.plan.changes) || !Array.isArray(review.fields)
+    || !review.decisions || typeof review.decisions !== 'object' || Array.isArray(review.decisions)) throw mismatch();
+  if (review.state === 'committed' ? review.receipt?.planId !== id : review.receipt || review.committedAt) throw mismatch();
+  if (review.state === 'superseded' ? !validId(review.supersededBy) || review.supersededBy === id : review.supersededBy) throw mismatch();
+  if (review.sourceRoot && review.state === 'review') throw mismatch();
   return review;
 }
 async function readReview(root, id) {
-  const review = await readJson(file(root, id), null);
-  if (!review || review.root !== path.resolve(root)) throw new Error('review target mismatch');
-  return review;
+  return parseReview(await readProjectText(root, file(root, id)), root, id);
 }
-async function get(root, id) { return storage.transaction(root, () => readReview(root, id)); }
+async function readSummary(root) {
+  const text = await readOptionalProjectText(root, summaryFile(root));
+  if (text === null) return {};
+  const summary = JSON.parse(text);
+  if (!summary || typeof summary !== 'object' || Array.isArray(summary)
+    || (Object.hasOwn(summary, 'reviewId') && !validId(summary.reviewId))) throw mismatch();
+  return summary;
+}
+async function create(root, input) {
+  return storage.transaction(root, async tx => {
+    const prior = input.kind === 'analysis' ? await pendingReviews(tx.root) : [];
+    const review = { ...input, schemaVersion: 2, id: `review-${randomUUID()}`, root: path.resolve(root), state: 'review', decisions: {}, createdAt: new Date().toISOString() };
+    review.fields = require('./reviewOperations').bindFields(review.plan.changes, review.fields);
+    review.plan.id = review.id;
+    await writeJson(file(tx.root, review.id), review);
+    for (const old of prior) if (old.kind === 'analysis') {
+      await writeJson(file(tx.root, old.id), { ...old, state: 'superseded', supersededBy: review.id });
+    }
+    return review;
+  });
+}
 function timelineSources(event, sources = []) {
   const existing = new Set(sources.map(source => JSON.stringify(source)));
   const expanded = Object.entries(event?._analysisCandidates || {}).filter(([field]) => field !== 'id').flatMap(([, candidates]) => candidates.flatMap(candidate => candidate.sources || []));
@@ -38,27 +62,34 @@ function timelineSources(event, sources = []) {
   })];
 }
 async function presentReview(root, id) {
-  const review = await get(root, id);
+  const review = await storage.transaction(root, tx => readReview(tx.root, id));
   // Older ledgers already contain the checked field sources inside the event
   // candidate. Expose those saved records without rewriting the ledger.
   for (const field of review.fields) if (field.jsonl) for (const candidate of field.candidates) candidate.sources = timelineSources(candidate.value, candidate.sources || []);
   return review;
 }
+async function pendingReviews(root) {
+  const directory = path.join(root, '.mana', 'reviews');
+  const names = await assertContainedFile(root, directory) ? await fs.readdir(directory) : [];
+  const { reviewId } = await readSummary(root);
+  let found = false;
+  const pending = [];
+  for (const name of names.filter(n => n.endsWith('.json'))) {
+    const review = await readReview(root, name.slice(0, -5));
+    if (review.id === reviewId && review.kind === 'analysis') found = true;
+    if (review.state === 'review') pending.push(review);
+  }
+  if (reviewId && !found) throw mismatch();
+  return pending.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
 async function list(root) {
-  return storage.transaction(root, async () => {
-    let names; try { names = await fs.readdir(path.join(root, '.mana', 'reviews')); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
-    const reviews = [];
-    for (const name of names.filter((n) => n.endsWith('.json'))) {
-      const r = await get(root, name.slice(0, -5));
-      if (r.state === 'review') reviews.push(r);
-    }
-    return reviews.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  });
+  return storage.transaction(root, tx => pendingReviews(tx.root));
 }
 function valueAt(object, keys) { return keys.reduce((v, k) => v?.[k], object); }
 async function decide(root, id, decisions) {
-  return storage.transaction(root, async () => {
-    const review = await get(root, id);
+  return storage.transaction(root, async tx => {
+    root = tx.root;
+    const review = await readReview(root, id);
     if (review.state !== 'review') throw new Error(review.state === 'cancelled' ? 'review was cancelled' : 'review is closed');
     for (const [key, choice] of Object.entries(decisions || {})) {
       const field = review.fields.find((f) => f.id === key);
@@ -69,13 +100,16 @@ async function decide(root, id, decisions) {
   });
 }
 async function finish(root, id, approved) {
-  return storage.transaction(root, async () => {
-    const review = await get(root, id);
+  return storage.transaction(root, async tx => {
+    root = tx.root;
+    const review = await readReview(root, id);
     if (review.state === 'committed') return review;
     if (review.state !== 'review') throw new Error(review.state === 'cancelled' ? 'review was cancelled' : 'review is closed');
+    const summary = review.kind === 'analysis' ? await readSummary(root) : null;
+    if (summary?.reviewId && summary.reviewId !== id) throw mismatch();
     if (!approved) {
       review.state = 'cancelled'; await writeJson(file(root, id), review);
-      if (review.kind === 'analysis') { const f = path.join(root, '.mana', 'analysis-summary.json'); const summary = await readJson(f, {}); await writeJson(f, { ...summary, reviewState: 'cancelled', characters: 0, factions: 0, timeline: 0, lore: 0, outline: 0, style: 0 }); }
+      if (summary) await writeJson(summaryFile(root), { ...summary, reviewState: 'cancelled', characters: 0, factions: 0, timeline: 0, lore: 0, outline: 0, style: 0 });
       return review;
     }
     if (review.kind === 'style-regeneration') {
@@ -175,8 +209,6 @@ async function finish(root, id, approved) {
     review.state = 'committed'; review.committedAt = new Date().toISOString();
     await writeJson(file(root, id), review);
     if (review.kind === 'analysis') {
-      const summaryFile = path.join(root, '.mana', 'analysis-summary.json');
-      const summary = await readJson(summaryFile, {});
       summary.reviewState = 'committed'; summary.receipt = review.receipt;
       summary.status = summary.domains?.every((d) => d.status === 'complete') ? 'complete' : 'partial';
       const data = require('../store/novelData');
@@ -186,7 +218,7 @@ async function finish(root, id, approved) {
       summary.style = require('./styleProfile').readProfile(await data.readStyleMemory(root)).body.length;
       summary.outline = (await data.readOutlineMaster(root)).length;
       summary.factions = (await fs.readdir(path.join(root, 'factions'))).filter((n) => n.endsWith('.json')).length;
-      await writeJson(summaryFile, summary);
+      await writeJson(summaryFile(root), summary);
     }
     await require('../store/novelData').rebuildCharacterIndex(root);
     return review;

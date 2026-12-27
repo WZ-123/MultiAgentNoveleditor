@@ -392,6 +392,97 @@ async function resolveAll(root, reviewId, overrides = {}) {
       const reviewer=require('../src/main/import/nativeEvidenceReview').createEvidenceReview({name:'目标角色'});
       assert.ok(await reviewer.inspect({text:JSON.stringify({sources:[],sourceFacts:[{value:'她是世袭国王。',evidence:[{sourceId:'missing',quote:'从未担任国王'}]}]}),webEvidence:{blocks:[]}},0),'raw quotation presence is never a completed semantic review');
     });
+    await test('review reads, decisions and completion reject a mismatched identity, state or damaged ledger', async () => {
+      const dir = path.join(root, 'review-id'); ensureNovelLayout(dir);
+      const relative = 'world/lore.md', lore = path.join(dir, relative);
+      await fs.writeFile(lore, '作者原稿');
+      const input = () => ({ kind: 'analysis', fields: [], plan: { changes: [] } });
+      const change = { ...await plans.snapshot(dir, relative), after: '未授权覆盖' };
+      const record = await reviews.create(dir, { ...input(), plan: { changes: [change] } });
+      const file = path.join(dir, '.mana/reviews', record.id + '.json');
+      const original = await fs.readFile(file);
+      async function blocked() {
+        const before = await fs.readFile(file);
+        await assert.rejects(reviews.get(dir, record.id));
+        await assert.rejects(reviews.list(dir));
+        await assert.rejects(reviews.decide(dir, record.id, {}));
+        await assert.rejects(reviews.finish(dir, record.id, true));
+        assert.deepEqual(await fs.readFile(file), before);
+        assert.equal(await fs.readFile(lore, 'utf8'), '作者原稿');
+      }
+      for (const patch of [
+        { id: 'review-deadbeef' }, { plan: { ...record.plan, id: 'review-deadbeef' } }, { root },
+        { state: 'commited' }, { state: 'committed' }, { state: 'superseded' },
+      ]) {
+        await fs.writeFile(file, JSON.stringify({ ...record, ...patch }));
+        await blocked();
+      }
+      await fs.writeFile(file, Buffer.concat([Buffer.from('{"extra":"'), Buffer.from([255]), Buffer.from('",'), original.subarray(1)]));
+      await blocked();
+      await fs.writeFile(file, original);
+      const foreign = path.join(root, 'other-ledger.json');
+      await fs.link(file, foreign);
+      await blocked();
+      await assert.rejects(reviews.create(dir, input()));
+      assert.deepEqual(await fs.readdir(path.dirname(file)), [path.basename(file)]);
+      await fs.unlink(file);
+      await fs.symlink(foreign, file);
+      await blocked();
+      assert.deepEqual(await fs.readFile(foreign), original);
+    });
+    await test('an analysis cannot finish through an invalid summary or skip its missing named review', async () => {
+      const dir = path.join(root, 'review-summary'); ensureNovelLayout(dir);
+      const relative = 'world/lore.md', lore = path.join(dir, relative);
+      const summary = path.join(dir, '.mana/analysis-summary.json');
+      const record = await reviews.create(dir, { kind: 'analysis', fields: [], plan: { changes: [
+        { ...await plans.snapshot(dir, relative), after: '候选' },
+      ] } });
+      const file = path.join(dir, '.mana/reviews', record.id + '.json');
+      const original = await fs.readFile(file);
+      async function blocked() {
+        const raw = await fs.readFile(summary);
+        for (const approved of [true, false]) await assert.rejects(reviews.finish(dir, record.id, approved));
+        assert.deepEqual(await fs.readFile(summary), raw);
+        assert.deepEqual(await fs.readFile(file), original);
+        await assert.rejects(fs.access(lore), { code: 'ENOENT' });
+      }
+      for (const raw of ['null', '[]', '{broken', '{"reviewId":"review-deadbeef"}', Buffer.from([255])]) {
+        await fs.writeFile(summary, raw);
+        await blocked();
+      }
+      await fs.writeFile(summary, JSON.stringify({ reviewId: record.id, reviewState: 'review' }));
+      const other = path.join(root, 'foreign-summary');
+      await fs.link(summary, other);
+      await blocked();
+      await fs.unlink(other);
+      await fs.unlink(file);
+      await assert.rejects(reviews.list(dir));
+      await assert.rejects(reviews.get(dir, record.id));
+      await fs.writeFile(file, original);
+      assert.equal((await reviews.finish(dir, record.id, true)).state, 'committed');
+      assert.deepEqual(await reviews.list(dir), []);
+    });
+    await test('review aliases share one owner, superseded and promoted histories stay closed', async () => {
+      const dir = path.join(root, 'review-real'), alias = path.join(root, 'review-alias-dir');
+      ensureNovelLayout(dir); await fs.symlink(dir, alias, 'dir');
+      const input = () => ({ kind: 'analysis', fields: [], plan: { changes: [] } });
+      const old = await reviews.create(alias, input());
+      const next = await reviews.create(dir, input());
+      assert.equal((await reviews.get(dir, old.id)).state, 'superseded');
+      assert.deepEqual((await reviews.list(alias)).map(r => r.id), [next.id]);
+      const saved = await reviews.finish(alias, next.id, true);
+      assert.equal(saved.receipt.planId, next.id);
+      const target = path.join(root, 'review-promoted'); ensureNovelLayout(target);
+      const file = path.join(target, '.mana/reviews', next.id + '.json');
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      const raw = JSON.stringify({ ...saved, schemaVersion: 1, root: target, sourceRoot: saved.root });
+      await fs.writeFile(file, raw);
+      assert.equal((await reviews.get(target, next.id)).sourceRoot, saved.root);
+      assert.equal((await reviews.finish(target, next.id, true)).state, 'committed');
+      assert.equal(await fs.readFile(file, 'utf8'), raw);
+      await fs.writeFile(file, JSON.stringify({ ...saved, root: target, receipt: { ...saved.receipt, planId: old.id } }));
+      await assert.rejects(reviews.get(target, next.id));
+    });
     await test('persisted decisions survive a fresh process; unresolved and stale reviews cannot commit', async () => {
       const dir = path.join(root, 'review'); ensureNovelLayout(dir);
       const relative = 'characters/a.json';
