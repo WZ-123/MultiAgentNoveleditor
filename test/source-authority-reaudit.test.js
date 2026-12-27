@@ -115,6 +115,96 @@ function analysisValue(request,world={}) {
    await assert.rejects(fs.stat(path.join(dir,'.mana','analysis-source.txt')),e=>e.code==='ENOENT');
    await assert.rejects(fs.stat(path.join(dir,'.mana','analysis-progress.json')),e=>e.code==='ENOENT');
   });
+  await test('resume cannot apply a pending review when the summary loses its review ID', async () => {
+   const staging = require('../src/main/import/stagingStorage');
+   const saga = new (require('../src/main/import/importSaga').ImportSagaService)();
+   const { importId } = await staging.createStagingProject({ chapters: [{ title: '第一章', content: '故事正文' }], metadata: {} });
+   const dir = path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging', importId);
+   const { runId } = await saga.get(importId);
+   const records = require('../src/main/import/reviewRecords');
+   const { snapshot } = require('../src/main/import/resourcePlan');
+   const relative = 'outlines/outline.md';
+   const target = path.join(dir, relative);
+   const proposal = { ...await snapshot(dir, relative), after: '待审大纲' };
+   const plan = { id: 'analysis-123456', state: 'prepared', changes: [proposal] };
+   const fields = records.fieldsForChanges(plan.changes, { analysisMarkdown: { [relative]: { citations: [] } } });
+   const review = await records.create(dir, { kind: 'analysis', fields, plan });
+   const file = path.join(dir, '.mana/analysis-summary.json');
+   const summary = { chunkCount: 1, status: 'partial', reviewState: 'review', domains: [{ taskId: 'outline', status: 'complete' }] };
+   await fs.writeFile(path.join(dir, '.mana/analysis-commit.json'), JSON.stringify(plan));
+   await fs.writeFile(file, JSON.stringify(summary));
+   assert.equal((await saga.resume(runId)).state, 'analyzing');
+   const resumed = await saga.resume(runId);
+   assert.equal((await snapshot(dir, relative)).before, proposal.before);
+   assert.equal(resumed.state, 'review');
+   assert.equal(resumed.analysisResult.reviewId, review.id);
+   assert.equal(await fs.readFile(file, 'utf8'), JSON.stringify(summary));
+   await records.decide(dir, review.id, { [fields[0].id]: 0 });
+   const approved = await records.finish(dir, review.id, true);
+   assert.equal(await fs.readFile(target, 'utf8'), proposal.after);
+   await fs.writeFile(target, '作者确认后改写');
+   const analyzer = require('../src/main/import/analysisJobs');
+   assert.equal((await analyzer.startAnalyses(dir)).recovered, true);
+   assert.deepEqual((await analyzer.finalizeAnalyses(dir)).receipt, approved.receipt);
+   assert.equal(await fs.readFile(target, 'utf8'), '作者确认后改写');
+   await fs.writeFile(file, JSON.stringify({ ...summary, reviewId: 'review-aaaa' }));
+   await assert.rejects(analyzer.startAnalyses(dir), { code: 'recovery_required' });
+  });
+  await test('an unapproved plan needs explicit reanalysis and never writes the proposed files', async () => {
+   const staging = require('../src/main/import/stagingStorage');
+   const saga = new (require('../src/main/import/importSaga').ImportSagaService)();
+   const { importId } = await staging.createStagingProject({ chapters: [{ title: '新章', content: '正文' }], metadata: {} });
+   const dir = path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging', importId);
+   const { runId } = await saga.get(importId);
+   const { snapshot } = require('../src/main/import/resourcePlan');
+   const target = await snapshot(dir, 'outlines/outline.md');
+   const plan = { id: 'analysis-123456', state: 'prepared', changes: [{ ...target, after: '旧计划内容' }] };
+   await fs.writeFile(path.join(dir, '.mana/analysis-commit.json'), JSON.stringify(plan));
+   await fs.writeFile(path.join(dir, '.mana/analysis-summary.json'), JSON.stringify({ status: 'complete', chunkCount: 1 }));
+   const runtime = require('../src/main/codex-runtime'), service = runtime.getCodexSessionService(), original = service.runOneShot;
+   let calls = 0;
+   service.runOneShot = async request => { calls++; return nativeAnalysisReply(request, analysisValue(request)); };
+   try {
+    const blocked = await saga.resume(runId);
+    assert.equal(blocked.error?.code, 'recovery_required');
+    assert.equal(calls, 0);
+    await saga.analyzeImport(runId, { forceDomains: ['outline'] });
+    const reviewed = await saga.resume(runId);
+    assert.equal(reviewed.state, 'review');
+    assert.ok(reviewed.analysisResult.reviewId);
+    assert.ok(calls > 0);
+    assert.equal((await snapshot(dir, target.relative)).before, target.before);
+   } finally { service.runOneShot = original; await runtime.disposeCodexSessionService(); }
+  });
+  await test('nested and standalone analysis commits recover receipts without replaying over new work', async () => {
+   const storage = require('../src/main/store/projectTransactions');
+   const analyzer = require('../src/main/import/analysisJobs');
+   const { commitPlan, snapshot } = require('../src/main/import/resourcePlan');
+   for (const nested of [false, true]) {
+    const dir = path.join(root, 'committed-analysis-' + nested);
+    const relative = 'outlines/main.md';
+    await fs.mkdir(path.join(dir, 'outlines'), { recursive: true });
+    const plan = { id: 'analysis-987654', state: 'prepared', changes: [{ ...await snapshot(dir, relative), after: '已保存' }] };
+    const summary = { status: 'complete', chunkCount: 1 };
+    const receipt = nested
+     ? await storage.transaction(dir, () => commitPlan(dir, plan, async () => {}))
+     : await storage.commitPlan(dir, plan);
+    if (nested) summary.receipt = receipt;
+    const commit = path.join(dir, '.mana/analysis-commit.json');
+    const file = path.join(dir, '.mana/analysis-summary.json');
+    await fs.writeFile(commit, JSON.stringify(plan));
+    await fs.writeFile(file, JSON.stringify(summary));
+    await fs.writeFile(path.join(dir, relative), '后续作者修改');
+    assert.equal((await analyzer.startAnalyses(dir)).recovered, true);
+    assert.deepEqual((await analyzer.finalizeAnalyses(dir)).receipt, receipt);
+    assert.equal(await fs.readFile(file, 'utf8'), JSON.stringify(summary));
+    assert.equal(await fs.readFile(commit, 'utf8'), JSON.stringify(plan));
+    assert.equal(await fs.readFile(path.join(dir, relative), 'utf8'), '后续作者修改');
+    plan.changes[0].after = '错误计划';
+    await fs.writeFile(commit, JSON.stringify(plan));
+    await assert.rejects(analyzer.startAnalyses(dir), { code: 'recovery_required' });
+   }
+  });
   await test('old prompt checkpoints are not reused after the analysis contract changes',async()=>{
    const dir=path.join(root,'checkpoint');await fs.mkdir(path.join(dir,'chapters'),{recursive:true});await fs.mkdir(path.join(dir,'.mana'));
    await fs.writeFile(path.join(dir,'chapters','chapter-001.md'),'正文');

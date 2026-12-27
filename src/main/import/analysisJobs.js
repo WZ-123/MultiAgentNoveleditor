@@ -6,13 +6,14 @@
 
 const fs = require('node:fs').promises;
 const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
 const nativeProvider = require('../codex-runtime/nativeProvider');
 const eventBus = require('../events/appEventBus');
 const { boundedProvider, runLimited, assertNotAborted } = require('./asyncTasks');
 const { writeJson } = require('../store/jsonStore');
 const { assertContainedFile, assertProjectFile, assignEntityIds, entityFileName, characterFileName } = require('../store/entityIdentity');
 const { normalizeWorld, worldLore } = require('./worldSchema');
-const { snapshot, commitPlan, conflict } = require('./resourcePlan');
+const { snapshot, commitPlan, conflict, digest } = require('./resourcePlan');
 const storage = require('../store/projectTransactions');
 const { contentHashExact } = require('../store/resourceIdentity');
 const { attachEvidence } = require('./nativeAnalysis');
@@ -43,14 +44,48 @@ async function readAnalysisRecord(root, relative) {
   return value;
 }
 
+function invalidRecovery() {
+  return Object.assign(new Error('分析记录无法核对，请重新分析并审阅候选内容'), { code: 'recovery_required', retryable: true });
+}
+
+// Recovery can present a pending review or an existing receipt. A plan alone
+// cannot authorize a commit, even if the summary no longer has a review ID.
+async function recoverAnalysis(root, restart) {
+  const plan = await readAnalysisRecord(root, '.mana/analysis-commit.json');
+  const summary = await readAnalysisRecord(root, '.mana/analysis-summary.json');
+  if (restart || (!plan && !summary)) return null;
+  if (!summary || typeof plan?.id !== 'string' || !Array.isArray(plan.changes)
+      || !['partial', 'complete'].includes(summary.status)) throw invalidRecovery();
+  if (plan.id.startsWith('review-')) {
+    if (summary.reviewId !== undefined && summary.reviewId !== plan.id) throw invalidRecovery();
+    const review = await require('./reviewRecords').get(root, plan.id);
+    if (review.kind !== 'analysis' || review.state === 'superseded' || summary.reviewState !== review.state
+        || !isDeepStrictEqual(review.plan, plan) || !isDeepStrictEqual(review.receipt, summary.receipt)) throw invalidRecovery();
+    return { ...summary, reviewId: review.id };
+  }
+  if (!/^analysis-[0-9]+$/u.test(plan.id) || summary.reviewId || summary.reviewState) throw invalidRecovery();
+  // Older standalone commits have a journal. A nested staging transaction
+  // persisted the receipt atomically in both records instead.
+  const committed = await storage.committedReceipt(root, plan);
+  const receipt = committed || plan.receipt;
+  if ((!committed && (plan.state !== 'committed' || !isDeepStrictEqual(plan.receipt, summary.receipt)))
+      || receipt?.planId !== plan.id || receipt.resources?.length !== plan.changes.length
+      || plan.changes.some((change, index) => {
+        const resource = receipt.resources[index];
+        return resource?.path !== change.relative || resource.beforeHash !== change.beforeHash
+          || digest(change.before) !== change.beforeHash || resource.afterHash !== digest(change.after);
+      })) throw invalidRecovery();
+  return { ...summary, receipt };
+}
+
 async function startAnalyses(stagingDir, options = {}) {
   const abortSignal = options.abortSignal;
   assertNotAborted(abortSignal);
-  const priorPlan = await readAnalysisRecord(stagingDir, '.mana/analysis-commit.json');
-  const priorSummary = await readAnalysisRecord(stagingDir, '.mana/analysis-summary.json');
-  if (priorPlan && priorSummary && !options.restart) {
-    _pending.set(stagingDir, { recoveryPlan: priorPlan, recoverySummary: priorSummary, abortSignal });
-    return { runIds: [], taskIds: [], recovered: true, chunkCount: priorSummary.chunkCount };
+  const recoverySummary = await storage.exclusive(stagingDir, () => recoverAnalysis(stagingDir, options.restart));
+  assertNotAborted(abortSignal);
+  if (recoverySummary) {
+    _pending.set(stagingDir, { recoverySummary, abortSignal });
+    return { runIds: [], taskIds: [], recovered: true, chunkCount: recoverySummary.chunkCount };
   }
   const chaptersDir = path.join(stagingDir, 'chapters');
   await assertContainedFile(stagingDir, chaptersDir);
@@ -177,11 +212,9 @@ async function finalizeAnalyses(stagingDir) {
   const pending = _pending.get(stagingDir);
   if (!pending) throw Object.assign(new Error('analysis state is missing; resume analysis from its checkpoint'), { code: 'provider_state_lost', retryable: true });
   try {
-    if (pending.recoveryPlan) {
-      const result = pending.recoverySummary;
-      if (!result.reviewId) result.receipt = await commitPlan(stagingDir, pending.recoveryPlan, () => writeJson(path.join(stagingDir, '.mana', 'analysis-commit.json'), pending.recoveryPlan));
-      await writeJson(path.join(stagingDir, '.mana', 'analysis-summary.json'), result);
-      return result;
+    if (pending.recoverySummary) {
+      assertNotAborted(pending.abortSignal);
+      return pending.recoverySummary;
     }
     const raw = await pending.promise;
     assertNotAborted(pending.abortSignal);
