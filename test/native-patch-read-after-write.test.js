@@ -99,6 +99,81 @@ async function checkAssetPreparation(entry, workspace) {
   assert.equal(evidence[0].beforeContent, 'partial mirror');
 }
 
+async function checkHierarchyWrites(dir) {
+  const data = require('../src/main/store/novelData');
+  const { novelPaths, outlineVolumePath, outlineSectionPath, outlineChapterPath } = require('../src/main/store/paths');
+  const np = novelPaths(dir);
+  const volume = outlineVolumePath(dir, 1);
+  const section = outlineSectionPath(dir, 1, 1);
+  const chapter = outlineChapterPath(dir, 1, 1, 1);
+  const files = [volume, section, chapter, np.outlineMaster, np.outlineNodes];
+  const snapshot = () => Promise.all(files.map(file => fs.readFile(file)));
+  const original = await snapshot();
+  const input = { master: [], volumes: [{ volumeIndex: 1, sections: [{ sectionIndex: 1,
+    chapterOutlines: [{ chapterIndex: 1, title: '新详纲', scenes: [] }] }] }] };
+  const external = path.join(path.dirname(dir), 'hand-written.md');
+  await fs.writeFile(external, '另一本书的手稿');
+  for (const file of [volume, section, chapter]) {
+    await fs.unlink(file);
+    await fs.link(external, file);
+    await assert.rejects(data.writeHierarchicalOutline(dir, input), { code: 'invalid_resource_name' });
+    assert.equal((await fs.stat(file)).ino, (await fs.stat(external)).ino);
+    await fs.unlink(file);
+    await fs.writeFile(file, original[files.indexOf(file)]);
+    assert.deepEqual(await snapshot(), original);
+  }
+  await fs.writeFile(chapter, Buffer.of(0xff));
+  const broken = await snapshot();
+  const withNewVolume = { ...input, volumes: [{ volumeIndex: 2, sections: [{ sectionIndex: 1 }] }, ...input.volumes] };
+  await assert.rejects(data.writeHierarchicalOutline(dir, withNewVolume), { code: 'invalid_utf8' });
+  assert.deepEqual(await snapshot(), broken, 'a late chapter error must not leave any changed documents');
+  await assert.rejects(fs.stat(path.dirname(outlineVolumePath(dir, 2))), { code: 'ENOENT' }, 'an empty directory would still appear as a new volume');
+  await fs.writeFile(chapter, original[2]);
+
+  const redirect = path.join(path.dirname(dir), 'other-book');
+  await fs.mkdir(redirect);
+  const nextVolume = path.dirname(outlineVolumePath(dir, 2));
+  await fs.symlink(redirect, nextVolume, 'dir');
+  await assert.rejects(data.writeHierarchicalOutline(dir, withNewVolume), { code: 'invalid_resource_name' });
+  assert.deepEqual(await fs.readdir(redirect), []);
+  await fs.unlink(nextVolume);
+  assert.deepEqual(await snapshot(), original);
+
+  const storage = require('../src/main/store/projectTransactions');
+  const writeFile = storage.writeFile;
+  storage.writeFile = async (file, ...args) => {
+    if (file === np.outlineMaster) throw new Error('模拟总纲保存失败');
+    return writeFile(file, ...args);
+  };
+  try { await assert.rejects(data.writeHierarchicalOutline(dir, input), /模拟总纲保存失败/); }
+  finally { storage.writeFile = writeFile; }
+  assert.deepEqual(await snapshot(), original, 'a failed final write must restore all earlier files');
+
+  for (const index of [-1, 1.5, '1/../../elsewhere', Number.MAX_SAFE_INTEGER + 1]) {
+    await assert.rejects(data.writeHierarchicalOutline(dir, { volumes: [{ volumeIndex: index }] }));
+    await assert.rejects(data.writeOutlineNodesToHierarchy(dir, [{ volumeIndex: index, sectionIndex: 1, chapterIndex: 1 }]));
+  }
+  await assert.rejects(fs.stat(path.join(dir, 'elsewhere')), { code: 'ENOENT' });
+  for (const key of ['volumeIndex', 'sectionIndex', 'chapterIndex']) {
+    const duplicate = structuredClone(input);
+    const volumeList = duplicate.volumes;
+    const sections = volumeList[0].sections;
+    const list = key === 'volumeIndex' ? volumeList : key === 'sectionIndex' ? sections : sections[0].chapterOutlines;
+    list.push({ [key]: '001' });
+    await assert.rejects(data.writeHierarchicalOutline(dir, duplicate), /重复/);
+  }
+  assert.deepEqual(await snapshot(), original);
+  assert.deepEqual((await data.listOutlineHierarchy(dir)).volumes, [1]);
+  const old = '0001';
+  await data.writeHierarchicalOutline(dir, { volumes: [{ volumeIndex: old }] });
+  assert.equal(await data.readOutlineVolume(dir, old), '# 第0001卷：\n');
+  assert.deepEqual(await fs.readFile(volume), original[0]);
+  const scenes = ['先', '后'].map((title, index) => ({ title, volumeIndex: index ? '001' : 1, sectionIndex: 1, chapterIndex: 1 }));
+  await data.writeOutlineNodesToHierarchy(dir, scenes);
+  assert.match(await data.readOutlineChapter(dir, 1, 1, 1), /## 先\n[\s\S]*## 后\n/);
+  assert.deepEqual((await data.readOutlineNodes(dir)).nodes.slice(-2).map(node => node.title), ['先', '后']);
+}
+
 async function checkOutlineTransactions(entry) {
   const data = require('../src/main/store/novelData');
   const { readResource, writeResource, deleteResource, stableJson } = require('../src/main/mcp/novelResources');
@@ -134,6 +209,7 @@ async function checkOutlineTransactions(entry) {
   assert.match(await data.readOutlineMaster(generated), /生成卷/);
   assert.match((await readResource({ dir: generated }, 'outline:chapter:1:1:1')).content, /生成场景/);
   assert.equal((await data.readOutlineNodes(generated)).nodes[0].title, '生成场景');
+  await checkHierarchyWrites(generated);
 
   await data.writeOutlineNodes(entry.dir, [{ title: '生成节点' }]);
   assert.match(await data.readOutlineMaster(entry.dir), /生成节点/);

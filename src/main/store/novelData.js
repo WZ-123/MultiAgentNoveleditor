@@ -9,7 +9,7 @@ const path = require('node:path');
 const fs = require('node:fs').promises;
 const { assertEntityId, entityFileName, characterFileName, listCharacterFiles, legacyFileIsCard, assertContainedFile, assertProjectFile, readProjectText, readOptionalProjectText } = require('./entityIdentity');
 const fastGlob = require('fast-glob');
-const { novelPaths, ensureNovelLayout, generateId, outlineVolumePath, outlineSectionPath, outlineChapterPath, outlineVolumeDir, outlineSectionDir } = require('./paths');
+const { novelPaths, ensureNovelLayout, generateId, outlineVolumePath, outlineSectionPath, outlineChapterPath } = require('./paths');
 const { computeChapterDisplayName, resolveDirectoryChapterNaming, toChineseNum } = require('../../domain/chapterNaming.mjs');
 const { CHARACTER_MEMORY_CATEGORIES, emptyCharacterMemory } = require('../../domain/characterMemory.mjs');
 const { parseFrontmatter, serializeFrontmatter, computeNextInsertName } = require('./frontmatter');
@@ -1193,10 +1193,14 @@ async function readTextOrEmpty(novelDir, file) {
   return (await readOptionalProjectText(novelDir, file)) ?? '';
 }
 
-async function replaceProjectText(novelDir, file, text) {
-  // Refuse to replace or delete an unreadable original, including invalid UTF-8.
-  await readOptionalProjectText(novelDir, file);
-  await storage.writeFile(file, text);
+async function replaceProjectTexts(novelDir, documents) {
+  // Validate every original before any write can create a visible volume or section.
+  for (const [file] of documents) await readOptionalProjectText(novelDir, file);
+  for (const [file, text] of documents) await storage.writeFile(file, text);
+}
+
+function replaceProjectText(novelDir, file, text) {
+  return replaceProjectTexts(novelDir, [[file, text]]);
 }
 
 // ---------------- Summaries ----------------
@@ -1363,9 +1367,11 @@ async function writeOutlineNodesToHierarchy(novelDir, nodes) {
     const v = n.volumeIndex;
     const s = n.sectionIndex;
     const c = n.chapterIndex;
+    // Check before joining and splitting keys: a minus sign is also a separator.
+    for (const index of [v, s, c]) if (index != null) assertOutlineIndex(index);
 
     if (c != null && s != null && v != null) {
-      const key = `${v}-${s}-${c}`;
+      const key = `${Number(v)}-${Number(s)}-${c}`;
       if (!chapters[key]) {
         chapters[key] = {
           chapterIndex: c,
@@ -1404,10 +1410,7 @@ async function writeOutlineNodesToHierarchy(novelDir, nodes) {
         chapterOutlines: [],
       };
     }
-    const existing = volumeMap[v].sections[s].chapterOutlines.find(x => x.chapterIndex === ch.chapterIndex);
-    if (!existing) {
-      volumeMap[v].sections[s].chapterOutlines.push(ch);
-    }
+    volumeMap[v].sections[s].chapterOutlines.push(ch);
   }
 
   // Merge section-only entries
@@ -1566,10 +1569,6 @@ function _masterToMd(masterItems) {
   return lines.join('\n');
 }
 
-function _pad(n) {
-  return String(n).padStart(3, '0');
-}
-
 /**
  * 将 HierarchicalOutline 按层级拆分写入多文件：
  * - outlines/outline.md — 总大纲（卷级摘要）
@@ -1581,8 +1580,12 @@ function _pad(n) {
  * @param {object} hierarchy - HierarchicalOutline
  */
 async function writeHierarchicalOutline(novelDir, hierarchy) {
-  ensureNovelLayout(novelDir);
   const allNodes = [];
+  const documents = new Map();
+  function add(file, content) {
+    if (documents.has(file)) throw identityError('大纲目标文件重复：' + path.relative(novelDir, file));
+    documents.set(file, content);
+  }
 
   if (!hierarchy || !Array.isArray(hierarchy.volumes)) {
     // Write empty master outline
@@ -1593,14 +1596,7 @@ async function writeHierarchicalOutline(novelDir, hierarchy) {
 
   for (const vol of hierarchy.volumes) {
     const volIdx = vol.volumeIndex;
-    const volDir = outlineVolumeDir(novelDir, volIdx);
-    await fs.mkdir(volDir, { recursive: true });
-
-    await storage.writeFile(
-      outlineVolumePath(novelDir, volIdx),
-      _volumeOutlineToMd(vol, volIdx),
-      'utf8'
-    );
+    add(outlineFile(novelDir, outlineVolumePath, volIdx), _volumeOutlineToMd(vol, volIdx));
 
     // Add volume node to flat nodes.json (preserve all fields)
     if (vol.metadata) {
@@ -1610,14 +1606,7 @@ async function writeHierarchicalOutline(novelDir, hierarchy) {
     if (!Array.isArray(vol.sections)) continue;
     for (const sec of vol.sections) {
       const secIdx = sec.sectionIndex;
-      const secDir = outlineSectionDir(novelDir, volIdx, secIdx);
-      await fs.mkdir(secDir, { recursive: true });
-
-      await storage.writeFile(
-        outlineSectionPath(novelDir, volIdx, secIdx),
-        _sectionOutlineToMd(sec, secIdx),
-        'utf8'
-      );
+      add(outlineFile(novelDir, outlineSectionPath, volIdx, secIdx), _sectionOutlineToMd(sec, secIdx));
 
       // Add section node to flat nodes.json (preserve all fields)
       if (sec.metadata) {
@@ -1628,11 +1617,7 @@ async function writeHierarchicalOutline(novelDir, hierarchy) {
       for (const ch of sec.chapterOutlines) {
         const chIdx = ch.chapterIndex;
 
-        await storage.writeFile(
-          outlineChapterPath(novelDir, volIdx, secIdx, chIdx),
-          _chapterOutlineToMd(ch, chIdx),
-          'utf8'
-        );
+        add(outlineFile(novelDir, outlineChapterPath, volIdx, secIdx, chIdx), _chapterOutlineToMd(ch, chIdx));
 
         if (Array.isArray(ch.scenes)) {
           for (const scene of ch.scenes) {
@@ -1648,12 +1633,10 @@ async function writeHierarchicalOutline(novelDir, hierarchy) {
     }
   }
 
-  // Write master outline
-  const masterMd = _masterToMd(hierarchy.master || []);
-  await writeOutlineMaster(novelDir, masterMd);
-
-  // Write aggregated nodes.json (MCP backward compat)
+  add(await resolveOutlineMasterPath(novelDir), _masterToMd(hierarchy.master || []));
+  // The existing project transaction rolls back nodes if a text target fails.
   await writeOutlineNodesDocument(novelDir, { schemaVersion: 1, nodes: allNodes });
+  await replaceProjectTexts(novelDir, documents);
 
   return { ok: true, nodeCount: allNodes.length };
 }
@@ -1678,11 +1661,13 @@ async function readOutlineMaster(novelDir) {
   return readTextOrEmpty(novelDir, await resolveOutlineMasterPath(novelDir));
 }
 
+function assertOutlineIndex(index) {
+  if (typeof index === 'string' && /^\d+$/u.test(index)) return;
+  if (!Number.isSafeInteger(index) || index < 0) throw identityError('大纲编号不合法');
+}
+
 function outlineFile(novelDir, file, ...indices) {
-  for (const index of indices) {
-    if (typeof index === 'string' && /^\d+$/u.test(index)) continue;
-    if (!Number.isSafeInteger(index) || index < 0) throw identityError('大纲编号不合法');
-  }
+  indices.forEach(assertOutlineIndex);
   return file(novelDir, ...indices);
 }
 
