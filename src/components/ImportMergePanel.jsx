@@ -5,6 +5,12 @@ import { MergeFileTree } from './MergeFileTree.jsx';
 import { MergeDiffView } from './MergeDiffView.jsx';
 import { MergeConflictItem } from './MergeConflictItem.jsx';
 
+// Older sessions may authorize different match targets for each character.
+function mergeItems({ items = [], identityCandidates }) {
+  if (!Array.isArray(identityCandidates)) return items;
+  return items.map(item => item.type === 'character' ? { ...item, identityCandidates } : item);
+}
+
 export function ImportMergePanel({ importId, novelId, onClose }) {
   const mana = typeof window !== 'undefined' ? window.mana : null;
 
@@ -32,10 +38,10 @@ export function ImportMergePanel({ importId, novelId, onClose }) {
   useEffect(() => {
     if (!mana?.import?.createMerge || !importId || !novelId) return;
     setLoading(true);
-    mana.import.createMerge(importId, novelId)
+    mana.import.createMerge(importId, novelId, { sharedCharacters: true })
       .then((result) => {
         setSessionId(result.sessionId);
-        setItems(result.items || []);
+        setItems(mergeItems(result));
         setSummary(result.summary || { total: 0, resolved: 0, disputed: 0, pending: 0 });
         if (result.items?.length > 0) setActiveItemId(result.items[0].id);
       })
@@ -56,6 +62,7 @@ export function ImportMergePanel({ importId, novelId, onClose }) {
     setError('');
     try {
       const updated = await mana.import.resolveConflict(sessionId, itemId, decision, {
+        sharedCharacters: true,
         resolvedContent: content,
         ...(Object.hasOwn(identityChoices, itemId) ? { matchCharacterId: identityChoices[itemId] || null } : {}),
         userNote: items.find((i) => i.id === itemId)?.userNote || '',
@@ -75,8 +82,8 @@ export function ImportMergePanel({ importId, novelId, onClose }) {
     setError('');
     try {
       await mana.import.resetMerge(sessionId, itemId);
-      const current = await mana.import.getMerge(sessionId);
-      setItems(current.items || []);
+      const current = await mana.import.getMerge(sessionId, { sharedCharacters: true });
+      setItems(mergeItems(current));
       const s = await mana.import.getMergeSummary(sessionId);
       setSummary(s);
     } catch (err) {
@@ -97,8 +104,8 @@ export function ImportMergePanel({ importId, novelId, onClose }) {
         if (['cancelled', 'completed'].includes(current.state)) { setOutcome(current); setSaving(false); return; }
       }
       setError(err?.message || String(err));
-      const current = await mana.import.getMerge(sessionId);
-      if (current) { setItems(current.items); setSummary(await mana.import.getMergeSummary(sessionId)); }
+      const current = await mana.import.getMerge(sessionId, { sharedCharacters: true });
+      if (current) { setItems(mergeItems(current)); setSummary(await mana.import.getMergeSummary(sessionId)); }
     } finally { committingRef.current = false; setSaving(false); }
   }, [sessionId, mana, onClose, importId, aiMerging]);
 
@@ -128,6 +135,7 @@ export function ImportMergePanel({ importId, novelId, onClose }) {
       if (requestId !== aiRequest.current || cancelRequested.current) return;
       if (typeof merged !== 'string' || !merged.trim()) throw new Error('AI 合并没有有效内容，冲突仍待解决');
       const updated = await mana.import.resolveConflict(sessionId, itemId, 'ai_merged', {
+        sharedCharacters: true,
         resolvedContent: merged,
         ...(Object.hasOwn(identityChoices, itemId) ? { matchCharacterId: identityChoices[itemId] || null } : {}),
         userNote,

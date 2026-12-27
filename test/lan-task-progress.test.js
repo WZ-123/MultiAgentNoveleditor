@@ -99,6 +99,11 @@ async function assertPublicSurface() {
   for (const api of [desktop, browser]) {
     await api.import.scanExisting('novel-1');
     await api.import.scanExisting('novel-1', { chapterNames: ['chapter-002.md'] });
+    await api.import.createMerge('import-a', 'novel-1');
+    await api.import.getMerge('session-a');
+    await api.import.createMerge('import-a', 'novel-1', { sharedCharacters: true });
+    await api.import.getMerge('session-a', { sharedCharacters: true });
+    await api.import.resolveConflict('session-a', 'item-1', 'left', { ...options, sharedCharacters: true });
     await api.import.resolveConflict('session-a', 'item-1', 'left', options);
     await api.import.resolveRunConflict('run-b', 'item-1', 'right', options);
     await api.import.resetMerge('session-a', 'item-1');
@@ -107,6 +112,11 @@ async function assertPublicSurface() {
   const expected = [
     { channel: 'mana:import:scanExisting', payload: { novelId: 'novel-1', options: {} } },
     { channel: 'mana:import:scanExisting', payload: { novelId: 'novel-1', options: { chapterNames: ['chapter-002.md'] } } },
+    { channel: 'mana:import:createMerge', payload: { importId: 'import-a', novelId: 'novel-1' } },
+    { channel: 'mana:import:getMerge', payload: { sessionId: 'session-a' } },
+    { channel: 'mana:import:createMerge', payload: { importId: 'import-a', novelId: 'novel-1', sharedCharacters: true } },
+    { channel: 'mana:import:getMerge', payload: { sessionId: 'session-a', sharedCharacters: true } },
+    { channel: 'mana:import:resolveConflict', payload: { sessionId: 'session-a', itemId: 'item-1', decision: 'left', ...options, sharedCharacters: true } },
     { channel: 'mana:import:resolveConflict', payload: { sessionId: 'session-a', itemId: 'item-1', decision: 'left', ...options } },
     { channel: 'mana:import:resolveConflict', payload: { runId: 'run-b', itemId: 'item-1', decision: 'right', ...options } },
     { channel: 'mana:import:resetMerge', payload: { sessionId: 'session-a', itemId: 'item-1' } },

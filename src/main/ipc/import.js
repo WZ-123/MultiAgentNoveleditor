@@ -153,17 +153,17 @@ function registerImportIpc() {
   }));
 
   // ---- Merge session ----
-  ipcMain.handle('mana:import:createMerge', safeIpc(async (_e, { importId, novelId }) => {
-    return saga().createMerge(importId, novelId);
+  ipcMain.handle('mana:import:createMerge', safeIpc(async (_e, { importId, novelId, sharedCharacters }) => {
+    return saga().createMerge(importId, novelId, { sharedCharacters: sharedCharacters === true });
   }));
 
-  ipcMain.handle('mana:import:getMerge', safeIpc(async (_e, { sessionId }) => {
-    return mergeEngine.getMergeSession(sessionId);
+  ipcMain.handle('mana:import:getMerge', safeIpc(async (_e, { sessionId, sharedCharacters }) => {
+    return mergeEngine.getMergeSession(sessionId, { sharedCharacters: sharedCharacters === true });
   }));
 
-  ipcMain.handle('mana:import:resolveConflict', safeIpc(async (_e, { runId, sessionId, itemId, decision, resolvedContent, userNote, matchCharacterId }) => {
+  ipcMain.handle('mana:import:resolveConflict', safeIpc(async (_e, { runId, sessionId, itemId, decision, resolvedContent, userNote, matchCharacterId, sharedCharacters }) => {
     if (runId) return saga().resolveConflict(runId, { itemId, decision, resolvedContent, userNote, matchCharacterId, ...(sessionId !== undefined ? { expectedSessionId: sessionId } : {}) });
-    return mergeEngine.resolveConflict(sessionId, itemId, decision, { resolvedContent, userNote, matchCharacterId });
+    return mergeEngine.resolveConflict(sessionId, itemId, decision, { resolvedContent, userNote, matchCharacterId, sharedCharacters: sharedCharacters === true });
   }));
 
   ipcMain.handle('mana:import:resetMerge', safeIpc(async (_e, { sessionId, itemId }) => {
