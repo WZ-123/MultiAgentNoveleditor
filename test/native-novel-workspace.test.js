@@ -159,7 +159,8 @@ async function checkMirrorIdentity(tmp) {
   assert.deepEqual((await collectNativeNovelChanges(workspace)).map(item => item.resourceRef), ['timeline:all']);
   const pair = [{ id: 'A', title: '甲' }, { id: 'a', title: '乙' }];
   await fsp.writeFile(events, JSON.stringify(pair));
-  if (await aliases('event-A', 'event-a')) {
+  const samePath = await aliases('event-A', 'event-a');
+  if (samePath) {
     await assert.rejects(collectNativeNovelChanges(workspace), { code: 'workspace_path_conflict' });
     await data.replaceTimeline(novel.dir, pair);
     await assert.rejects(refreshTimelineMirrors(novel, workspace, ['timeline:all']), {
@@ -172,11 +173,51 @@ async function checkMirrorIdentity(tmp) {
   await fsp.writeFile(events, workspace.snapshots.get('timeline:all').content);
   await fsp.writeFile(path.join(workspace.root, 'timeline/event-%41.json'), original);
   await assert.rejects(collectNativeNovelChanges(workspace), /重复映射/);
+  await data.replaceTimeline(novel.dir, [{ id: 'A', title: '更新后' }]);
+  const snapshots = new Map(workspace.snapshots);
+  await assert.rejects(refreshTimelineMirrors(novel, workspace, ['timeline:all']), { code: 'workspace_path_conflict' });
+  assert.deepEqual(workspace.snapshots, snapshots);
+  assert.equal(await fsp.readFile(first, 'utf8'), original);
   await fsp.unlink(path.join(workspace.root, 'timeline/event-%41.json'));
   await fsp.rename(first, path.join(workspace.root, 'timeline/event-%41.json'));
   assert.deepEqual(await collectNativeNovelChanges(workspace), []);
+  await refreshTimelineMirrors(novel, workspace, ['timeline:all']);
+  assert.deepEqual(await collectNativeNovelChanges(workspace), []);
+  assert.equal(workspace.snapshots.get('timeline:event:A').relativePath, 'timeline/event-%41.json');
+  assert.equal(JSON.parse(await fsp.readFile(path.join(workspace.root, 'timeline/event-%41.json'), 'utf8')).title, '更新后');
   await fsp.writeFile(path.join(workspace.root, 'timeline/event-%41.json'), '{"id":"A","title":"真变更"}');
   assert.deepEqual((await collectNativeNovelChanges(workspace)).map(item => item.resourceRef), ['timeline:event:A']);
+
+  await data.replaceTimeline(novel.dir, [pair[1]]);
+  await refreshTimelineMirrors(novel, workspace, ['timeline:all']);
+  assert.equal(JSON.parse(await fsp.readFile(path.join(timelineDir, 'event-%41.json'), 'utf8')).title, '真变更');
+  assert(workspace.snapshots.has('timeline:event:a'));
+
+  // Only the new ID is in the approved collection. The old spelling can
+  // release its path if clean; an unapproved edit must keep its baseline.
+  for (const dirty of [false, true]) {
+    await data.replaceTimeline(novel.dir, [pair[0]]);
+    const renamed = await sync(novel);
+    const old = renamed.snapshots.get('timeline:event:A');
+    if (dirty) await fsp.writeFile(first, '未批准的修改');
+    await data.replaceTimeline(novel.dir, [pair[1]]);
+    const refresh = refreshTimelineMirrors(novel, renamed, ['timeline:all']);
+    if (dirty && samePath) {
+      await assert.rejects(refresh, { code: 'workspace_path_conflict', message: /已保存/ });
+      assert(!renamed.snapshots.has('timeline:event:a'));
+    } else {
+      await refresh;
+      const next = renamed.snapshots.get('timeline:event:a');
+      assert.equal(JSON.parse(await fsp.readFile(path.join(renamed.root, next.relativePath), 'utf8')).id, 'a');
+    }
+    if (dirty) {
+      assert.equal(await fsp.readFile(first, 'utf8'), '未批准的修改');
+      assert.deepEqual(renamed.snapshots.get('timeline:event:A'), old);
+    } else {
+      assert(!renamed.snapshots.has('timeline:event:A'));
+      assert.deepEqual((await fsp.readdir(timelineDir)).sort(), ['event-a.json', 'events.json']);
+    }
+  }
   assert.equal((await fsp.readdir(root)).some(name => name.startsWith('.event-paths-')), false);
 }
 

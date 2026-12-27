@@ -4,7 +4,8 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { timelineEventIdKey } = require('../store/novelData');
-const { listResourceDescriptors, readWorkspaceResources, parseResourceRef, readResource, assertTimelineRepresentation } = require('../mcp/novelResources');
+const { assertContainedFile } = require('../store/entityIdentity');
+const { readTimelineResources, readWorkspaceResources, parseResourceRef, assertTimelineRepresentation } = require('../mcp/novelResources');
 
 function workspaceKey(novelId) {
   return crypto.createHash('sha256').update(String(novelId || '')).digest('hex').slice(0, 20);
@@ -126,46 +127,63 @@ async function syncNativeNovelWorkspace(entry, workspacesRoot) {
   return { root, snapshots };
 }
 
+function isTimelineRef(ref) {
+  return ref === 'timeline:all' || ref.startsWith('timeline:event:');
+}
+
 async function refreshTimelineMirrors(entry, workspace, changedRefs) {
-  if(!changedRefs.some(ref=>ref==='timeline:all'||ref.startsWith('timeline:event:')))return;
+  if (!changedRefs.some(isTimelineRef)) return;
   try {
-    await updateTimelineMirrors(entry, workspace, changedRefs);
+    await updateTimelineMirrors(entry, workspace, new Set(changedRefs));
   } catch (error) {
-    if (error.code !== 'workspace_path_conflict') throw error;
     error.message = '正式修改已保存，时间线镜像刷新失败。' + error.message;
-    error.details = { stage: 'workspace_refresh' };
+    error.details = { ...error.details, stage: 'workspace_refresh' };
     throw error;
   }
 }
 
-async function updateTimelineMirrors(entry, workspace, changedRefs) {
-  const timeline = await listResourceDescriptors(entry, { kinds: ['timeline'] });
-  const eventRefs = timeline.map(d => d.resourceRef);
-  await checkEventPaths(workspace.root, eventRefs);
-  const refs = new Set([...workspace.snapshots.keys(), ...eventRefs]);
-  let existingNames;
-  for(const ref of refs){
-    if((ref!=='timeline:all'&&!ref.startsWith('timeline:event:'))||changedRefs.includes(ref))continue;
-    const relativePath=resourceRelativePath(ref),target=path.join(workspace.root,relativePath),prior=workspace.snapshots.get(ref);
-    for(let current=target;;current=path.dirname(current)){
-      const stat=await fsp.lstat(current).catch(e=>e.code==='ENOENT'?null:Promise.reject(e));
-      if(stat?.isSymbolicLink())throw new Error('原生小说工作区不允许符号链接');
-      if(current===workspace.root)break;
+async function updateTimelineMirrors(entry, { root, snapshots }, changedRefs) {
+  const resources = await readTimelineResources(entry);
+  const directory = path.join(root, 'timeline');
+  await assertContainedFile(root, directory);
+  const paths = new Map();
+  for (const relativePath of await listFiles(root, directory)) {
+    const ref = resourceRefFromRelativePath(relativePath);
+    if (paths.has(ref)) throw pathConflict(relativePath);
+    paths.set(ref, relativePath);
+  }
+
+  // A clean obsolete mirror can release its path for a case-only rename.
+  // Check the entire new collection first, then remove before creating.
+  await checkEventPaths(root, resources.keys());
+  const obsolete = [...snapshots.keys()].filter(ref => isTimelineRef(ref) && !resources.has(ref));
+  for (const ref of [...obsolete, ...resources.keys()]) {
+    if (changedRefs.has(ref)) continue;
+    const relativePath = paths.get(ref) ?? resourceRelativePath(ref);
+    const target = path.join(root, relativePath);
+    const prior = snapshots.get(ref);
+    const resource = resources.get(ref);
+    if (prior && resource && prior.content === resource.content && prior.sourceHash === resource.sourceHash
+        && prior.relativePath === relativePath) continue;
+    await assertContainedFile(root, target);
+    const mirror = await fsp.readFile(target, 'utf8').catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    if (mirror !== null && !paths.has(ref)) throw pathConflict(relativePath);
+    // Local creates, edits and deletions retain their unapproved baseline.
+    if (mirror !== (prior?.content ?? null)) continue;
+    if (!resource) {
+      await fsp.rm(target, { force: true });
+      snapshots.delete(ref);
+      continue;
     }
-    const mirror=await fsp.readFile(target,'utf8').catch(e=>e.code==='ENOENT'?null:Promise.reject(e));
-    if (mirror !== null) {
-      existingNames ||= new Set(await fsp.readdir(path.dirname(target)));
-      if (!existingNames.has(path.basename(target))) throw pathConflict(relativePath);
-    }
-    // Preserve unrelated unapproved edits. They retain their old baseline and
-    // will need fresh preparation instead of being silently overwritten.
-    if(mirror!==(prior?.content??null))continue;
-    let resource;try{resource=await readResource(entry,ref);}catch(e){if(e.code!=='ENOENT'&&e.code!=='context_incomplete'&&e.code!=='timeline_corrupt')throw e;}
-    if(!resource){await fsp.rm(target,{force:true});workspace.snapshots.delete(ref);continue;}
-    await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
     if (prior) await fsp.writeFile(target, resource.content, { encoding: 'utf8', mode: 0o600 });
-    else await createMirror(target, resource.content);
-    workspace.snapshots.set(ref, { ...resource, relativePath });
+    else {
+      await fsp.mkdir(directory, { recursive: true, mode: 0o700 });
+      await createMirror(target, resource.content);
+    }
+    snapshots.set(ref, { ...resource, relativePath });
   }
 }
 

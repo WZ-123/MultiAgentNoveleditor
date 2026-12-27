@@ -144,6 +144,33 @@ async function listResourceDescriptors(entry, options = {}) {
   return buildDescriptors(entry, options);
 }
 
+function* timelineEventEntries(timeline) {
+  // readTimelineEvent returns the first matching row, even when legacy numeric
+  // and string IDs coincide. Keep every descriptor and its own display title.
+  const firstEventById = new Map();
+  for (const item of timeline) {
+    const key = novelData.timelineEventIdKey(item?.id);
+    if (key === null) continue;
+    const id = safeId(key, 'timeline id');
+    const descriptor = { resourceRef: `timeline:event:${id}`, kind: 'timeline', title: item.title || item.summary || id };
+    if (!firstEventById.has(key)) firstEventById.set(key, item);
+    yield { descriptor, event: firstEventById.get(key) };
+  }
+}
+
+// A missing projection can remove an existing mirror. Only infer absence from
+// a complete timeline, never from the tolerant listing used by search.
+async function readTimelineResources(entry) {
+  const timeline = await novelData.readTimelineStrict(entry.dir);
+  const resources = new Map();
+  function add(ref, value) {
+    if (!resources.has(ref)) resources.set(ref, serializeResource(entry, ref, parseResourceRef(ref), value));
+  }
+  add('timeline:all', timeline);
+  for (const { descriptor, event } of timelineEventEntries(timeline)) add(descriptor.resourceRef, event);
+  return resources;
+}
+
 // The normalized records belong to one enumeration only. Keep them separate
 // from descriptors so listing and search results cannot expose private fields.
 async function buildDescriptors(entry, options, entities) {
@@ -190,19 +217,9 @@ async function buildDescriptors(entry, options, entities) {
     descriptors.push(descriptor);
     entities?.set(descriptor, item);
   }
-  // readTimelineEvent returns the first matching row, even when legacy numeric
-  // and string IDs coincide. Keep every descriptor and its own display title.
-  const firstEventById = new Map();
-  for (const item of timeline) {
-    const key = novelData.timelineEventIdKey(item?.id);
-    if (key === null) continue;
-    const id = safeId(key, 'timeline id');
-    const descriptor = { resourceRef: `timeline:event:${id}`, kind: 'timeline', title: item.title || item.summary || id };
+  for (const { descriptor, event } of timelineEventEntries(timeline)) {
     descriptors.push(descriptor);
-    if (entities) {
-      if (!firstEventById.has(key)) firstEventById.set(key, item);
-      entities.set(descriptor, firstEventById.get(key));
-    }
+    entities?.set(descriptor, event);
   }
   for (const item of outlineHierarchy.chapters || []) descriptors.push({ resourceRef: `outline:chapter:${item.volIdx}:${item.secIdx}:${item.chIdx}`, kind: 'outline', title: `第${item.chIdx}章详纲` });
   return descriptors.filter(item => !kinds.size || kinds.has(item.kind)).sort((left, right) => left.resourceRef.localeCompare(right.resourceRef, 'zh-CN'));
@@ -381,6 +398,7 @@ module.exports = {
   parseResourceRef,
   proseRepetitionEvidence,
   readResource,
+  readTimelineResources,
   readWorkspaceResources,
   writeResource,
   deleteResource,
