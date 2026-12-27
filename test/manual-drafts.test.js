@@ -108,6 +108,78 @@ async function main() {
       await fs.symlink(path.join(root, 'external.md'), path.join(section, 'chapter-007.md'));
       assert.equal((await read({ ...chapter, chIdx: 7 })).ok, false);
     });
+    await test('summary, outline and style reject linked or corrupt text before reading or changing a draft', async () => {
+      const { readResource, writeResource, deleteResource } = require('../src/main/mcp/novelResources');
+      const { novelPaths, outlineChapterPath } = require('../src/main/store/paths');
+      const book = await novels.createNovel({ title: '资料边界', dir: path.join(root, 'text-boundary') });
+      const np = novelPaths(book.dir);
+      const source = await novels.createNovel({ title: '另一部书', dir: path.join(root, 'text-source') });
+      const other = novelPaths(source.dir).styleMemory;
+      await fs.writeFile(other, '另一部书的私有文本');
+      const name = 'chapter-001.md';
+      const cases = [
+        ['chapter-summary:' + name, path.join(np.summaries, name + '.md'), () => data.readSummary(book.dir, name),
+          () => data.appendSummary(book.dir, { chapterRef: name, summary: '改' }), true],
+        ['outline:master', np.outlineMaster, () => data.readOutlineMaster(book.dir)],
+        ['outline:chapter:1:1:1', outlineChapterPath(book.dir, 1, 1, 1), () => data.readOutlineChapter(book.dir, 1, 1, 1), null, true],
+        ['style:memory', np.styleMemory, () => data.readStyleMemory(book.dir), () => data.appendStyleMemory(book.dir, { delta: '改' })],
+      ];
+      for (const [ref, file, read, append, physical] of cases) {
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.rm(file, { force: true });
+        assert.equal(await read(), '');
+        if (physical) await assert.rejects(readResource(book, ref), { code: 'ENOENT' });
+        else assert.equal((await readResource(book, ref)).content, '');
+        await writeResource(book, ref, '');
+        assert.equal((await readResource(book, ref)).content, '');
+        if (physical) await deleteResource(book, ref);
+        else await fs.unlink(file);
+        for (const kind of ['hard', 'soft', 'invalid']) {
+          if (kind === 'hard') await fs.link(other, file);
+          if (kind === 'soft') await fs.symlink(other, file);
+          if (kind === 'invalid') await fs.writeFile(file, Buffer.from([255]));
+          const error = { code: kind === 'invalid' ? 'invalid_utf8' : 'invalid_resource_name' };
+          const before = await fs.readFile(file);
+          await assert.rejects(readResource(book, ref), error, ref + ' ' + kind);
+          await assert.rejects(read(), error);
+          await assert.rejects(writeResource(book, ref, '覆盖'), error);
+          if (append) await assert.rejects(append(), error);
+          if (physical) await assert.rejects(deleteResource(book, ref), error);
+          if (ref.startsWith('outline:')) await assert.rejects(commitManualDraft(book.dir, {
+            dataType: 'outline', draftId: ref + kind, revision: 0, resourcePath: file, baseline: before.toString(), value: '手动覆盖',
+          }), error);
+          assert.deepEqual(await fs.readFile(file), before);
+          await fs.unlink(file);
+        }
+      }
+      assert.equal(await fs.readFile(other, 'utf8'), '另一部书的私有文本');
+      await fs.writeFile(outlineChapterPath(book.dir, 1, 1, '0001'), '旧编号');
+      assert.equal(await data.readOutlineChapter(book.dir, 1, 1, '0001'), '旧编号');
+      assert.equal(await data.readOutlineChapter(book.dir, 1, 1, 1), '');
+      await assert.rejects(data.readOutlineChapter(book.dir, '1/../../style', 1, 1));
+      await assert.rejects(readResource(book, 'outline:chapter:9007199254740993:1:1'));
+      await fs.writeFile(np.outlineMain, '旧大纲');
+      await fs.link(other, np.outlineMaster);
+      await assert.rejects(data.readOutlineMaster(book.dir), { code: 'invalid_resource_name' });
+      assert.equal(await fs.readFile(np.outlineMain, 'utf8'), '旧大纲');
+    });
+    await test('MCP exact chapter filenames and legacy summary keys remain distinct', async () => {
+      const { readResource, writeResource, listResourceDescriptors } = require('../src/main/mcp/novelResources');
+      const book = await novels.createNovel({ title: '摘要文件名', dir: path.join(root, 'summary-paths') });
+      const chapterRef = 'chapter-雪.md';
+      await data.appendSummary(book.dir, { chapterRef, summary: '旧摘要' });
+      const ref = 'chapter-summary:' + chapterRef;
+      await assert.rejects(readResource(book, ref), { code: 'ENOENT' });
+      await writeResource(book, ref, '精确名称');
+      assert.equal((await readResource(book, ref)).content, '精确名称');
+      assert.match(await data.readSummary(book.dir, chapterRef), /旧摘要/);
+      const summaries = path.join(book.dir, 'summaries');
+      await fs.rename(summaries, summaries + '-saved');
+      await fs.symlink(path.join(dir, 'summaries'), summaries, 'dir');
+      await assert.rejects(listResourceDescriptors(book, { kinds: ['chapter-summary'] }), { code: 'invalid_resource_name' });
+      await assert.rejects(writeResource(book, ref, '禁止'), { code: 'invalid_resource_name' });
+      await assert.rejects(fs.access(path.join(dir, 'summaries', chapterRef + '.md')), { code: 'ENOENT' });
+    });
     await test('concurrent collection addition is not a deletion permit', async () => {
       await data.writeCharacter(dir, { id: 'a', name: '甲' });
       const baseline = await data.listCharacters(dir);

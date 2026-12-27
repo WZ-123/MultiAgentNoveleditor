@@ -6,6 +6,7 @@ const path = require('node:path');
 const novels = require('../src/main/store/novels');
 const data = require('../src/main/store/novelData');
 const search = require('../src/main/search/searchEngine');
+const resources = require('../src/main/mcp/novelResources');
 const tx = require('../src/main/store/projectTransactions');
 const { writeJson } = require('../src/main/store/jsonStore');
 const structure = { version: 2, volumes: [
@@ -271,15 +272,19 @@ async function check(name, fn) { try { await fn(); passed++; console.log('PASS',
       // First access to assets may create an index with its own write receipts.
       const existing = new Set((await fs.readdir(journalDir)).map(name => path.join(journalDir, name)));
       const read = fs.readFile;
-      let receipts = 0, configs = 0;
+      let receipts = 0, configs = 0, ledgers = 0;
       fs.readFile = async (file, ...args) => {
         if (existing.has(file)) receipts++;
         if (file === meta) configs++;
+        if (file === path.join(dir, '.mana', 'chapter-delete-receipts.json')) ledgers++;
         return read(file, ...args);
       };
       try {
         assert.equal((await search.searchChapterContent(dir, '正文', 10)).length, 2);
         assert.deepEqual([receipts, configs], [count, 0]);
+        const resource = await resources.readResource({ id: cfg.id, dir }, 'chapter:chapter-001.md');
+        assert.equal(resource.content, '原正文');
+        assert.equal(ledgers, 0);
         receipts = 0;
         assert.equal((await search.searchChapterNames(dir, '序', 10)).length, 2);
         assert.deepEqual([receipts, configs], [count, 1]);
@@ -305,6 +310,70 @@ async function check(name, fn) { try { await fn(); passed++; console.log('PASS',
       assert.equal((await search.searchNovel(dir, '   ')).status, 'complete');
     });
 
+    await check('chapter absence stays distinct from empty editor drafts and existing empty resources', async () => {
+      const dir = await fixture('chapter-empty');
+      const entry = { id: 'chapter-empty', dir };
+      const name = 'chapter-旧章.md';
+      assert.equal(await data.readChapter(dir, name), '');
+      assert.equal(await data.readChapterRaw(dir, name), '');
+      assert.equal((await data.readChapterWithMeta(dir, name)).exists, false);
+      assert.equal(await data.readChapterMeta(dir, name), null);
+      await assert.rejects(resources.readResource(entry, 'chapter:' + name), { code: 'ENOENT' });
+      await data.writeChapterWithMeta(dir, name, '', { title: '无正文' });
+      assert.equal((await resources.readResource(entry, 'chapter:' + name)).content, '');
+      assert.equal((await data.readChapterWithMeta(dir, name)).exists, true);
+      assert.match(await data.readChapterRaw(dir, name), /无正文/);
+    });
+    await check('chapter headings respect the 4096 byte limit and reject incomplete UTF-8 only at EOF', async () => {
+      const dir = await fixture('chapter-boundary');
+      const name = 'chapter-001.md';
+      const file = path.join(dir, 'chapters', name);
+      const head = Buffer.concat([Buffer.from('# OK\n'.padEnd(4095)), Buffer.from('界')]);
+      await fs.writeFile(file, Buffer.concat([head, Buffer.from([255])]));
+      assert.equal((await data.listChapterMetas(dir))[0].title, 'OK');
+      await assert.rejects(data.readChapter(dir, name), { code: 'invalid_utf8' });
+      await fs.writeFile(file, head.subarray(0, 4096));
+      await assert.rejects(data.readChapterMeta(dir, name), { code: 'invalid_utf8' });
+    });
+    await check('a linked chapter directory is rejected before enumeration or creation', async () => {
+      const dir = await fixture('linked-folder');
+      const other = await fixture('other-folder');
+      const chapters = path.join(dir, 'chapters');
+      await fs.rename(chapters, chapters + '-original');
+      await fs.symlink(path.join(other, 'chapters'), chapters, 'dir');
+      await assert.rejects(data.listChapters(dir), { code: 'invalid_resource_name' });
+      await assert.rejects(data.writeChapter(dir, 'chapter-new.md', '新章'), { code: 'invalid_resource_name' });
+      await assert.rejects(fs.access(path.join(other, 'chapters', 'chapter-new.md')), { code: 'ENOENT' });
+    });
+    for (const kind of ['symlink', 'link', 'invalid']) {
+      await check('chapter reads and mutations reject ' + kind + ' before exposing or replacing the file', async () => {
+        const dir = await fixture('chapter-' + kind);
+        const other = await fixture('other-' + kind);
+        const name = 'chapter-001.md';
+        const file = path.join(dir, 'chapters', name);
+        const foreign = path.join(other, 'chapters', name);
+        const revision = await data.createChapterRevision(dir, name, '历史稿');
+        await fs.unlink(file);
+        if (kind === 'invalid') await fs.writeFile(file, Buffer.from([255]));
+        else await fs[kind](foreign, file);
+        const code = kind === 'invalid' ? 'invalid_utf8' : 'invalid_resource_name';
+        for (const read of [data.readChapter, data.readChapterRaw, data.readChapterWithMeta, data.readChapterMeta]) {
+          await assert.rejects(read(dir, name), { code });
+        }
+        await assert.rejects(data.listChapterMetas(dir), { code });
+        await assert.rejects(data.listChaptersWithDisplay(dir), { code });
+        const failures = [];
+        assert.equal((await search.searchChapterContent(dir, '正文', 10, failures)).length, 1);
+        assert.deepEqual(failures.map(f => [f.resource, f.code]), [[name, code]]);
+        await assert.rejects(resources.readResource({ id: 'chapter-' + kind, dir }, 'chapter:' + name), { code });
+        await assert.rejects(data.readChapterRevision(dir, name, revision.id), { code });
+        await assert.rejects(data.deleteChapter(dir, name, { confirmed: true }), { code });
+        await assert.rejects(data.writeChapterWithMeta(dir, name, '重建', {}, { expectedExists: false }), { code });
+        await assert.rejects(data.writeChapter(dir, name, '覆盖'), { code });
+        assert.equal((await data.listChapterRevisions(dir, name)).length, 1);
+        assert.deepEqual(await fs.readFile(file), kind === 'invalid' ? Buffer.from([255]) : await fs.readFile(foreign));
+      });
+    }
     await check('chapter title failure waits for every started file read', async () => {
       const dir = await fixture('header-failure');
       const open = fs.open;

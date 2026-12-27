@@ -7,7 +7,7 @@
 
 const path = require('node:path');
 const fs = require('node:fs').promises;
-const { assertEntityId, entityFileName, safeEntityPath, assertContainedFile, readOptionalProjectText } = require('./entityIdentity');
+const { assertEntityId, entityFileName, safeEntityPath, assertContainedFile, assertProjectFile, readProjectText, readOptionalProjectText } = require('./entityIdentity');
 const fastGlob = require('fast-glob');
 const { novelPaths, ensureNovelLayout, generateId, outlineVolumePath, outlineSectionPath, outlineChapterPath, outlineVolumeDir, outlineSectionDir } = require('./paths');
 const { computeChapterDisplayName, resolveDirectoryChapterNaming, toChineseNum } = require('../../domain/chapterNaming.mjs');
@@ -1179,12 +1179,45 @@ async function syncTimelineEventsForChapter(novelDir, chapterRef, events) {
   });
 }
 
+async function readTextOrEmpty(novelDir, file) {
+  return (await readOptionalProjectText(novelDir, file)) ?? '';
+}
+
+async function replaceProjectText(novelDir, file, text) {
+  // Refuse to replace or delete an unreadable original, including invalid UTF-8.
+  await readOptionalProjectText(novelDir, file);
+  await storage.writeFile(file, text);
+}
+
 // ---------------- Summaries ----------------
 
+async function listSummaryFiles(novelDir) {
+  const { summaries } = novelPaths(novelDir);
+  if (!await assertContainedFile(novelDir, summaries)) return [];
+  return fs.readdir(summaries);
+}
+
+// Old summary keys were sanitized. MCP uses the exact chapter filename;
+// a Unicode name and its underscore substitution can be different files.
+function legacySummaryPath(novelDir, chapterRef) {
+  const safe = String(chapterRef).replace(/[^\w.-]/g, '_');
+  return path.join(novelPaths(novelDir).summaries, safe + '.md');
+}
+
+function storedSummaryPath(novelDir, name) {
+  return path.join(novelPaths(novelDir).summaries, assertChapterName(name) + '.md');
+}
+
+async function readStoredSummary(novelDir, name) {
+  return readProjectText(novelDir, storedSummaryPath(novelDir, name));
+}
+
+async function writeStoredSummary(novelDir, name, text) {
+  return replaceProjectText(novelDir, storedSummaryPath(novelDir, name), text);
+}
+
 async function appendSummary(novelDir, { chapterRef, summary, supplementMarkdown }) {
-  const np = ensureNovelLayout(novelDir);
-  const safe = String(chapterRef || 'unknown').replace(/[^\w.-]/g, '_');
-  const file = path.join(np.summaries, `${safe}.md`);
+  const file = legacySummaryPath(novelDir, chapterRef || 'unknown');
   const block = [
     `# ${chapterRef || 'Chapter'} Summary`,
     '',
@@ -1194,50 +1227,35 @@ async function appendSummary(novelDir, { chapterRef, summary, supplementMarkdown
   ]
     .filter(Boolean)
     .join('\n');
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  await storage.writeFile(file, block, 'utf8');
+  await replaceProjectText(novelDir, file, block);
   return { file, chapterRef };
 }
 
 async function readSummary(novelDir, chapterRef) {
-  const np = novelPaths(novelDir);
-  const safe = String(chapterRef).replace(/[^\w.-]/g, '_');
-  try { return await fs.readFile(path.join(np.summaries, `${safe}.md`), 'utf8'); }
-  catch (error) { if (error.code === 'ENOENT') return ''; throw error; }
+  return readTextOrEmpty(novelDir, legacySummaryPath(novelDir, chapterRef));
 }
 
 // ---------------- Style memory ----------------
 
 async function readStyleMemory(novelDir) {
-  const np = novelPaths(novelDir);
-  try {
-    const text = await fs.readFile(np.styleMemory, 'utf8');
-    return text;
-  } catch (err) {
-    if (err.code === 'ENOENT') return '';
-    throw err;
-  }
+  return readTextOrEmpty(novelDir, novelPaths(novelDir).styleMemory);
 }
 
 async function appendStyleMemory(novelDir, { delta }) {
-  const np = ensureNovelLayout(novelDir);
+  const np = novelPaths(novelDir);
   return fileLocks.withLocks([np.styleMemory], async () => {
-    let prev = '';
-    try { prev = await fs.readFile(np.styleMemory, 'utf8'); }
-    catch (err) { if (err.code !== 'ENOENT') throw err; }
+    const prev = await readStyleMemory(novelDir);
     const stamp = new Date().toISOString();
     const next = `${prev}${prev && !prev.endsWith('\n') ? '\n' : ''}\n<!-- ${stamp} -->\n${delta || ''}\n`;
-    await fs.mkdir(path.dirname(np.styleMemory), { recursive: true });
     await storage.writeFile(np.styleMemory, next, 'utf8');
     return { length: next.length };
   });
 }
 
 async function writeStyleMemory(novelDir, text) {
-  const np = ensureNovelLayout(novelDir);
+  const np = novelPaths(novelDir);
   return fileLocks.withLocks([np.styleMemory], async () => {
-    await fs.mkdir(path.dirname(np.styleMemory), { recursive: true });
-    await storage.writeFile(np.styleMemory, String(text || ''), 'utf8');
+    await replaceProjectText(novelDir, np.styleMemory, String(text || ''));
     return { length: (text || '').length };
   });
 }
@@ -1638,41 +1656,41 @@ async function writeHierarchicalOutline(novelDir, hierarchy) {
 async function resolveOutlineMasterPath(novelDir) {
   const np = novelPaths(novelDir);
   for (const file of [np.outlineMaster, np.outlineMain]) {
-    await assertContainedFile(novelDir, file);
-    try { await fs.access(file); return file; }
-    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (await assertProjectFile(novelDir, file)) return file;
   }
   return np.outlineMaster;
 }
 async function writeOutlineMaster(novelDir, text) {
-  ensureNovelLayout(novelDir);
-  await storage.writeFile(await resolveOutlineMasterPath(novelDir), text, 'utf8');
-}
-async function readOutlineText(novelDir, file) {
-  await assertContainedFile(novelDir, file);
-  try {
-    if (!(await fs.stat(file)).isFile()) throw identityError('大纲资源不是普通文件');
-    return await fs.readFile(file, 'utf8');
-  } catch (err) {
-    if (err.code === 'ENOENT') return '';
-    throw err;
-  }
+  await replaceProjectText(novelDir, await resolveOutlineMasterPath(novelDir), text);
 }
 
 async function readOutlineMaster(novelDir) {
-  return readOutlineText(novelDir, await resolveOutlineMasterPath(novelDir));
+  return readTextOrEmpty(novelDir, await resolveOutlineMasterPath(novelDir));
+}
+
+function outlineFile(novelDir, file, ...indices) {
+  for (const index of indices) {
+    if (typeof index === 'string' && /^\d+$/u.test(index)) continue;
+    if (!Number.isSafeInteger(index) || index < 0) throw identityError('大纲编号不合法');
+  }
+  return file(novelDir, ...indices);
 }
 
 async function readOutlineVolume(novelDir, volIdx) {
-  return readOutlineText(novelDir, outlineVolumePath(novelDir, volIdx));
+  return readTextOrEmpty(novelDir, outlineFile(novelDir, outlineVolumePath, volIdx));
 }
 
 async function readOutlineSection(novelDir, volIdx, secIdx) {
-  return readOutlineText(novelDir, outlineSectionPath(novelDir, volIdx, secIdx));
+  return readTextOrEmpty(novelDir, outlineFile(novelDir, outlineSectionPath, volIdx, secIdx));
 }
 
-async function readOutlineChapter(novelDir, volIdx, secIdx, chIdx) {
-  return readOutlineText(novelDir, outlineChapterPath(novelDir, volIdx, secIdx, chIdx));
+async function readOutlineChapter(novelDir, volIdx, secIdx, chIdx, { required = false } = {}) {
+  const file = outlineFile(novelDir, outlineChapterPath, volIdx, secIdx, chIdx);
+  return required ? readProjectText(novelDir, file) : readTextOrEmpty(novelDir, file);
+}
+
+async function writeOutlineChapter(novelDir, volIdx, secIdx, chIdx, text) {
+  await replaceProjectText(novelDir, outlineFile(novelDir, outlineChapterPath, volIdx, secIdx, chIdx), text);
 }
 
 /**
@@ -1737,7 +1755,7 @@ async function outlineTree(novelDir) {
   async function node(level, indices) {
     const { file, unit } = outlineLevels[level];
     const index = indices.at(-1);
-    const text = await readOutlineText(novelDir, file(novelDir, ...indices)).catch(() => '');
+    const text = await readTextOrEmpty(novelDir, file(novelDir, ...indices)).catch(() => '');
     return { index, title: outlineLabel(text, index, unit) };
   }
   for (const v of volumes.sort((a, b) => a - b)) {
@@ -1768,7 +1786,7 @@ async function readOutline(novelDir, selection = {}) {
   }
   const indices = keys.map(key => selection[key]);
   const target = await file(novelDir, ...indices);
-  const text = await readOutlineText(novelDir, target);
+  const text = await readTextOrEmpty(novelDir, target);
   const label = level === 'master'
     ? (target === novelPaths(novelDir).outlineMain ? '大纲' : '总大纲')
     : outlineLabel(text, indices.at(-1), unit);
@@ -1781,7 +1799,10 @@ async function readOutline(novelDir, selection = {}) {
 
 async function listChapters(novelDir) {
   const np = ensureNovelLayout(novelDir);
-  const files = await fastGlob('chapter-*.md', { cwd: np.chapters, absolute: false });
+  await assertContainedFile(novelDir, np.chapters);
+  // Enumerate names without dereferencing links. Each reader validates its own
+  // file, so full-text search can still return hits from unaffected chapters.
+  const files = await fastGlob('chapter-*.md', { cwd: np.chapters, onlyFiles: false, followSymbolicLinks: false });
   files.sort();
   return files.map((name) => ({
     name,
@@ -1789,32 +1810,15 @@ async function listChapters(novelDir) {
   }));
 }
 
-async function readChapter(novelDir, name) {
-  const np = novelPaths(novelDir);
-  const safeName = assertChapterName(name);
-  try {
-    const raw = await fs.readFile(path.join(np.chapters, safeName), 'utf8');
-    const { metadata, body } = parseFrontmatter(raw);
-    return metadata ? body : raw;
-  } catch (err) {
-    if (err.code === 'ENOENT') return '';
-    throw err;
-  }
+// Editor drafts may be absent. MCP requires the original ENOENT.
+async function readChapter(novelDir, name, { required = false } = {}) {
+  const file = chapterPath(novelDir, name);
+  const raw = required ? await readProjectText(novelDir, file) : await readTextOrEmpty(novelDir, file);
+  return parseFrontmatter(raw).body;
 }
 
-/**
- * Read raw chapter file content (including frontmatter, if any).
- * Used by character regeneration and other processes that need the original text.
- */
 async function readChapterRaw(novelDir, name) {
-  const np = novelPaths(novelDir);
-  const safeName = assertChapterName(name);
-  try {
-    return await fs.readFile(path.join(np.chapters, safeName), 'utf8');
-  } catch (err) {
-    if (err.code === 'ENOENT') return '';
-    throw err;
-  }
+  return readTextOrEmpty(novelDir, chapterPath(novelDir, name));
 }
 
 // Deletion generations live with the existing receipts, including after receipt
@@ -1836,31 +1840,25 @@ async function readChapterGeneration(novelDir, name) {
  * @returns {{ content: string, metadata: object|null, exists: boolean }}
  */
 async function readChapterWithMeta(novelDir, name) {
-  const np = novelPaths(novelDir);
   const safeName = assertChapterName(name);
-  try {
-    const raw = await fs.readFile(path.join(np.chapters, safeName), 'utf8');
-    const { metadata, body } = parseFrontmatter(raw);
-    return { content: metadata ? body : raw, metadata, exists: true, generation: await readChapterGeneration(novelDir, safeName) };
-  } catch (err) {
-    if (err.code === 'ENOENT') return { content: '', metadata: null, exists: false, generation: await readChapterGeneration(novelDir, safeName) };
-    throw err;
-  }
+  const raw = await readOptionalProjectText(novelDir, chapterPath(novelDir, safeName));
+  const { metadata, body } = parseFrontmatter(raw ?? '');
+  return { content: body, metadata, exists: raw !== null, generation: await readChapterGeneration(novelDir, safeName) };
 }
 
-async function _readChapterHead(filePath, start = 0, length = 4096) {
+async function _readChapterHead(novelDir, file) {
+  const stat = await assertProjectFile(novelDir, file);
+  if (!stat) return null;
+  const fd = await fs.open(file, 'r');
   try {
-    const fd = await fs.open(filePath, 'r');
-    try {
-      const buffer = Buffer.alloc(length);
-      const { bytesRead } = await fd.read(buffer, 0, length, start);
-      return buffer.toString('utf8', 0, bytesRead);
-    } finally {
-      await fd.close();
-    }
-  } catch (err) {
-    if (err.code === 'ENOENT') return null;
-    throw err;
+    const buffer = Buffer.alloc(4096);
+    const { bytesRead } = await fd.read(buffer, 0, buffer.length, 0);
+    // An incomplete character at the preview boundary is not a corrupt EOF.
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    try { return decoder.decode(buffer.subarray(0, bytesRead), { stream: bytesRead < stat.size }); }
+    catch { throw identityError('project resource is not valid UTF-8', 'invalid_utf8'); }
+  } finally {
+    await fd.close();
   }
 }
 
@@ -1894,7 +1892,7 @@ function _extractChapterMetaFromHead(head, name) {
 }
 
 /**
- * Read only frontmatter of a chapter file (reads first 2KB).
+ * Read only frontmatter of a chapter file (reads first 4KB).
  * Also returns a lightweight heading fallback for legacy files without frontmatter.
  * @returns {{ metadata: object|null, fileName: string, headingTitle: string }|null}
  */
@@ -1902,7 +1900,7 @@ async function readChapterMeta(novelDir, name) {
   const np = novelPaths(novelDir);
   const safeName = assertChapterName(name);
   const filePath = path.join(np.chapters, safeName);
-  const head = await _readChapterHead(filePath, 0, 4096);
+  const head = await _readChapterHead(novelDir, filePath);
   return _extractChapterMetaFromHead(head, safeName);
 }
 
@@ -1910,7 +1908,7 @@ async function listChapterMetas(novelDir) {
   const chapters = await listChapters(novelDir);
   const generations = chapterDeletionGenerations(await readJson(_chapterDeleteReceiptFile(novelDir), { receipts: [] }));
   const entries = await storage.finishReads(chapters.map(async (chapter) => {
-    const head = await _readChapterHead(chapter.path, 0, 4096);
+    const head = await _readChapterHead(novelDir, chapter.path);
     const meta = _extractChapterMetaFromHead(head, chapter.name);
     return meta && { ...meta, generation: generations[chapter.name] || 'initial' };
   }));
@@ -1921,10 +1919,17 @@ function sanitizeChapterContent(content) {
   return String(content ?? '');
 }
 
-async function writeChapter(novelDir, name, content) {
+async function prepareChapterWrite(novelDir, name) {
   const np = ensureNovelLayout(novelDir);
+  await assertContainedFile(novelDir, np.chapters);
   const safe = await assertWritableChapterName(novelDir, name);
   const file = path.join(np.chapters, safe);
+  const existingRaw = await readOptionalProjectText(novelDir, file);
+  return { safe, file, existingRaw };
+}
+
+async function writeChapter(novelDir, name, content) {
+  const { safe, file } = await prepareChapterWrite(novelDir, name);
   const receipt = await storage.writeFile(file, sanitizeChapterContent(content));
   return { name: safe, path: file, contentHash: receipt.contentHash, bytes: receipt.bytes };
 }
@@ -1938,13 +1943,9 @@ async function writeChapter(novelDir, name, content) {
  * @param {object} [metadata] - frontmatter fields like { title, volume, section }
  */
 async function writeChapterWithMeta(novelDir, name, content, metadata) {
-  const np = ensureNovelLayout(novelDir);
-  const safe = await assertWritableChapterName(novelDir, name);
+  const { safe, file, existingRaw } = await prepareChapterWrite(novelDir, name);
   const sanitizedContent = sanitizeChapterContent(content);
-  const file = path.join(np.chapters, safe);
-  let existingRaw = null;
-  try { existingRaw = await fs.readFile(file, 'utf8'); }
-  catch (error) { if (error?.code !== 'ENOENT') throw error; }
+  const existingParsed = parseFrontmatter(existingRaw ?? '');
   const generation = await readChapterGeneration(novelDir, safe);
   if (arguments.length >= 5) {
     const options = arguments[4] || {};
@@ -1959,17 +1960,15 @@ async function writeChapterWithMeta(novelDir, name, content, metadata) {
     }
     if (_hasOwn(options, 'baseContent')) {
       const expectedBaseContent = typeof options.baseContent === 'string' ? options.baseContent : '';
-      const existing = await readChapterWithMeta(novelDir, safe);
-      if ((existing?.content || '') !== expectedBaseContent) {
+      if (existingParsed.body !== expectedBaseContent) {
         throw new Error('chapter snapshot mismatch: the chapter changed after it was read. Read the latest chapter again before overwriting it.');
       }
     }
   }
   let output;
-  const existingParsed = existingRaw == null ? null : parseFrontmatter(existingRaw);
   // Metadata updates are partial; unmentioned extension fields remain owned by the file.
-  if (existingParsed?.metadata) metadata = { ...existingParsed.metadata, ...(metadata || {}) };
-  const sameMetadata = existingParsed?.metadata && JSON.stringify(existingParsed.metadata) === JSON.stringify(metadata || {});
+  if (existingParsed.metadata) metadata = { ...existingParsed.metadata, ...(metadata || {}) };
+  const sameMetadata = existingParsed.metadata && JSON.stringify(existingParsed.metadata) === JSON.stringify(metadata || {});
   if (sameMetadata) {
     const bodyStart = existingRaw.length - existingParsed.body.length;
     output = `${existingRaw.slice(0, bodyStart)}${sanitizedContent}`;
@@ -2087,7 +2086,7 @@ async function readChapterRevision(novelDir, name, revisionId) {
     entry,
     previewHash: contentHashExact(raw),
     targetGeneration: await readChapterGeneration(novelDir, safeName),
-    targetHash: storage.hash(await fs.readFile(chapterPath(novelDir, safeName)).catch(error => { if (error.code === 'ENOENT') return null; throw error; })),
+    targetHash: storage.hash(await readOptionalProjectText(novelDir, chapterPath(novelDir, safeName))),
     content: metadata ? body : raw,
     metadata: metadata || entry.metadata || null,
   };
@@ -2129,10 +2128,8 @@ async function deleteChapter(novelDir, name, options = {}) {
     if (previous) return previous;
 
     const file = chapterPath(novelDir, safeName);
-    let raw;
-    try { raw = await fs.readFile(file, 'utf8'); }
-    catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
+    const raw = await readOptionalProjectText(novelDir, file);
+    if (raw === null) {
       const receipt = {
         schemaVersion: 1, commandId, name: safeName, deleted: false,
         reason: 'not_found', treeChanged: false, deletedAt: new Date().toISOString(),
@@ -2621,20 +2618,14 @@ async function listChaptersWithDisplay(novelDir) {
   if (chapters.length === 0) return chapters;
   const { rule, separator } = await readChapterNaming(novelDir);
 
-  return chapters.map((ch, idx) => {
-    const seq = idx + 1;
-    // Try to read title from file content
-    let title = '';
-    try {
-      const content = require('node:fs').readFileSync(ch.path, 'utf8');
-      const m = content.match(/^#\s+(.+)/m);
-      if (m) title = m[1].trim();
-    } catch {}
-    return {
-      ...ch,
-      displayName: computeChapterDisplayName(rule, seq, separator, title),
-    };
-  });
+  // Legacy display names use the first H1 anywhere. Keep at most one full
+  // chapter in memory at a time, independently of the 4 KiB tree previews.
+  for (const [idx, chapter] of chapters.entries()) {
+    const content = await readChapterRaw(novelDir, chapter.name);
+    const title = content.match(/^#\s+(.+)/m)?.[1].trim() || '';
+    chapter.displayName = computeChapterDisplayName(rule, idx + 1, separator, title);
+  }
+  return chapters;
 }
 
 module.exports = {
@@ -2649,7 +2640,7 @@ module.exports = {
   // timeline
   timelineEventIdKey, timelineSearchFields, normalizeTimelineEvent, listTimeline, readTimelineStrict, readTimelineEvent, appendTimelineEvent, updateTimelineEvent, replaceTimelineEvent, replaceTimeline, dedupeTimeline, queryTimeline, syncTimelineEventsForChapter,
   // summaries
-  appendSummary, readSummary,
+  appendSummary, readSummary, listSummaryFiles, readStoredSummary, writeStoredSummary,
   // style
   readStyleMemory, appendStyleMemory, writeStyleMemory,
   // chapters
@@ -2659,7 +2650,7 @@ module.exports = {
   // outlines
   validateOutlineNodes, readOutlineNodes, writeOutlineNodesDocument, writeOutlineNodes, writeOutlineNodesToHierarchy,
   writeHierarchicalOutline,
-  resolveOutlineMasterPath, writeOutlineMaster, readOutlineMaster, readOutlineVolume, readOutlineSection, readOutlineChapter,
+  resolveOutlineMasterPath, writeOutlineMaster, readOutlineMaster, readOutlineVolume, readOutlineSection, readOutlineChapter, writeOutlineChapter,
   listOutlineHierarchy, readOutline,
   // chapter naming
   computeChapterDisplayName, computeDisplayNameForNovel, readChapterNaming, toChineseNum,

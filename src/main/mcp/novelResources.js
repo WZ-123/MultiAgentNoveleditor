@@ -1,12 +1,10 @@
 'use strict';
 
-const fsp = require('node:fs/promises');
-const path = require('node:path');
 const novelData = require('../store/novelData');
 const { readNovelMetadata, validateNovelMetadata } = require('../store/novels');
 const storage = require('../store/projectTransactions');
 const { writeJson } = require('../store/jsonStore');
-const { novelPaths, outlineChapterPath } = require('../store/paths');
+const { novelPaths } = require('../store/paths');
 const { parseFrontmatter } = require('../store/frontmatter');
 const { assertChapterName } = require('../store/resourceIdentity');
 const { hash, contractError } = require('../codex-runtime/contracts');
@@ -193,7 +191,7 @@ async function buildDescriptors(entry, options, entities) {
     needs('character','character-memory') ? novelData.listCharacters(entry.dir) : [],
     needs('asset') ? novelData.listAssets(entry.dir) : [],
     needs('timeline') ? novelData.listTimeline(entry.dir) : [],
-    needs('chapter-summary') ? fsp.readdir(path.join(entry.dir, 'summaries')).catch((error) => error?.code === 'ENOENT' ? [] : Promise.reject(error)) : [],
+    needs('chapter-summary') ? novelData.listSummaryFiles(entry.dir) : [],
     needs('outline') ? novelData.listOutlineHierarchy(entry.dir) : {chapters:[]},
   ]);
   const existingSummaryFiles = new Set(summaryFiles);
@@ -264,10 +262,10 @@ async function writeResource(entry, resourceRef, content) {
   const parsed = parseResourceRef(resourceRef);
   const value = typeof content === 'string' ? content : stableJson(content);
   if (parsed.kind === 'chapter') {
-    let meta = {};
-    let before = '';
-    try { const snapshot = await novelData.readChapterWithMeta(entry.dir, parsed.key); meta = snapshot.metadata || {}; before = snapshot.content || ''; } catch (error) { if (error?.code !== 'ENOENT') throw error; }
-    await novelData.writeChapterWithMeta(entry.dir, parsed.key, value, meta, { baseContent: before });
+    const snapshot = await novelData.readChapterWithMeta(entry.dir, parsed.key);
+    await novelData.writeChapterWithMeta(entry.dir, parsed.key, value, snapshot.metadata || {}, {
+      baseContent: snapshot.content, expectedExists: snapshot.exists, expectedGeneration: snapshot.generation,
+    });
   } else if (parsed.kind === 'character') await novelData.writeCharacter(entry.dir, JSON.parse(value));
   else if (parsed.kind === 'character-memory') await novelData.writeCharacterMemory(entry.dir, JSON.parse(value), parsed.key);
   else if (parsed.kind === 'asset') {
@@ -281,7 +279,7 @@ async function writeResource(entry, resourceRef, content) {
   } else if (parsed.kind === 'style') await novelData.writeStyleMemory(entry.dir, value);
   else if (parsed.kind === 'outline' && parsed.key === 'nodes') await novelData.writeOutlineNodesDocument(entry.dir, parseCandidateJson(resourceRef, value));
   else if (parsed.kind === 'outline' && parsed.key === 'master') await novelData.writeOutlineMaster(entry.dir, value);
-  else if (parsed.kind === 'outline' && parsed.key === 'chapter') await storage.writeFile(outlineChapterPath(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex), value);
+  else if (parsed.kind === 'outline' && parsed.key === 'chapter') await novelData.writeOutlineChapter(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex, value);
   else if (parsed.kind === 'world') {
     if (parsed.key === 'lore') {
       const { lore } = await novelData.readWorld(entry.dir, { fields: ['lore'] });
@@ -293,7 +291,7 @@ async function writeResource(entry, resourceRef, content) {
     // Direct writes and crash recovery may bypass candidate preparation.
     const current = await readNovelMetadata(entry.dir, { expectedId: entry.id });
     await writeJson(novelPaths(entry.dir).novelMeta, parseCandidateJson('novel:meta', value, current.id));
-  } else if (parsed.kind === 'chapter-summary') await storage.writeFile(path.join(entry.dir, 'summaries', `${parsed.key}.md`), value);
+  } else if (parsed.kind === 'chapter-summary') await novelData.writeStoredSummary(entry.dir, parsed.key, value);
   else throw new Error(`该资源暂不支持写入：${resourceRef}`);
 }
 async function deleteResource(entry, resourceRef) {
@@ -304,8 +302,8 @@ async function deleteResource(entry, resourceRef) {
   else if (parsed.kind === 'character-memory') await novelData.deleteCharacterMemory(entry.dir, parsed.key);
   else if (parsed.kind === 'asset') await novelData.deleteAsset(entry.dir, parsed.key);
   else if (parsed.kind === 'timeline-event') await novelData.replaceTimelineEvent(entry.dir, parsed.key, null);
-  else if (parsed.kind === 'outline' && parsed.key === 'chapter') await storage.writeFile(outlineChapterPath(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex), null);
-  else if (parsed.kind === 'chapter-summary') await storage.writeFile(path.join(entry.dir, 'summaries', `${parsed.key}.md`), null);
+  else if (parsed.kind === 'outline' && parsed.key === 'chapter') await novelData.writeOutlineChapter(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex, null);
+  else if (parsed.kind === 'chapter-summary') await novelData.writeStoredSummary(entry.dir, parsed.key, null);
   else throw Object.assign(new Error(`该资源不允许删除：${resourceRef}`), { code: 'unsupported_resource_deletion' });
 }
 
@@ -315,13 +313,9 @@ async function readResource(entry, resourceRef) {
   if (parsed.kind === 'novel') {
     value = await readNovelMetadata(entry.dir, { expectedId: entry.id });
   } else if (parsed.kind === 'chapter') {
-    // The editor treats a missing file as an empty draft. Resource and
-    // transaction reads must distinguish absence from an existing empty file.
-    const raw = await fsp.readFile(path.join(novelPaths(entry.dir).chapters, parsed.key), 'utf8');
-    const { metadata, body } = parseFrontmatter(raw);
-    value = metadata ? body : raw;
+    value = await novelData.readChapter(entry.dir, parsed.key, { required: true });
   }
-  else if (parsed.kind === 'chapter-summary') value = await fsp.readFile(path.join(novelPaths(entry.dir).summaries, `${parsed.key}.md`), 'utf8');
+  else if (parsed.kind === 'chapter-summary') value = await novelData.readStoredSummary(entry.dir, parsed.key);
   else if (parsed.kind === 'character') value = await novelData.readCharacter(entry.dir, parsed.key);
   else if (parsed.kind === 'character-memory') value = await novelData.readStoredCharacterMemory(entry.dir, parsed.key);
   else if (parsed.kind === 'asset') value = await novelData.readAsset(entry.dir, parsed.key);
@@ -331,7 +325,7 @@ async function readResource(entry, resourceRef) {
   else if (parsed.kind === 'outline' && parsed.key === 'nodes') value = await novelData.readOutlineNodes(entry.dir);
   else if (parsed.kind === 'outline' && parsed.key === 'hierarchy') value = await novelData.listOutlineHierarchy(entry.dir);
   else if (parsed.kind === 'outline' && parsed.key === 'master') value = await novelData.readOutlineMaster(entry.dir);
-  else if (parsed.kind === 'outline' && parsed.key === 'chapter') value = await fsp.readFile(outlineChapterPath(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex), 'utf8');
+  else if (parsed.kind === 'outline' && parsed.key === 'chapter') value = await novelData.readOutlineChapter(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex, { required: true });
   else if (parsed.kind === 'world') {
     const world = await novelData.readWorld(entry.dir, { fields: [parsed.key] });
     value = world[parsed.key];
