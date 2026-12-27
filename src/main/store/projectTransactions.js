@@ -12,18 +12,34 @@ const { assertContainedFile } = require('./entityIdentity');
 const { rawAtomicWriteFile } = require('./atomicFile');
 const context = new AsyncLocalStorage();
 const leases = new AsyncLocalStorage();
-const roots = new Set(), rootAliases = new Map(), tails = new Map();
+const roots = new Map(), rootAliases = new Map(), tails = new Map();
 function canonicalRoot(root) { try { return require('node:fs').realpathSync(root); } catch (e) { if (e.code !== 'ENOENT') throw e; const absolute = path.resolve(root); const parent = path.dirname(absolute); return parent === absolute ? absolute : path.join(canonicalRoot(parent), path.basename(absolute)); } }
 function canonicalFile(file) { return path.join(canonicalRoot(path.dirname(file)), path.basename(file)); }
 const hash = (v) => v === null ? 'missing' : crypto.createHash('sha256').update(v).digest('hex');
 function planFingerprint(plan) { return require('../jsonDigest').jsonDigest(plan.changes.map(({ relative, beforeHash, after }) => ({ relative, beforeHash, after }))); }
 async function read(file, encoding = 'utf8') { try { return await fs.readFile(file, encoding); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } }
-function registerRoot(root) { const canonical = canonicalRoot(root); roots.add(canonical); rootAliases.set(path.resolve(root), canonical); }
+// Match path.relative's case handling without changing the actual disk path.
+const rootKey = process.platform === 'win32' ? dir => dir.toLowerCase() : dir => dir;
+function registerRoot(root) {
+  const canonical = canonicalRoot(root);
+  roots.set(rootKey(canonical), canonical);
+  rootAliases.set(rootKey(path.resolve(root)), canonical);
+}
 function within(root, file) { const r = path.relative(root, file); return !!r && !r.startsWith('..') && !path.isAbsolute(r); }
 async function rootFor(file) {
-  const alias = [...rootAliases.keys()].filter((r) => within(r, file)).sort((a, b) => b.length - a.length)[0];
-  if (alias) { await assertContainedFile(alias, file); return rootAliases.get(alias); }
-  const known = [...roots].filter((r) => within(r, file)).sort((a, b) => b.length - a.length)[0];
+  // Prefer the closest registered alias over any canonical fallback. Lookup
+  // depends only on the depth of this file, not on previously opened projects.
+  let known;
+  for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
+    const key = rootKey(dir);
+    const alias = rootAliases.get(key);
+    if (alias && within(dir, file)) {
+      await assertContainedFile(dir, file);
+      return alias;
+    }
+    if (!known && roots.has(key) && within(dir, file)) known = roots.get(key);
+    if (dir === path.dirname(dir)) break;
+  }
   if (known) return known;
   for (let dir = path.dirname(file); dir !== path.dirname(dir); dir = path.dirname(dir)) {
     try { if ((await fs.stat(path.join(dir, '.mana'))).isDirectory()) { await assertContainedFile(dir, file); registerRoot(dir); return canonicalRoot(dir); } } catch (e) { if (e.code !== 'ENOENT') throw e; }

@@ -58,6 +58,51 @@ async function resolveAll(root, reviewId, overrides = {}) {
         assert.equal(await storage.read(value), 'first');
       });
     });
+    await test('registered aliases take precedence, then the closest real root owns the write', async () => {
+      const storage = require('../src/main/store/projectTransactions');
+      const canonical = await fs.realpath(root);
+      const parent = path.join(canonical, 'priority'), alias = path.join(root, 'priority-alias');
+      const child = path.join(parent, 'child');
+      await fs.mkdir(child, { recursive: true });
+      await fs.symlink(parent, alias, 'dir');
+      storage.registerRoot(path.join(alias, 'child'));
+      // The real child is known, but the original path matches the parent registration.
+      await assert.rejects(storage.transaction(parent, async () => {
+        await storage.writeFile(path.join(child, 'value'), 'parent-owned');
+        throw new Error('abort parent');
+      }), /abort parent/);
+      assert.equal(await storage.read(path.join(child, 'value')), null);
+
+      const real = path.join(canonical, 'canonical-only'), secondAlias = path.join(root, 'canonical-alias');
+      await fs.mkdir(path.join(real, 'child'), { recursive: true });
+      await fs.symlink(real, secondAlias, 'dir');
+      storage.registerRoot(secondAlias);
+      storage.registerRoot(path.join(secondAlias, 'child'));
+      await storage.writeFile(path.join(real, 'child', 'value'), 'child-owned');
+      await fs.access(path.join(real, 'child', '.mana', 'transactions'));
+      await assert.rejects(fs.access(path.join(real, '.mana')), { code: 'ENOENT' });
+    });
+    await test('unrelated registered projects do not increase path comparisons on each write', async () => {
+      const storage = require('../src/main/store/projectTransactions');
+      const dir = path.join(root, 'indexed-root'), file = path.join(dir, 'value');
+      await storage.exclusive(dir, async () => {
+        await fs.writeFile(file, 'same');
+        async function comparisons() {
+          const relative = path.relative;
+          let count = 0;
+          path.relative = (...args) => { count++; return relative(...args); };
+          try {
+            await storage.writeFile(file, 'same');
+            await storage.appendFile(file, '');
+            return count;
+          } finally { path.relative = relative; }
+        }
+        await storage.writeFile(file, 'same'); // Register the canonical spelling of temporary-directory aliases.
+        const baseline = await comparisons();
+        for (let i = 0; i < 100; i++) storage.registerRoot(path.join(root, 'history-' + i));
+        assert.equal(await comparisons(), baseline);
+      });
+    });
     await test('ordinary file locks release completed and rejected writes across projects', async () => {
       const { ResourceLockService } = require('../src/main/store/resourceLockService');
       const lockOwners = new Set();
