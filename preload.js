@@ -70,6 +70,7 @@ function createManaApi({ request, onChannel, prompt, localOnly }) {
     getChapterNaming: (id) => invoke('mana:novel:getChapterNaming', { id }),
     setChapterNaming: (id, rule, separator) => invoke('mana:novel:setChapterNaming', { id, rule, separator }),
     nextChapterName: (id) => invoke('mana:novel:nextChapterName', { id }),
+    onDataChanged: (handler) => onChannel('mana:novel:dataChanged', handler),
     onChapterChanged: (handler) => onChannel('mana:chapter:changed', handler),
     onActiveChanged: (handler) => onChannel('mana:novel:activeChanged', handler),
     listCharacters: (id) => invoke('mana:novel:listCharacters', { id }),

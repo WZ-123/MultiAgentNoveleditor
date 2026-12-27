@@ -38,16 +38,42 @@ function emit(channel, payload, reportSendFailure = false) {
   }
 }
 
+const sectionByResource = new Map([
+  ['character', 'characters'], ['character-memory', 'characters'], ['asset', 'assets'],
+  ['world', 'world'], ['timeline', 'timeline'], ['outline', 'outline'], ['style', 'style'],
+]);
+const dataSections = new Set(sectionByResource.values());
+
+function emitDataChanged(novelId, sections, draftId) {
+  if (typeof novelId !== 'string' || !novelId) return;
+  const changed = [...new Set(sections.filter(section => dataSections.has(section)))];
+  if (!changed.length) return;
+  const payload = { novelId, sections: changed };
+  if (typeof draftId === 'string' && draftId) payload.draftId = draftId;
+  emit('mana:novel:dataChanged', payload, true);
+}
+
+function emitCommittedResources(novelId, resources) {
+  if (!Array.isArray(resources) || !resources.length) return;
+  const sections = [];
+  for (const resource of resources) {
+    const ref = resource?.resourceRef;
+    if (typeof ref !== 'string') continue;
+    if (ref.startsWith('chapter:')) {
+      emit('mana:chapter:changed', {
+        novelId, name: ref.slice('chapter:'.length),
+        action: resource.mode === 'delete' ? 'delete' : 'update',
+      }, true);
+    } else if (resource.changed !== false) {
+      sections.push(sectionByResource.get(ref.split(':', 1)[0]));
+    }
+  }
+  emitDataChanged(novelId, sections);
+}
+
 function emitCodexEvent(payload) {
   emit('mana:codex:event', payload, true);
-  for (const resource of payload.committedResources || []) {
-    if (!resource.resourceRef.startsWith('chapter:')) continue;
-    emit('mana:chapter:changed', {
-      novelId: payload.novelId,
-      name: resource.resourceRef.slice('chapter:'.length),
-      action: resource.mode === 'delete' ? 'delete' : 'update',
-    }, true);
-  }
+  emitCommittedResources(payload.novelId, payload.committedResources);
 }
 
 function emitModelConfigChanged(action) {
@@ -70,4 +96,4 @@ function progressReporter(event, requestId) {
   };
 }
 
-module.exports = { emit, emitCodexEvent, emitModelConfigChanged, subscribe, progressReporter };
+module.exports = { emit, emitDataChanged, emitCommittedResources, emitCodexEvent, emitModelConfigChanged, subscribe, progressReporter };

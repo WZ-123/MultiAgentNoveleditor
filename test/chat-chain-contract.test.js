@@ -111,11 +111,18 @@ async function main() {
   assert.equal((await service.getRunState({ runId: plain.runId })).capability, 'text-only');
   await service._finalizeRun(service.activeRuns.get('plain'), { type: 'turn_completed', runId: plain.runId, conversationId: t.id });
 
-  const { mergeRunState, committedSections } = await import('../src/components/chatRunState.mjs');
+  const { mergeRunState } = await import('../src/components/chatRunState.mjs');
   const newer = { runId: 'new', startedAt: '2026-09-22', version: 4 };
   assert.equal(mergeRunState(newer, { ...newer, version: 3 }), newer);
   assert.equal(mergeRunState(newer, { runId: 'old', startedAt: '2026-09-21', version: 99 }), newer);
-  assert.deepEqual(committedSections([{ resourceRef: 'character:a' }, { resourceRef: 'world:lore' }]), ['characters', 'world']);
+  const events = require('../src/main/events/clientEvents');
+  const changes = [];
+  const off = events.subscribe(({ channel, payload }) => {
+    if (channel === 'mana:novel:dataChanged') changes.push(payload);
+  });
+  events.emitCodexEvent({ novelId: a.id, committedResources: [{ resourceRef: 'character:a' }, { resourceRef: 'world:lore' }] });
+  off();
+  assert.deepEqual(changes, [{ novelId: a.id, sections: ['characters', 'world'] }]);
   const editedHistoryMessage = (await history.getThread(t.id)).messages.find(m => m.runtimeTaskRunId === 'plain');
   await history.updateCodexBinding(t.id, { schemaVersion: 1, threadId: 'stale-native-thread' });
   await history.editMessage(t.id, editedHistoryMessage.id, '用户事后修正的历史文字');

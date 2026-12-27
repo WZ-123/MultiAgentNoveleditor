@@ -40,6 +40,45 @@ async function runManualDraftsUi(win) {
   const originalCommit = drafts.commitManualDraft;
   let checks = 0;
   const pass = name => { checks++; console.log('TEST_PASS manual_drafts_ui ' + name); };
+  async function settleReplies() {
+    // Let the IPC reply and React updates settle before opening the real editor.
+    await new Promise(resolve => setImmediate(resolve));
+    await js(async () => {
+      await window.mana.novel.active();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    });
+  }
+  const writeCard = card => js((id, card) => window.mana.novel.writeCharacter(id, card), a.id, card);
+  async function checkCharacterRefresh() {
+    const toggle = () => js(() => document.querySelector('button[title="在编辑器中打开角色卡"]').previousElementSibling.click());
+    const shown = name => js(name => document.querySelector('[data-character-preview="concurrent"]')?.innerText.includes(name)
+      && !!document.querySelector(`[aria-label="编辑角色卡 ${name}"]`), name);
+    const original = data.listCharacters;
+    let release;
+    data.listCharacters = async (...args) => {
+      const result = await original(...args);
+      if (!release && args[0] === a.dir) await new Promise(resolve => { release = resolve; });
+      return result;
+    };
+    try {
+      await toggle();
+      await wait(() => !!release, 'sidebar read not held');
+      await toggle();
+      await wait(() => js(() => !document.querySelector('button[title="在编辑器中打开角色卡"]').parentElement.nextElementSibling),
+        'character preview not collapsed');
+      await writeCard({ id: 'concurrent', name: '折叠期间更新' });
+      await toggle();
+      await wait(() => shown('折叠期间更新'), 'reopened preview or tab not updated');
+      await writeCard({ id: 'concurrent', name: '展开期间更新' });
+      await wait(() => shown('展开期间更新'), 'open preview or tab not updated');
+    } finally {
+      data.listCharacters = original;
+      release?.();
+    }
+    await settleReplies();
+    assert.equal(await shown('展开期间更新'), true, 'late preview overwrote the latest character');
+    pass('character_preview_and_tab_follow_writes_across_collapse_and_late_read');
+  }
   async function checkOutlines() {
     const volume = 'volume-002', section = volume + '/section-003';
     const files = { notes: '000-notes.md', legacy: 'main.md', master: 'outline.md',
@@ -62,10 +101,10 @@ async function runManualDraftsUi(win) {
         }
       }
     };
+    const preview = () => js(() => document.querySelector('button[title="在编辑器中打开大纲"]')
+      .parentElement.nextElementSibling?.innerText.trim());
     const checkMaster = async (expected, name) => {
       await js(() => document.querySelector('button[title="在编辑器中打开大纲"]').previousElementSibling.click());
-      const preview = () => js(() => document.querySelector('button[title="在编辑器中打开大纲"]')
-        .parentElement.nextElementSibling?.innerText.trim());
       await wait(async () => [...Object.values(first), ...Object.values(second)].includes(await preview()),
         'outline sidebar did not finish loading the fixture');
       assert.equal(await preview(), expected, 'sidebar must show the authoritative master outline');
@@ -107,18 +146,18 @@ async function runManualDraftsUi(win) {
         novels.withRegisteredNovel = read;
         release?.();
       }
-      // Let the IPC reply and React updates settle before opening the real editor.
-      await new Promise(resolve => setImmediate(resolve));
-      await js(async () => {
-        await window.mana.novel.active();
-        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-      });
+      await settleReplies();
     };
     const update = async key => {
       first[key] += '（甲手改）';
       await input(first[key]);
       await save();
       await checkFiles();
+      if (key === 'legacy' || key === 'master') {
+        await wait(async () => await preview() === first[key], 'open sidebar did not refresh after saving ' + files[key]);
+        await displayed(first[key]);
+        await shot('outline-refreshed-' + key);
+      }
     };
 
     await checkMaster(first.legacy, 'outline-legacy');
@@ -198,18 +237,20 @@ async function runManualDraftsUi(win) {
     await data.writeCharacter(a.dir, { id: 'concurrent', name: '并发新角色' });
     await save(); assert.equal((await data.readCharacter(a.dir, 'person-a')).name, '甲手改'); assert.equal((await data.readCharacter(a.dir, 'concurrent')).name, '并发新角色'); pass('concurrent_addition_survives_advanced_save');
     await edit(); const beforeConflict = JSON.parse(await text()); beforeConflict.find(c => c.id === 'person-a').name = '本地冲突草稿'; await input(JSON.stringify(beforeConflict));
-    await data.writeCharacter(a.dir, { ...await data.readCharacter(a.dir, 'person-a'), name: '并发正式版本' });
-    await click('[data-testid="data-tab-save"]'); await wait(() => js(() => document.body.innerText.includes('草稿已保留')), 'conflict feedback missing');
+    await writeCard({ ...await data.readCharacter(a.dir, 'person-a'), name: '并发正式版本' });
+    await wait(() => js(() => document.querySelector('[data-testid="data-tab-editor"]')?.innerText.includes('资料已被其他任务更新')), 'draft not warned about another write');
+    await click('[data-testid="data-tab-save"]'); await wait(() => js(() => document.body.innerText.includes('保存失败') && document.body.innerText.includes('草稿已保留')), 'conflict feedback missing');
     assert.equal(JSON.parse(await text()).find(c => c.id === 'person-a').name, '本地冲突草稿'); assert.equal((await data.readCharacter(a.dir, 'person-a')).name, '并发正式版本'); await shot('conflict-retains-draft'); pass('conflict_preserves_disk_and_editable_draft');
     await js(() => [...document.querySelectorAll('[data-testid="data-tab-editor"] button')].find(b => b.textContent === '取消').click());
     await wait(() => js(() => !!document.querySelector('[data-testid="data-tab-edit"]')), 'cancel missing');
+    await checkCharacterRefresh();
     // No-input form roundtrip exercises actual dialog callbacks and host CAS.
     const baselineCard = await data.readCharacter(a.dir, 'person-a');
     await wait(() => js(() => !!document.querySelector('[aria-label="编辑角色卡 并发正式版本"]')), 'latest character not displayed after cancel');
     await click('[aria-label="编辑角色卡 并发正式版本"]');
-    await data.writeCharacter(a.dir,{...await data.readCharacter(a.dir,'concurrent'),externalNote:'另一任务新增的邻项字段'});
-    win.webContents.send('mana:codex:event',{novelId:a.id,committedResources:[{resourceRef:'character:concurrent'}]});
-    await sleep(100);
+    await writeCard({ ...await data.readCharacter(a.dir, 'concurrent'), externalNote: '另一任务新增的邻项字段' });
+    await wait(() => js(() => [...document.querySelectorAll('[role="alert"]')].some(el => el.textContent.includes('资料已被其他任务更新'))),
+      'form not warned about another write');
     assert.equal(await js(()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='保存角色卡')?.disabled),false,'event notification must not lock the recoverable form');
     await js(() => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === '保存角色卡').click());
     await wait(() => js(() => !document.querySelector('input[name="character-origin"]')), 'form did not close'); assert.deepEqual(await data.readCharacter(a.dir, 'person-a'), baselineCard); pass('form_no_input_roundtrip_preserves_all_structured_values');
@@ -241,7 +282,8 @@ async function runManualDraftsUi(win) {
     await click('[data-testid="data-tab-save"]'); await wait(() => entered, 'delayed save not entered');
     delayed.find(c => c.id === 'person-a').name = '保存中新增输入'; await input(JSON.stringify(delayed)); release();
     await wait(async () => (await data.readCharacter(a.dir, 'person-a')).name === '保存中旧稿', 'old submission not saved');
-    await wait(() => js(() => !document.querySelector('[data-testid="data-tab-save"]')?.disabled), 'saving remained');
+    await wait(() => js(() => document.querySelector('[data-testid="data-tab-save"]')?.disabled === false), 'saving remained');
+    assert.equal(await js(() => !!document.querySelector('[data-testid="data-tab-editor"] .text-amber-300')), false, 'own save incorrectly reported as an external write');
     assert.equal(JSON.parse(await text()).find(c => c.id === 'person-a').name, '保存中新增输入'); drafts.commitManualDraft = originalCommit;
     await save(); assert.equal((await data.readCharacter(a.dir, 'person-a')).name, '保存中新增输入'); pass('save_receipt_preserves_new_input_and_advances_baseline');
     // History preview is immutable even when another autosave arrives after selection.

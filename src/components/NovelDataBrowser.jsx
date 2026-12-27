@@ -1,8 +1,22 @@
 import { styleBody } from '../domain/styleEnvelope.mjs';
-import { committedSections } from './chatRunState.mjs';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { User, Globe, Book, Pen, Calendar, ChevronRight, ChevronDown, Package } from 'lucide-react';
 
+
+async function readSection(novel, id, key) {
+  if (key === 'outline') return (await novel.readOutline(id, { level: 'master' })).text;
+  if (key === 'style') {
+    const text = await novel.readStyleMemory(id);
+    return typeof text === 'string' ? styleBody(text) : String(text ?? '');
+  }
+  if (key === 'world') {
+    const world = await novel.readWorld(id);
+    return world && typeof world === 'object' ? world : { lore: '', places: [] };
+  }
+  const list = { characters: 'listCharacters', assets: 'listAssets', timeline: 'listTimeline' };
+  const items = await novel[list[key]](id);
+  return Array.isArray(items) ? items : [];
+}
 
 /**
  * Browses the active novel's characters, world, timeline, outline, and style.
@@ -12,73 +26,33 @@ export function NovelDataBrowser({ activeNovel, onOpenTab }) {
   const mana = typeof window !== 'undefined' ? window.mana : null;
   const [openSection, setOpenSection] = useState(null);
   const [sectionData, setSectionData] = useState({});
-  const [loading, setLoading] = useState({});
-  const outlineRead = useRef(0);
+  const novelId = activeNovel?.id;
 
-  const loadSectionData = useCallback(async (key) => {
-    if (!mana?.novel || !activeNovel?.id) return;
-    setLoading((prev) => ({ ...prev, [key]: true }));
-    try {
-      const nid = activeNovel.id;
-      if (key === 'characters') {
-        const chars = await mana.novel.listCharacters(nid);
-        setSectionData((prev) => ({ ...prev, characters: Array.isArray(chars) ? chars : [] }));
-      } else if (key === 'assets') {
-        const assets = await mana.novel.listAssets(nid);
-        setSectionData((prev) => ({ ...prev, assets: Array.isArray(assets) ? assets : [] }));
-      } else if (key === 'world') {
-        const w = await mana.novel.readWorld(nid);
-        setSectionData((prev) => ({ ...prev, world: w && typeof w === 'object' ? w : { lore: '', places: [] } }));
-      } else if (key === 'timeline') {
-        const evts = await mana.novel.listTimeline(nid);
-        setSectionData((prev) => ({ ...prev, timeline: Array.isArray(evts) ? evts : [] }));
-      } else if (key === 'outline') {
-        const request = ++outlineRead.current;
-        try {
-          const { text } = await mana.novel.readOutline(nid, { level: 'master' });
-          if (request !== outlineRead.current) return;
-          setSectionData(prev => ({ ...prev, outline: text }));
-        } catch (err) {
-          if (request !== outlineRead.current) return;
-          setSectionData(prev => ({ ...prev, outline: { error: err.message || String(err) } }));
-        }
-      } else if (key === 'style') {
-        let text = '';
-        try { text = await mana.novel.readStyleMemory(nid); } catch { text = '(无文风记录)'; }
-        setSectionData((prev) => ({ ...prev, style: typeof text === 'string' ? styleBody(text) : String(text ?? '') }));
-      }
-    } catch (err) {
-      console.error(`[NovelDataBrowser] load ${key} failed:`, err);
-    }
-    setLoading((prev) => ({ ...prev, [key]: false }));
-  }, [mana, activeNovel]);
-
-  const loadSection = useCallback(async (key) => {
-    if (!mana?.novel || !activeNovel?.id) return;
-    if (openSection === key) { setOpenSection(null); return; }
-    setOpenSection(key);
-    if (sectionData[key] && !sectionData[key].error) return; // already loaded
-    await loadSectionData(key);
-  }, [mana, activeNovel, openSection, sectionData, loadSectionData]);
-
-  useEffect(() => {
-    if (!mana?.codex?.onEvent) return undefined;
-    const off = mana.codex.onEvent((payload) => {
-      if (payload?.novelId !== activeNovel?.id) return;
-      const sectionsToRefresh = committedSections(payload.committedResources);
-      if (!sectionsToRefresh.length) return;
-      if (sectionsToRefresh.includes('outline')) outlineRead.current++;
-      setSectionData((prev) => {
-        const next = { ...prev };
-        for (const key of sectionsToRefresh) delete next[key];
-        return next;
-      });
-      if (openSection && sectionsToRefresh.includes(openSection)) {
-        loadSectionData(openSection);
-      }
+  useEffect(() => mana?.novel?.onDataChanged?.(({ novelId: id, sections }) => {
+    if (id !== novelId) return;
+    setSectionData(prev => {
+      const next = { ...prev };
+      // Each invalidation supersedes even an unfinished read of the same section.
+      for (const key of sections) next[key] = { pending: true };
+      return next;
     });
-    return () => { try { off(); } catch { /* ignore */ } };
-  }, [mana, activeNovel?.id, openSection, loadSectionData]);
+  }), [mana, novelId]);
+
+  const current = sectionData[openSection];
+  const loading = openSection && (current === undefined || current?.pending);
+  useEffect(() => {
+    if (!loading || !mana?.novel || !novelId) return;
+    let cancelled = false;
+    const finish = entry => {
+      if (cancelled) return;
+      setSectionData(prev => prev[openSection] === current ? { ...prev, [openSection]: entry } : prev);
+    };
+    readSection(mana.novel, novelId, openSection).then(data => finish({ data }), err => {
+      if (openSection === 'style') finish({ data: '(无文风记录)' });
+      else finish({ error: err.message || String(err) });
+    });
+    return () => { cancelled = true; };
+  }, [mana, novelId, openSection, current, loading]);
 
   if (!activeNovel?.id) {
     return (
@@ -98,11 +72,11 @@ export function NovelDataBrowser({ activeNovel, onOpenTab }) {
   ];
 
   const renderContent = (key) => {
-    const data = sectionData[key];
-    const isLoading = loading[key];
+    const { data, error } = current || {};
     const s = (v) => (v && typeof v === 'object' ? JSON.stringify(v) : String(v ?? ''));
 
-    if (isLoading) return <div className="px-4 py-1 text-[10px] text-blue-400">加载中…</div>;
+    if (loading) return <div className="px-4 py-1 text-[10px] text-blue-400">加载中…</div>;
+    if (error) return <div role="alert" className="px-4 py-1 text-[10px] text-rose-400">{error}</div>;
     if (!data) return null;
 
     if (key === 'characters') {
@@ -168,7 +142,6 @@ export function NovelDataBrowser({ activeNovel, onOpenTab }) {
     }
 
     if (key === 'outline') {
-      if (data.error) return <div role="alert" className="px-4 py-1 text-[10px] text-rose-400">{data.error}</div>;
       const isHierarchical = typeof data === 'string' && data.startsWith('# 总大纲');
       const truncate = (str) => str && typeof str === 'string' ? str.slice(0, 300) : '';
       return (
@@ -201,20 +174,23 @@ export function NovelDataBrowser({ activeNovel, onOpenTab }) {
       </div>
       {sections.map(({ key, icon: Icon, label, countKey }) => {
         const isOpen = openSection === key;
-        const count = countKey ? sectionData[countKey]?.length : undefined;
+        const count = countKey ? sectionData[countKey]?.data?.length : undefined;
         return (
           <div key={key}>
             <div className="flex items-center gap-0">
               <button
                 type="button"
-                onClick={() => loadSection(key)}
+                onClick={() => {
+                  if (sectionData[key]?.error) setSectionData(prev => ({ ...prev, [key]: undefined }));
+                  setOpenSection(isOpen ? null : key);
+                }}
                 className="flex items-center gap-1 px-1 py-1 text-left text-gray-400 hover:text-gray-200 hover:bg-vscode-active-item/50 flex-1 min-w-0"
               >
                 {isOpen ? <ChevronDown size={10} /> : <ChevronRight size={10} />}
                 <Icon size={12} />
                 <span className="text-[11px] flex-1">{label}</span>
                 {count !== undefined && <span className="text-[10px] text-gray-600">{count}</span>}
-                {loading[key] && <span className="text-[10px] text-blue-400">…</span>}
+                {isOpen && loading && <span className="text-[10px] text-blue-400">…</span>}
               </button>
               <button
                 type="button"

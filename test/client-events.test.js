@@ -61,6 +61,7 @@ test('public broadcasts across desktop, subscriptions and host stores', async (t
       { channel: 'mana:codex:event', payload },
       { channel: 'mana:chapter:changed', payload: { novelId: 'n', name: 'first.md', action: 'update' } },
       { channel: 'mana:chapter:changed', payload: { novelId: 'n', name: 'last.md', action: 'delete' } },
+      { channel: 'mana:novel:dataChanged', payload: { novelId: 'n', sections: ['world'] } },
     ]);
     assert.deepEqual(received, desktop);
     assert.equal(sentAfterClose, false);
@@ -91,6 +92,128 @@ test('public broadcasts across desktop, subscriptions and host stores', async (t
     const sends = logged.mock.calls.filter(call => call.arguments[0] === '[clientEvents] renderer send failed');
     assert.deepEqual(sends.map(call => call.arguments), later.map(({ channel }) =>
       ['[clientEvents] renderer send failed', channel, 'unknown']));
+  });
+
+  await t.test('an outline commit notifies both transports once, conflicts do not publish', async t => {
+    const project = await require('../src/main/store/novels').createNovel({ title: '隔离资料', dir: path.join(root, 'outline') });
+    const id = project.id;
+    const resourcePath = path.join(project.dir, 'outlines/outline.md');
+    const draft = { novelId: id, draftId: 'fixture-draft', revision: 1, dataType: 'outline',
+      resourcePath, baseline: '', value: '不能广播的原文' };
+    const first = desktop.length, second = received.length;
+    const off = events.subscribe(unavailable);
+    t.mock.method(console, 'error', () => {});
+    const result = await invoke('novel:commitManualDraft', { id, draft });
+    off();
+    assert.equal(result.ok, true, result.error);
+    assert.equal(await fs.readFile(resourcePath, 'utf8'), draft.value);
+    const stale = await invoke('novel:commitManualDraft', { id, draft: { ...draft, revision: 2 } });
+    assert.equal(stale.errorCode, 'stale_manual_draft');
+    const expected = [{ channel: 'mana:novel:dataChanged', payload: {
+      novelId: id, sections: ['outline'], draftId: 'fixture-draft',
+    } }];
+    assert.deepEqual(desktop.slice(first), expected);
+    assert.deepEqual(received.slice(second), expected);
+  });
+
+  await t.test('one invalidation per changed section, without replaying private resources', () => {
+    const all = [];
+    const off = events.subscribe(packet => { if (packet.channel === 'mana:novel:dataChanged') all.push(packet.payload); });
+    const committedResources = ['character:a', 'character-memory:a', 'asset:secret', 'world:lore', 'world:places',
+      'timeline:event:id', 'outline:master', 'style:memory', 'novel:meta', 'constructor:unknown'].map(resourceRef => ({ resourceRef }));
+    events.emitCodexEvent({ novelId: 'n', committedResources });
+    events.emitCodexEvent({ novelId: 'n', committedResources: [null, {}, { resourceRef: 'world:lore', changed: false }] });
+    off();
+    events.emitCodexEvent({ novelId: 'n', committedResources });
+    assert.deepEqual(all, [{ novelId: 'n', sections: ['characters', 'assets', 'world', 'timeline', 'outline', 'style'] }]);
+  });
+
+  await t.test('direct project writes publish exactly their own section after success', async () => {
+    const { id } = await require('../src/main/store/novels').createNovel({ title: '资料变更', dir: path.join(root, 'direct') });
+    const payload = { assetId: 'key', charId: 'c' };
+    for (const [method, args, section] of [
+      ['writeCharacter', { character: { id: 'c', name: '姓名' } }, 'characters'],
+      ['upsertAsset', { asset: { id: 'key', name: '钥匙' } }, 'assets'],
+      ['grantAsset', { payload }, 'assets'], ['revokeAsset', { payload }, 'assets'],
+      ['applyAssetPatch', { patch: { edits: [{ assetId: 'key', operations: [{ action: 'grant', charId: 'c' }] }] } }, 'assets'],
+      ['deleteAsset', { assetId: 'key' }, 'assets'], ['deleteCharacter', { charId: 'c' }, 'characters'],
+      ['appendTimeline', { event: { id: 'e', title: '事件' } }, 'timeline'], ['replaceTimeline', { events: [] }, 'timeline'],
+      ['writeWorld', { world: { lore: '正文' } }, 'world'], ['writeStyleMemory', { text: '文风' }, 'style'],
+    ]) {
+      const start = received.length;
+      const result = await invoke('novel:' + method, { id, ...args });
+      assert.equal(result.ok, true, method + ': ' + result.error);
+      assert.deepEqual(received.slice(start), [{ channel: 'mana:novel:dataChanged', payload: { novelId: id, sections: [section] } }]);
+    }
+    const start = received.length;
+    assert.equal((await invoke('novel:deleteCharacter', { id, charId: 'absent' })).value, null);
+    assert.equal((await invoke('novel:upsertAsset', { id, asset: {} })).ok, false);
+    assert.equal(received.length, start);
+  });
+
+  await t.test('style reviews publish only a committed change, not a decision or cancellation', async () => {
+    const { id, dir } = await require('../src/main/store/novels').createNovel({ title: '审阅', dir: path.join(root, 'reviews') });
+    const relative = 'style/memory.md';
+    const reviewStore = require('../src/main/import/reviewStore');
+    const start = received.length;
+    for (const [choice, approved] of [[0, false], ['reject', true], [0, true]]) {
+      const before = await require('../src/main/import/resourcePlan').snapshot(dir, relative);
+      const review = await reviewStore.create(dir, { kind: 'style-regeneration', sourceFiles: [],
+        plan: { changes: [{ ...before, after: '待确认' }] },
+        fields: [{ id: 'field', relative, keys: [], text: true, candidates: [{ value: '待确认' }] }] });
+      const reviewId = review.id;
+      assert.equal((await invoke('novel:decideReview', { id, reviewId, decisions: { field: choice } })).ok, true);
+      assert.equal(received.length, start);
+      const finished = await invoke('novel:finishReview', { id, reviewId, approved });
+      assert.equal(finished.ok, true, finished.error);
+    }
+    assert.equal(await fs.readFile(path.join(dir, relative), 'utf8'), '待确认');
+    assert.deepEqual(received.slice(start), [{ channel: 'mana:novel:dataChanged', payload: { novelId: id, sections: ['style'] } }]);
+  });
+
+  await t.test('offline transaction notifies once even if acknowledgement is lost', async t => {
+    const novel = await require('../src/main/store/novels').createNovel({ title: '离线', dir: path.join(root, 'offline') });
+    const novelId = novel.id;
+    const offline = require('../src/main/store/offlineLog');
+    const { syncEntry } = require('../src/main/sync/offlineSync');
+    const { hash } = require('../src/main/codex-runtime/contracts');
+    const data = require('../src/main/store/novelData');
+    await data.writeStyleMemory(novel.dir, '原文');
+    const local = await offline.appendEntry({ novelId, type: 'style', persistence: 'local_committed', payload: {} });
+    const pending = await offline.appendEntry({ novelId, type: 'style',
+      change: { resourceRef: 'style:memory', mode: 'replace', baseHash: hash('原文'), content: '待同步' } });
+    const start = received.length;
+    await syncEntry(novelId, local.id);
+    const [entry] = await offline.listUnsyncedEntries(novelId);
+    t.mock.method(offline, 'confirmEntry', async (_id, _key, commit) => {
+      await commit(entry);
+      throw new Error('lost acknowledgement');
+    }, { times: 1 });
+    await assert.rejects(syncEntry(novelId, pending.id), /lost acknowledgement/);
+    assert.equal(await data.readStyleMemory(novel.dir), '待同步');
+    assert.equal(received.length, start + 1);
+    await syncEntry(novelId, pending.id);
+    await syncEntry(novelId, pending.id);
+    assert.deepEqual(received.slice(start), [{ channel: 'mana:novel:dataChanged', payload: { novelId, sections: ['style'] } }]);
+  });
+
+  await t.test('offline chapter writes preserve chapter routing and skip duplicate receipts', async () => {
+    const project = await require('../src/main/store/novels').createNovel({ title: '离线章节', dir: path.join(root, 'chapter') });
+    const novelId = project.id;
+    const offline = require('../src/main/store/offlineLog');
+    const { syncEntry } = require('../src/main/sync/offlineSync');
+    const data = require('../src/main/store/novelData');
+    const name = 'chapter-001.md';
+    const resourceRef = 'chapter:' + name;
+    await data.writeChapter(project.dir, name, '原章节');
+    const { sourceHash } = await require('../src/main/mcp/novelResources').readResource(project, resourceRef);
+    const entry = await offline.appendEntry({ novelId, type: 'chapter',
+      change: { resourceRef, mode: 'replace', baseHash: sourceHash, content: '改后章节' } });
+    const start = received.length;
+    await syncEntry(novelId, entry.id);
+    await syncEntry(novelId, entry.id);
+    assert.equal(await data.readChapter(project.dir, name), '改后章节');
+    assert.deepEqual(received.slice(start), [{ channel: 'mana:chapter:changed', payload: { novelId, name, action: 'update' } }]);
   });
 
   await t.test('a committed configuration survives a renderer enumeration failure', async (t) => {

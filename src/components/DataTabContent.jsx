@@ -1,12 +1,11 @@
 import { styleBody } from '../domain/styleEnvelope.mjs';
 import { FactReviewDialog } from './FactReviewDialog.jsx';
-import { committedSections } from './chatRunState.mjs';
 import { useEffect, useRef, useState } from 'react';
 import { User, Globe, Book, Pen, Calendar, Loader2, Edit3, Save, X, Sparkles, Package, Plus, ShieldAlert, Trash2 } from 'lucide-react';
 import { CharacterEnrichPanel } from './CharacterEnrichPanel.jsx';
 import { CharacterCardDetails } from './CharacterCardDetails.jsx';
 import { CharacterEditDialog } from './CharacterEditDialog.jsx';
-import { createDraftId } from './manualDraftIdentity.mjs';
+import { createDraftId, isLocalDraft } from './manualDraftIdentity.mjs';
 import { saveDataTabEdit, advanceDraftBaseline } from './dataTabSave.mjs';
 
 const dataDrafts = new Map();
@@ -186,10 +185,11 @@ function BoundDataTabContent({ dataType, novelId, focusTarget }) {
   }, [mana, novelId, dataType, refreshKey]);
 
   useEffect(() => {
-    if (!novelId || !mana?.codex?.onEvent) return undefined;
-    return mana.codex.onEvent(payload => {
-      if (payload.novelId !== novelId || !committedSections(payload.committedResources).includes(dataType)) return;
+    if (!novelId) return;
+    return mana?.novel?.onDataChanged?.(payload => {
+      if (payload.novelId !== novelId || !payload.sections.includes(dataType)) return;
       if (editing || editingCharacter) {
+        if (isLocalDraft(payload.draftId)) return;
         setExternalChange(true);
         setSaveFeedback('资料已被其他任务更新，本地草稿已保留；保存时将核对原始版本，冲突不会覆盖。');
       } else setRefreshKey(key => key + 1);
@@ -241,7 +241,7 @@ function BoundDataTabContent({ dataType, novelId, focusTarget }) {
       } else if (current?.id === submitted.id) {
         current.baseline = advanceDraftBaseline(submitted, result.receipt.snapshot);
       }
-      if (mounted.current) { setSaveFeedback(result?.message || '保存成功'); setRefreshKey((key) => key + 1); }
+      if (mounted.current) setSaveFeedback(result?.message || '保存成功');
     } catch (err) {
       if (mounted.current) setSaveFeedback(`保存失败：${err?.message || String(err)}（草稿已保留）`);
     }

@@ -117,6 +117,7 @@ test('desktop and browser bridges share their public surface and import wire sem
         const off = desktopCall(value => seen.push(value));
         const stop = call(value => seen.push(value));
         const [channel] = ipcRenderer.eventNames();
+        if (name === 'novel.onDataChanged') assert.equal(channel, 'mana:novel:dataChanged');
         ipcRenderer.emit(channel, {}, 'desktop');
         source.onmessage({ data: JSON.stringify({ channel, payload: 'browser' }) });
         off();
@@ -223,6 +224,7 @@ test('paired clients receive only progress from their own RPC and can recover it
     assert.deepEqual(observed, [[{ taskId: 'analysis', status: 'running' }], [{ characterId: '本地人物', status: 'searching' }], [{ taskId: 'reconnect', status: 'running' }]]);
     // A marker sent after all progress frames gives the observer a finite SSE
     // boundary, so this assertion does not depend on a sleep or an empty poll.
+    clientEvents.emitDataChanged('book', ['outline'], 'draft-1');
     clientEvents.emit('test:finished', {});
     const decoder = new TextDecoder();
     let packets = '';
@@ -231,8 +233,9 @@ test('paired clients receive only progress from their own RPC and can recover it
       assert.equal(done, false);
       packets += decoder.decode(value, { stream: true });
     }
-    const channels = packets.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)).channel);
-    assert.deepEqual(channels, ['test:finished']);
+    const events = packets.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    assert.deepEqual(events.map(event => event.channel), ['mana:novel:dataChanged', 'test:finished']);
+    assert.deepEqual(events[0].payload, { novelId: 'book', sections: ['outline'], draftId: 'draft-1' });
     assert.equal(await (await client()).mana.import.get('reconnect'), 'completed');
     await assert.rejects(a.mana.import.resume('broken', () => {}), /operation failed/);
     assert.equal((await b.mana.import.resume('legacy')).status, 'completed');

@@ -286,6 +286,17 @@ async function main() {
       const { createDraftId } = await import('../src/components/manualDraftIdentity.mjs');
       assert.notEqual(createDraftId({}),createDraftId({}));
     });
+    await test('draft notifications identify this page across tabs but not other clients or direct writes', async () => {
+      const { createDraftId, isLocalDraft } = await import('../src/components/manualDraftIdentity.mjs');
+      const other = await import('../src/components/manualDraftIdentity.mjs?other-page');
+      const { createCharacterDraft } = await import('../src/components/characterFormDraft.mjs');
+      const form = createCharacterDraft({ id: 'person-a' });
+      for (const id of [createDraftId(), createDraftId({}), form.draftId]) {
+        assert.equal(isLocalDraft(id), true);
+        assert.equal(other.isLocalDraft(id), false);
+      }
+      for (const id of [undefined, form.id, other.createDraftId()]) assert.equal(isLocalDraft(id), false);
+    });
     await test('save receipt advances only submitted changes and never unseen neighbors', async () => {
       const { advanceDraftBaseline } = await import('../src/components/dataTabSave.mjs');
       const before = [{id:'a', name:'old'}, {id:'known', name:'old-neighbor'}];

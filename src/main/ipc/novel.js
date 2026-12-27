@@ -14,6 +14,7 @@ const { assertFanworkCharacters } = require('../import/characterEnrichmentEligib
 const { extractCharacters } = require('../import/analyzer');
 const eventBus = require('../events/appEventBus');
 const clientEvents = require('../events/clientEvents');
+const { resourceRef } = require('../events/importCompletion');
 
 const enrichmentRuns = new Map();
 
@@ -71,6 +72,14 @@ async function maybeLogOffline({ type, action, targetId, targetName, payload, no
   }
 }
 
+function notifyReviewedData(id, receipt) {
+  if (!Array.isArray(receipt?.resources)) return;
+  const resources = receipt.resources
+    .filter(item => typeof item?.path === 'string' && item.changed !== false && item.beforeHash !== item.afterHash)
+    .map(item => ({ resourceRef: resourceRef(item.path), mode: item.afterHash === 'missing' ? 'delete' : 'update' }));
+  clientEvents.emitCommittedResources(id, resources);
+}
+
 function registerNovelIpc() {
   ipcMain.handle('mana:novel:listReview', safeIpc(async (_e, { id, reviewId, decisions, approved }) => {
     const root = (await novelsStore.pathsFor(id)).root;
@@ -86,9 +95,11 @@ function registerNovelIpc() {
     );
   }));
   ipcMain.handle('mana:novel:finishReview', safeIpc(async (_e, { id, reviewId, decisions, approved }) => {
-    return novelsStore.withRegisteredNovel(id, (target) =>
+    const review = await novelsStore.withRegisteredNovel(id, (target) =>
       require('../import/reviewStore').finish(target.dir, reviewId, approved)
     );
+    if (review.state === 'committed') notifyReviewedData(id, review.receipt);
+    return review;
   }));
   // ---- Network status reporting from renderer ----
   ipcMain.handle('mana:networkStatus:set', safeIpc(async (_e, { status }) => {
@@ -162,6 +173,7 @@ function registerNovelIpc() {
 
   ipcMain.handle('mana:novel:importLegacy', safeIpc(async (_e, request) => {
     const receipt = await require('../store/legacyMigration').importLegacy(request);
+    if (receipt.migratedStyleMemoryChars > 0) clientEvents.emitDataChanged(receipt.novelId, ['style']);
     for (let i = 1; i <= receipt.migratedChapters; i++) notifyChapterChanged(`chapter-${String(i).padStart(3, '0')}.md`, 'updated', null, receipt.novelId);
     if ((await appConfig.load())?.lastNovelId === receipt.novelId) notifyActiveNovelChanged(await novelsStore.getNovelById(receipt.novelId), 'legacy-imported');
     return receipt;
@@ -274,6 +286,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       require('../store/manualDrafts').commitManualDraft(target.dir, draft)
     );
+    if (result.committed) clientEvents.emitDataChanged(id, [result.dataType], result.draftId);
     return { ...result, novelId: id };
   }));
 
@@ -291,6 +304,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       novelData.writeCharacter(target.dir, character, options || {})
     );
+    clientEvents.emitDataChanged(id, ['characters']);
     await maybeLogOffline({ type: 'character', action: 'update', targetId: character?.id, targetName: character?.name, payload: character, novelId: id });
     return result;
   }));
@@ -299,6 +313,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       novelData.deleteCharacter(target.dir, charId)
     );
+    if (result) clientEvents.emitDataChanged(id, ['characters']);
     await maybeLogOffline({ type: 'character', action: 'delete', targetId: charId, targetName: charId, payload: {}, novelId: id });
     return result;
   }));
@@ -317,6 +332,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       novelData.upsertAsset(target.dir, asset)
     );
+    clientEvents.emitDataChanged(id, ['assets']);
     await maybeLogOffline({ type: 'asset', action: 'update', targetId: asset?.id, targetName: asset?.name, payload: asset, novelId: id });
     return result;
   }));
@@ -325,6 +341,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       novelData.deleteAsset(target.dir, assetId)
     );
+    clientEvents.emitDataChanged(id, ['assets']);
     await maybeLogOffline({ type: 'asset', action: 'delete', targetId: assetId, targetName: assetId, payload: {}, novelId: id });
     return result;
   }));
@@ -333,6 +350,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       novelData.grantAsset(target.dir, payload || {})
     );
+    clientEvents.emitDataChanged(id, ['assets']);
     await maybeLogOffline({ type: 'asset', action: 'grant', targetId: payload?.assetId, targetName: payload?.assetId, payload, novelId: id });
     return result;
   }));
@@ -341,6 +359,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       novelData.revokeAsset(target.dir, payload || {})
     );
+    clientEvents.emitDataChanged(id, ['assets']);
     await maybeLogOffline({ type: 'asset', action: 'revoke', targetId: payload?.assetId, targetName: payload?.assetId, payload, novelId: id });
     return result;
   }));
@@ -349,6 +368,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       novelData.applyAssetPatch(target.dir, patch || {})
     );
+    clientEvents.emitDataChanged(id, ['assets']);
     await maybeLogOffline({ type: 'asset', action: 'patch', targetId: 'asset-patch', targetName: '资产批量变更', payload: patch || {}, novelId: id });
     return result;
   }));
@@ -367,6 +387,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       novelData.appendTimelineEvent(target.dir, event)
     );
+    clientEvents.emitDataChanged(id, ['timeline']);
     await maybeLogOffline({ type: 'timeline', action: 'create', targetId: event?.id, targetName: event?.title, payload: { event }, novelId: id });
     return result;
   }));
@@ -375,6 +396,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       novelData.replaceTimeline(target.dir, events)
     );
+    clientEvents.emitDataChanged(id, ['timeline']);
     await maybeLogOffline({ type: 'timeline', action: 'replace', targetId: 'timeline', targetName: '时间线', payload: { count: Array.isArray(events) ? events.length : 0 }, novelId: id });
     return result;
   }));
@@ -392,6 +414,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       novelData.writeWorld(target.dir, world)
     );
+    clientEvents.emitDataChanged(id, ['world']);
     await maybeLogOffline({ type: 'world', action: 'update', targetId: 'world', targetName: '世界观', payload: world, novelId: id });
     return result;
   }));
@@ -439,6 +462,7 @@ function registerNovelIpc() {
     const result = await novelsStore.withRegisteredNovel(id, (target) =>
       novelData.writeStyleMemory(target.dir, text)
     );
+    clientEvents.emitDataChanged(id, ['style']);
     await maybeLogOffline({ type: 'style', action: 'update', targetId: 'style', targetName: '文风记忆', payload: { text }, novelId: id });
     return result;
   }));
@@ -531,9 +555,11 @@ function registerNovelIpc() {
   // ---- Regenerate characters from novel text ----
   ipcMain.handle('mana:novel:regenerateCharacters', safeIpc(async (_e, { id, confirmed, reviewId, approved }) => {
     if (reviewId) {
-      return novelsStore.withRegisteredNovel(id, (target) =>
+      const result = await novelsStore.withRegisteredNovel(id, (target) =>
         characterUpdates.commitRegeneration(target.dir, reviewId, approved === true)
       );
+      if (!result.cancelled) notifyReviewedData(id, result.receipt);
+      return result;
     }
     const np = await novelsStore.pathsFor(id);
 
