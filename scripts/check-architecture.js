@@ -29,13 +29,32 @@ function visitSource(source, file, inspect) {
   visit(ast);
 }
 
+// Only pay for scope analysis when a module.require call is actually present.
+// A local parameter named module can have an unrelated require method.
+function globalModuleReferences(source) {
+  const { Linter } = require('eslint');
+  const linter = new Linter();
+  linter.verify(source, {
+    languageOptions: { parserOptions: { ecmaFeatures: { jsx: true, globalReturn: true } } },
+  }, { allowInlineConfig: false });
+  const references = linter.getSourceCode().scopeManager.globalScope.through;
+  return new Set(references.filter(ref => ref.identifier.name === 'module').map(ref => ref.identifier.start));
+}
+
 function readImports(source, file) {
+  let globalReferences;
   const imports = [];
   visitSource(source, file, node => {
     let specifier;
     if (['ImportDeclaration', 'ExportNamedDeclaration', 'ExportAllDeclaration', 'ImportExpression'].includes(node.type)) {
       specifier = node.source;
-    } else if (node.type === 'CallExpression' && node.callee.type === 'Identifier' && node.callee.name === 'require') {
+    } else if (node.type === 'CallExpression') {
+      const { callee } = node;
+      if (callee.type === 'MemberExpression' && callee.object.name === 'module'
+          && (callee.computed ? callee.property.value : callee.property.name) === 'require') {
+        globalReferences ??= globalModuleReferences(source);
+        if (!globalReferences.has(callee.object.start)) return;
+      } else if (callee.type !== 'Identifier' || callee.name !== 'require') return;
       [specifier] = node.arguments;
     }
     const name = specifier?.type === 'TemplateLiteral' && !specifier.expressions.length
@@ -56,7 +75,8 @@ function resolveLocal(file, name, commonjs, root) {
   const full = path.resolve(root, file);
   // Shared domain modules must also load in Node. Vite resolution is renderer-only.
   if (layer(file) === 'renderer' && !commonjs) {
-    const base = name.startsWith('@/') ? path.join(root, 'src', name.slice(2)) : path.resolve(path.dirname(full), name);
+    const local = name.startsWith('@/') ? '/src/' + name.slice(2) : name;
+    const base = local.startsWith('/') ? path.join(root, local) : path.resolve(path.dirname(full), local);
     return [base, ...viteExtensions.map(ext => base + ext), ...viteExtensions.map(ext => path.join(base, 'index' + ext))]
       .find(candidate => fs.statSync(candidate, { throwIfNoEntry: false })?.isFile());
   }
@@ -109,7 +129,11 @@ function buildGraph(directory = projectRoot) {
       continue;
     }
     for (const { name, commonjs } of readImports(source, file)) {
-      if (!name.startsWith('.') && !name.startsWith('@/')) {
+      const vite = owner === 'renderer' && !commonjs;
+      const reference = commonjs ? name : name.split(/[?#]/u, 1)[0];
+      const fromRoot = vite && name.startsWith('/') && (reference.startsWith('/src/')
+        || reference.startsWith('/relay-worker/') || entries.includes(reference.slice(1)));
+      if (!name.startsWith('.') && !name.startsWith('@/') && !fromRoot) {
         const parts = name.split('/');
         const packageName = name.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
         const hostOnly = isBuiltin(name) || name === 'electron' || name.startsWith('electron/');
@@ -128,7 +152,7 @@ function buildGraph(directory = projectRoot) {
         }
         continue;
       }
-      const resolved = resolveLocal(file, name, commonjs, root);
+      const resolved = resolveLocal(file, reference, commonjs, root);
       if (!resolved) {
         violations.push(file + ' → missing ' + name);
         continue;
@@ -141,7 +165,10 @@ function buildGraph(directory = projectRoot) {
         }
         continue;
       }
-      deps.add(dep);
+      // Vite embeds the text or a URL. Check the layer without inventing a runtime cycle.
+      const query = name.slice(reference.length).split('#', 1)[0];
+      const asset = vite && /[?&](?:raw|url)(?:&|$)/u.test(query);
+      if (!asset) deps.add(dep);
       if (owner !== layer(dep) && !(layer(dep) === 'domain' && ['renderer', 'host'].includes(owner))) {
         violations.push(file + ' → ' + dep);
       }

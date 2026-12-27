@@ -9,6 +9,9 @@ const imports = readImports(`
   export { x as y } from '@/domain/shared';
   function optional() { return require('./b.cjs'); }
   const load = () => import('./c.jsx');
+  function local(module) { module.require('./not-a-dependency'); }
+  loader.require('./other-object');
+  module[method]('./dynamic');
   const sample = "import('./not-code')";
 `, 'fixture');
 assert.deepEqual(imports.map(item => item.name).sort(), ['./a.mjs', './b.cjs', './c.jsx', '@/domain/shared']);
@@ -69,6 +72,8 @@ try {
     'src/app.jsx': "import '@/domain/core'; import '@scope/renderer-only/subpath'; import 'shared-package/subpath'; import 'renderer-dev-only/subpath'; import 'node:fs'; import './main/host'; import './choice'; import './main/policy.json'; import '@/domain/schema'",
     'src/main/policy.json': '{}',
     'src/domain/schema.json': '[]',
+    'src/assets.jsx': "import './choice.js?raw'; import '@/domain/schema.json?url'; import '/src/main/host.js?raw'; import './absent.txt?url'; import './choice.mjs?v=2'; import '/preload.js#entry'",
+    'src/main/load.js': "module.require('./host'); module['require']('undeclared'); module.require('./host.js?raw')",
     'src/choice.mjs': '',
     'src/choice.js': '',
     'relay-worker/src/index.js': "import '../../src/domain/core.mjs'",
@@ -92,18 +97,25 @@ try {
   assert.ok(graph.get('src/app.jsx').has('src/domain/schema.json'));
   assert.ok(graph.get('src/app.jsx').has('src/choice.mjs'));
   assert.ok(graph.get('src/main/host.js').has('src/domain/core.mjs'));
+  assert.deepEqual(graph.get('src/assets.jsx'), new Set(['src/choice.mjs', 'preload.js']));
+  assert.deepEqual(graph.get('src/main/load.js'), new Set(['src/main/host.js']));
   assert.deepEqual(violations.sort(), [
     'relay-worker/src/index.js → src/domain/core.mjs',
     'src/app.jsx → @scope/renderer-only/subpath (renderer-only production dependency)',
     'src/app.jsx → node:fs',
     'src/app.jsx → src/main/host.js',
     'src/app.jsx → src/main/policy.json',
+    'src/assets.jsx → missing ./absent.txt?url',
+    'src/assets.jsx → preload.js',
+    'src/assets.jsx → src/main/host.js',
     'src/domain/core.mjs → react/jsx-runtime',
     'src/domain/core.mjs → src/main/host.js',
     'src/domain/core.mjs → undeclared-package/subpath',
     'src/main/host.js → json5/lib/parse',
     'src/main/host.js → missing ../domain/core',
     'src/main/host.js → missing @/domain/core.mjs',
+    'src/main/load.js → missing ./host.js?raw',
+    'src/main/load.js → undeclared',
   ]);
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
