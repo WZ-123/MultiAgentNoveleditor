@@ -1,0 +1,8 @@
+MultiAgentNoveleditor (MultiAgentNovelAssistant)
+Copyright (c) 2026 WZ-123, for original project material covered below.
+
+First covered version: the commit introducing this PNAL designation, solely for the original WZ-123 application source under src/ and associated original tests under test/. The designation does not apply to third-party code, copied/adapted upstream code or any third-party inputs, samples or fixtures, even if they appear in those paths. No other directories or assets are designated by this notice.
+
+Electron Quick Start scaffolding and other third-party components retain their original terms. The bundled OpenAI Codex component remains under Apache-2.0; see resources/codex-runtime/THIRD_PARTY_NOTICES.txt. Earlier independently granted permissions, including any effective CC0 dedication or fallback license, remain in effect for the material they cover. Existing copies, tags and releases are not changed.
+
+License for the identified original material: Public No-Anthropic License 1.0 (LicenseRef-PNAL-1.0). See LICENSE for the complete authoritative terms.
