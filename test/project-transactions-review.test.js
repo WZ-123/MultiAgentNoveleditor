@@ -22,6 +22,42 @@ async function resolveAll(root, reviewId, overrides = {}) {
 (async () => {
   const root = await rootPromise; process.env.MANA_USER_DATA_ROOT = path.join(root, 'user-data');
   try {
+    await test('a write returning from project B joins project A and rolls back only with A', async () => {
+      const storage = require('../src/main/store/projectTransactions');
+      const real = path.join(root, 'nested-real'), alias = path.join(root, 'nested-alias');
+      const a = path.join(real, 'A'), b = path.join(real, 'B');
+      const fileA = path.join(a, 'value'), fileB = path.join(b, 'value');
+      await fs.mkdir(a, { recursive: true });
+      await fs.symlink(real, alias, 'dir');
+      await fs.writeFile(fileA, 'old');
+      const decision = { id: 'independent-B', fingerprint: 'other' };
+      await assert.rejects(storage.transaction(path.join(alias, 'A'), async () => {
+        await storage.transaction(b, async () => {
+          await storage.writeFile(fileB, 'other');
+          await storage.writeFile(fileA, 'leaked');
+          await storage.appendFile(path.join(alias, 'A', 'value'), ' via alias');
+          assert.equal(await storage.read(fileA), 'leaked via alias');
+          return 'committed-B';
+        }, decision);
+        throw new Error('abort A');
+      }), /abort A/);
+      assert.equal(await storage.read(fileA), 'old');
+      assert.equal(await storage.read(fileB), 'other');
+      assert.equal(await storage.transaction(b, () => assert.fail('B must not replay'), decision), 'committed-B');
+    });
+    await test('exclusive permits independent project decisions after a nested transaction closes', async () => {
+      const storage = require('../src/main/store/projectTransactions');
+      const a = path.join(root, 'exclusive-A'), b = path.join(root, 'exclusive-B');
+      const value = path.join(a, 'value');
+      await storage.exclusive(a, async () => {
+        await storage.transaction(a, () => storage.writeFile(value, 'first'));
+        await assert.rejects(storage.transaction(a, async () => {
+          await storage.transaction(b, () => storage.writeFile(value, 'second'));
+          throw new Error('abort second');
+        }), /abort second/);
+        assert.equal(await storage.read(value), 'first');
+      });
+    });
     await test('ordinary file locks release completed and rejected writes across projects', async () => {
       const { ResourceLockService } = require('../src/main/store/resourceLockService');
       const lockOwners = new Set();

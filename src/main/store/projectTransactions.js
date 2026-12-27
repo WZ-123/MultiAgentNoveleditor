@@ -12,7 +12,6 @@ const { assertContainedFile } = require('./entityIdentity');
 const { rawAtomicWriteFile } = require('./atomicFile');
 const context = new AsyncLocalStorage();
 const leases = new AsyncLocalStorage();
-const activeTransactions = new WeakSet();
 const roots = new Set(), rootAliases = new Map(), tails = new Map();
 function canonicalRoot(root) { try { return require('node:fs').realpathSync(root); } catch (e) { if (e.code !== 'ENOENT') throw e; const absolute = path.resolve(root); const parent = path.dirname(absolute); return parent === absolute ? absolute : path.join(canonicalRoot(parent), path.basename(absolute)); } }
 function canonicalFile(file) { return path.join(canonicalRoot(path.dirname(file)), path.basename(file)); }
@@ -82,7 +81,8 @@ async function locked(root, fn) {
   // Keep the caller's alias as well as the canonical identity. Otherwise a
   // registered parent alias can capture a child scope's first managed write.
   registerRoot(root); root = canonicalRoot(root);
-  if (context.getStore()?.root === root && activeTransactions.has(context.getStore())) return fn(context.getStore());
+  const active = context.getStore()?.get(root)?.tx;
+  if (active) return fn(active);
   if (leases.getStore()?.get(root)?.active) return fn(null);
   const prev = tails.get(root) || Promise.resolve();
   let releaseQueue; const gate = new Promise((r) => { releaseQueue = r; });
@@ -113,8 +113,11 @@ async function transaction(root, fn, options = {}) {
       if (old.root !== tx.root || old.id !== tx.id) throw new Error('transaction identity mismatch');
       if (old.state === 'committed') return old.result;
     }
-    return context.run(tx, async () => {
-      activeTransactions.add(tx);
+    // A -> B -> A must reuse A's journal. Copy the map for each async branch,
+    // sharing the lifetime of each inherited transaction across descendants.
+    const owner = { tx };
+    const transactions = new Map(context.getStore()).set(tx.root, owner);
+    return context.run(transactions, async () => {
       try {
         const result = await fn(tx);
         tx.state = 'committed'; if (options.id) tx.result = result;
@@ -127,7 +130,7 @@ async function transaction(root, fn, options = {}) {
         }
         throw error;
       } finally {
-        activeTransactions.delete(tx);
+        owner.tx = null;
       }
     });
   });
