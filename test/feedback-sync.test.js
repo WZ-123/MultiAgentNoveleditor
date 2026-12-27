@@ -3,7 +3,7 @@ const fs = require('node:fs').promises;
 const path = require('node:path');
 const os = require('node:os');
 
-const tempRoot = path.join(os.tmpdir(), `mana-sync-${Date.now()}`);
+const tempRoot = require('node:fs').mkdtempSync(path.join(os.tmpdir(), 'mana-sync-'));
 process.env.MANA_USER_DATA_ROOT = tempRoot;
 
 const feedbackOutbox = require('../src/main/store/feedbackOutbox');
@@ -695,3 +695,106 @@ test('FS22_maxRetriesTerminal_clearsPreviousNextRetry', async () => {
   assert.equal(record.nextRetryAt, null);
   assert.equal(offline.connectionAttempts, 0);
 });
+
+test('FS23_stop_clears_both_timers_and_old_callbacks_cannot_scan_after_restart', async () => {
+  const worker = new FeedbackSyncWorker({ sessionManager: createFakeRelaySessionManager() });
+  worker._recoverStuckRecords = async () => {};
+  const timers = new Set();
+  const { setTimeout, setInterval, clearTimeout, clearInterval } = global;
+  const list = feedbackOutbox.listPendingForSync;
+  let scans = 0;
+  feedbackOutbox.listPendingForSync = async () => { scans++; return []; };
+  try {
+    global.setTimeout = global.setInterval = callback => {
+      const timer = { callback };
+      timers.add(timer);
+      return timer;
+    };
+    global.clearTimeout = global.clearInterval = callback => timers.delete(callback);
+    worker.start();
+    worker.start();
+    const prior = [...timers];
+    assert.equal(prior.length, 2);
+    worker.stop();
+    assert.equal(timers.size, 0);
+    worker.start();
+    for (const timer of prior) await timer.callback();
+    assert.equal(scans, 0);
+  } finally {
+    worker.stop();
+    Object.assign(global, { setTimeout, setInterval, clearTimeout, clearInterval });
+    feedbackOutbox.listPendingForSync = list;
+  }
+});
+
+const appConfig = require('../src/main/store/appConfig');
+const submit = feedbackId => feedbackOutbox.submitFeedback({ feedbackId, userInput: { issueTitle: feedbackId } });
+async function withAutomaticSync(name, check) {
+  process.env.MANA_USER_DATA_ROOT = path.join(tempRoot, name);
+  const { RelayClient } = require('../src/main/sync/relayClient');
+  const originalCreate = RelayClient.prototype.createRecord;
+  const list = feedbackOutbox.listPendingForSync;
+  const worker = new FeedbackSyncWorker({ sessionManager: createFakeRelaySessionManager() });
+  const state = { worker, sends: [], scans: 0 };
+  feedbackOutbox.listPendingForSync = async () => { state.scans++; return list(); };
+  RelayClient.prototype.createRecord = async id => {
+    state.sends.push(id);
+    if (state.sends.length === 1) await state.onFirstSend?.();
+    return { recordId: 'remote-' + id };
+  };
+  try {
+    await startWorkerAndCaptureRecovery(worker);
+    await check(state);
+  } finally {
+    worker.stop();
+    RelayClient.prototype.createRecord = originalCreate;
+    feedbackOutbox.listPendingForSync = list;
+  }
+}
+
+test('FS24_burst_during_send_gets_one_followup_scan', () => withAutomaticSync('burst', async state => {
+  await submit('first');
+  state.onFirstSend = async () => {
+    await submit('late');
+    for (let i = 0; i < 20; i++) state.worker.triggerSync();
+  };
+  await state.worker.triggerSync();
+  assert.deepEqual(state.sends, ['first', 'late']);
+  assert.equal(state.scans, 2);
+  assert.equal((await feedbackOutbox.getRecord('late')).remoteRecordId, 'remote-late');
+}));
+
+test('FS25_old_scan_cannot_continue_after_stop_start', () => withAutomaticSync('restart', async state => {
+  await submit('one');
+  await submit('two');
+  state.onFirstSend = async () => {
+    state.worker.triggerSync();
+    state.worker.stop();
+    await startWorkerAndCaptureRecovery(state.worker);
+  };
+  await state.worker.triggerSync();
+  assert.deepEqual(state.sends, ['one']);
+  assert.equal((await feedbackOutbox.getRecord('one')).syncStatus, 'sent');
+  assert.equal((await feedbackOutbox.getRecord('two')).syncStatus, 'pending');
+  await state.worker.triggerSync();
+  assert.deepEqual(state.sends, ['one', 'two']);
+}));
+
+test('FS26_live_disable_keeps_inflight_receipt_and_allows_manual_retry', () => withAutomaticSync('config', async state => {
+  await submit('started');
+  await submit('waiting');
+  state.onFirstSend = () => appConfig.save({ feishuSync: { enabled: false } });
+  await state.worker.triggerSync();
+  assert.deepEqual(state.sends, ['started']);
+  assert.equal((await feedbackOutbox.getRecord('started')).remoteRecordId, 'remote-started');
+  assert.equal((await feedbackOutbox.getRecord('waiting')).syncStatus, 'pending');
+  await submit('later');
+  await state.worker.triggerSync();
+  assert.deepEqual(state.sends, ['started']);
+  assert.deepEqual(await state.worker.retryRecord('waiting'), { ok: true });
+  await appConfig.save({ feishuSync: { enabled: true } });
+  await state.worker.triggerSync();
+  assert.deepEqual(state.sends, ['started', 'waiting', 'later']);
+}));
+
+_testChain.finally(() => fs.rm(tempRoot, { recursive: true, force: true }));

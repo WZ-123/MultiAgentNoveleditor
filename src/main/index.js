@@ -47,9 +47,8 @@ async function startDeferredStartup() {
       if (chatBytes) quotaTasks.push(chatHistory.enforceQuota(chatBytes));
       if (offlineBytes) quotaTasks.push(offlineLog.enforceQuota(offlineBytes));
       await Promise.allSettled(quotaTasks);
-      if (cfg?.feishuSync && !feedbackSyncWorker) {
+      if (!feedbackSyncWorker) {
         feedbackSyncWorker = new FeedbackSyncWorker();
-        feedbackSyncWorker.setConfig(cfg.feishuSync);
         feedbackSyncWorker.start();
       }
     } catch (error) {
