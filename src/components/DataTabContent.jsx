@@ -9,77 +9,6 @@ import { CharacterEditDialog } from './CharacterEditDialog.jsx';
 import { createDraftId } from './manualDraftIdentity.mjs';
 import { saveDataTabEdit, advanceDraftBaseline } from './dataTabSave.mjs';
 
-async function masterOutlineFile(mana, dir) {
-  const masterPath = `${dir}/outlines/outline.md`, legacyPath = `${dir}/outlines/main.md`;
-  const legacy = !(await mana.fs.pathExists(masterPath)) && await mana.fs.pathExists(legacyPath);
-  return { path: legacy ? legacyPath : masterPath, label: legacy ? '大纲' : '总大纲', level: 'master' };
-}
-
-/**
- * Scan outlines/ directory to build a hierarchy tree via mana.fs bridges.
- * @returns {{ volumes: Array, hasHierarchy: boolean }}
- */
-async function buildOutlineTree(mana, novelDir) {
-  const outlinesDir = `${novelDir}/outlines`;
-  const tree = { volumes: [], hasHierarchy: false };
-  try {
-    const entries = await mana.fs.listDir(outlinesDir);
-    for (const entry of entries || []) {
-      const name = typeof entry === 'string' ? entry : (entry.name || '');
-      const m = name.match(/^volume-(\d+)$/);
-      if (!m) continue;
-      tree.hasHierarchy = true;
-      const volIdx = parseInt(m[1], 10);
-      const volDir = `${outlinesDir}/volume-${String(volIdx).padStart(3, '0')}`;
-      const vol = { index: volIdx, title: `第${volIdx}卷`, sections: [] };
-      // Try to read volume outline.md for the title
-      try {
-        const volText = await mana.fs.readFile(`${volDir}/outline.md`, 'utf8');
-        const h1 = volText.match(/^#\s+(.+)/m);
-        if (h1) vol.title = h1[1].trim();
-        if (vol.title.startsWith(`第${volIdx}卷`)) vol.title = h1[1].trim();
-      } catch {}
-      const secEntries = await mana.fs.listDir(volDir);
-      for (const se of secEntries || []) {
-        const sn = typeof se === 'string' ? se : (se.name || '');
-        const sm = sn.match(/^section-(\d+)$/);
-        if (!sm) continue;
-        const secIdx = parseInt(sm[1], 10);
-        const secDir = `${volDir}/section-${String(secIdx).padStart(3, '0')}`;
-        const sec = { index: secIdx, title: `第${secIdx}节`, chapters: [] };
-        try {
-          const secText = await mana.fs.readFile(`${secDir}/outline.md`, 'utf8');
-          const h1 = secText.match(/^#\s+(.+)/m);
-          if (h1) sec.title = h1[1].trim();
-        } catch {}
-        const chEntries = await mana.fs.listDir(secDir);
-        for (const ce of chEntries || []) {
-          const cn = typeof ce === 'string' ? ce : (ce.name || '');
-          const cm = cn.match(/^chapter-(\d+)\.md$/);
-          if (!cm) continue;
-          const chIdx = parseInt(cm[1], 10);
-          const chPath = `${secDir}/chapter-${String(chIdx).padStart(3, '0')}.md`;
-          const ch = { index: chIdx, title: `第${chIdx}章`, path: chPath };
-          try {
-            const chText = await mana.fs.readFile(chPath, 'utf8');
-            const h1 = chText.match(/^#\s+(.+)/m);
-            if (h1) ch.title = h1[1].trim();
-          } catch {}
-          sec.chapters.push(ch);
-        }
-        sec.chapters.sort((a, b) => a.index - b.index);
-        vol.sections.push(sec);
-      }
-      vol.sections.sort((a, b) => a.index - b.index);
-      tree.volumes.push(vol);
-    }
-    tree.volumes.sort((a, b) => a.index - b.index);
-  } catch {}
-  return tree;
-}
-
-
-
 const dataDrafts = new Map();
 const draftListeners = new Map();
 function notifyDraft(key) { for (const listener of draftListeners.get(key) || []) listener(); }
@@ -93,7 +22,9 @@ function BoundDataTabContent({ dataType, novelId, focusTarget }) {
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const mana = typeof window !== 'undefined' ? window.mana : null;
   const [loading, setLoading] = useState(true);
-  const [data, setData] = useState(null);
+  const [loaded, setData] = useState(null);
+  const outlineCurrentFile = dataType === 'outline' ? loaded : null;
+  const data = dataType === 'outline' ? loaded?.text : loaded;
   const [error, setError] = useState('');
   const dataContainerRef = useRef(null);
   const focusedId = focusTarget?.novelId === novelId && focusTarget?.dataType === dataType ? focusTarget.targetId : null;
@@ -205,9 +136,7 @@ function BoundDataTabContent({ dataType, novelId, focusTarget }) {
     return () => { cancelled = true; off?.(); };
   }, [mana, novelId, dataType]);
 
-  // Hierarchical outline state
-  const [outlineHierarchy, setOutlineHierarchy] = useState(null);
-  const [outlineCurrentFile, setOutlineCurrentFile] = useState(null);
+  const outlineRead = useRef(0);
 
   // Load data whenever dataType or novelId changes.
   // Guard against stale async results with a cancelled flag so a
@@ -239,18 +168,7 @@ function BoundDataTabContent({ dataType, novelId, focusTarget }) {
           const evts = await mana.novel.listTimeline(nid);
           result = Array.isArray(evts) ? evts : [];
         } else if (dataType === 'outline') {
-          const active = (await mana.novel.list()).find(entry => entry.id === nid);
-          if (!active?.dir) { if (!cancelled) { setLoading(false); } return; }
-          const dir = active.dir;
-          // Scan for hierarchical structure
-          const tree = await buildOutlineTree(mana, dir);
-          if (cancelled) return;
-          setOutlineHierarchy(tree);
-          // A legacy-only project keeps its existing file. New projects use
-          // the same canonical destination as the store and MCP.
-          const currentFile = await masterOutlineFile(mana, dir);
-          setOutlineCurrentFile(currentFile);
-          result = await mana.fs.pathExists(currentFile.path) ? await mana.fs.readFile(currentFile.path, 'utf8') : '';
+          result = await mana.novel.readOutline(nid);
         } else if (dataType === 'style') {
           let text = '';
           text = await mana.novel.readStyleMemory(nid);
@@ -264,7 +182,7 @@ function BoundDataTabContent({ dataType, novelId, focusTarget }) {
     };
 
     doLoad();
-    return () => { cancelled = true; };
+    return () => { cancelled = true; outlineRead.current++; };
   }, [mana, novelId, dataType, refreshKey]);
 
   useEffect(() => {
@@ -284,6 +202,7 @@ function BoundDataTabContent({ dataType, novelId, focusTarget }) {
   }, [externalChange, editing, editingCharacter]);
 
   const startEdit = () => {
+    if (dataType === 'outline' && !outlineCurrentFile?.path) return;
     const retained = dataDrafts.get(draftKey);
     if (retained) { draftRef.current = retained; setEditText(retained.text); setEditing(true); return; }
     const text = dataType === 'characters' ? JSON.stringify(data, null, 2)
@@ -823,16 +742,20 @@ function BoundDataTabContent({ dataType, novelId, focusTarget }) {
   }
 
   if (dataType === 'outline') {
-    const text = typeof data === 'string' ? data : JSON.stringify(data ?? '', null, 2);
-    const tree = outlineHierarchy;
-    const hasTree = tree?.hasHierarchy && tree.volumes.length > 0;
+    const tree = outlineCurrentFile?.hierarchy;
+    const hasTree = tree?.volumes.length > 0;
+    const selected = (level, volIdx, secIdx, chIdx) => outlineCurrentFile?.level === level
+      && outlineCurrentFile.volIdx === volIdx && outlineCurrentFile.secIdx === secIdx && outlineCurrentFile.chIdx === chIdx;
 
-    const handleNav = async (fileInfo) => {
-      setOutlineCurrentFile(fileInfo);
+    const handleNav = async selection => {
+      const request = ++outlineRead.current;
+      setData({ hierarchy: tree, pending: true });
       try {
-        const content = await mana.fs.readFile(fileInfo.path, 'utf8');
-        setData(content);
-      } catch { setData('(空)'); }
+        const file = await mana.novel.readOutline(novelId, selection);
+        if (request === outlineRead.current) setData({ hierarchy: tree, ...selection, ...file });
+      } catch (err) {
+        if (request === outlineRead.current) setData({ hierarchy: tree, error: err.message || String(err) });
+      }
     };
 
     return (
@@ -845,7 +768,7 @@ function BoundDataTabContent({ dataType, novelId, focusTarget }) {
               {outlineCurrentFile?.label || ''}
             </span>
           </div>
-          <button data-testid="data-tab-edit" data-project-id={novelId} data-resource-type={dataType} onClick={startEdit} className="px-2 py-0.5 bg-vscode-active-item text-gray-400 hover:text-gray-200 rounded text-xs flex items-center gap-1"><Edit3 size={11}/>编辑</button>
+          <button data-testid="data-tab-edit" data-project-id={novelId} data-resource-type={dataType} disabled={!outlineCurrentFile?.path} onClick={startEdit} className="px-2 py-0.5 bg-vscode-active-item text-gray-400 hover:text-gray-200 rounded text-xs flex items-center gap-1"><Edit3 size={11}/>编辑</button>
         </div>
         <div className="flex flex-1 overflow-hidden">
           {/* Tree sidebar */}
@@ -853,39 +776,27 @@ function BoundDataTabContent({ dataType, novelId, focusTarget }) {
             <div className="w-48 shrink-0 overflow-y-auto border-r border-vscode-panel-border bg-vscode-sidebar/30 p-2 text-xs text-gray-400 space-y-0.5">
               {/* Master outline */}
               <div
-                className={`cursor-pointer px-2 py-1 rounded hover:bg-vscode-active-item/60 ${!outlineCurrentFile?.path?.includes('volume-') ? 'bg-vscode-active-item text-gray-200' : ''}`}
-                onClick={async () => {
-                  const active = await mana.novel.active();
-                  if (!active?.dir) return;
-                  handleNav(await masterOutlineFile(mana, active.dir));
-                }}
+                className={`cursor-pointer px-2 py-1 rounded hover:bg-vscode-active-item/60 ${selected('master') ? 'bg-vscode-active-item text-gray-200' : ''}`}
+                onClick={() => handleNav({ level: 'master' })}
               ><span className="text-gray-500 mr-1">[#]</span> 总大纲</div>
               {/* Volumes */}
               {tree.volumes.map(v => (
                 <div key={v.index}>
                   <div
-                    className={`cursor-pointer px-2 py-1 rounded hover:bg-vscode-active-item/60 ${outlineCurrentFile?.path?.includes(`volume-${String(v.index).padStart(3, '0')}`) && !outlineCurrentFile?.path?.includes('section-') ? 'bg-vscode-active-item text-gray-200' : ''}`}
-                    onClick={async () => {
-                      const active = await mana.novel.active();
-                      if (!active?.dir) return;
-                      handleNav({ path: `${active.dir}/outlines/volume-${String(v.index).padStart(3, '0')}/outline.md`, label: v.title, level: 'volume', volumeIndex: v.index });
-                    }}
+                    className={`cursor-pointer px-2 py-1 rounded hover:bg-vscode-active-item/60 ${selected('volume', v.index) ? 'bg-vscode-active-item text-gray-200' : ''}`}
+                    onClick={() => handleNav({ level: 'volume', volIdx: v.index })}
                   ><span className="text-gray-500 mr-1">[V]</span> {v.title}</div>
                   {v.sections.map(s => (
                     <div key={s.index} className="ml-3">
                       <div
-                        className={`cursor-pointer px-2 py-0.5 rounded hover:bg-vscode-active-item/60 ${outlineCurrentFile?.path?.includes(`section-${String(s.index).padStart(3, '0')}`) && !outlineCurrentFile?.path?.endsWith('.md') ? 'bg-vscode-active-item text-gray-200' : ''}`}
-                        onClick={async () => {
-                          const active = await mana.novel.active();
-                          if (!active?.dir) return;
-                          handleNav({ path: `${active.dir}/outlines/volume-${String(v.index).padStart(3, '0')}/section-${String(s.index).padStart(3, '0')}/outline.md`, label: s.title, level: 'section', volumeIndex: v.index, sectionIndex: s.index });
-                        }}
+                        className={`cursor-pointer px-2 py-0.5 rounded hover:bg-vscode-active-item/60 ${selected('section', v.index, s.index) ? 'bg-vscode-active-item text-gray-200' : ''}`}
+                        onClick={() => handleNav({ level: 'section', volIdx: v.index, secIdx: s.index })}
                       ><span className="text-gray-500 mr-1">[S]</span> {s.title}</div>
                       {s.chapters.map(c => (
                         <div key={c.index} className="ml-3">
                           <div
-                            className={`cursor-pointer px-2 py-0.5 rounded hover:bg-vscode-active-item/60 ${outlineCurrentFile?.path === c.path ? 'bg-vscode-active-item text-gray-200' : ''}`}
-                            onClick={() => handleNav({ path: c.path, label: c.title, level: 'chapter', volumeIndex: v.index, sectionIndex: s.index, chapterIndex: c.index })}
+                            className={`cursor-pointer px-2 py-0.5 rounded hover:bg-vscode-active-item/60 ${selected('chapter', v.index, s.index, c.index) ? 'bg-vscode-active-item text-gray-200' : ''}`}
+                            onClick={() => handleNav({ level: 'chapter', volIdx: v.index, secIdx: s.index, chIdx: c.index })}
                           ><span className="text-gray-500 mr-1">[C]</span> {c.title}</div>
                         </div>
                       ))}
@@ -897,12 +808,16 @@ function BoundDataTabContent({ dataType, novelId, focusTarget }) {
           )}
           {/* Content area */}
           <div className="flex-1 overflow-y-auto p-4">
-            {!text || text === '(空)' || text === '(无大纲)' ? (
+            {outlineCurrentFile?.pending ? (
+              <Loader2 size={16} className="animate-spin text-gray-500" />
+            ) : outlineCurrentFile?.error ? (
+              <div role="alert" className="text-rose-400">{outlineCurrentFile.error}</div>
+            ) : !data ? (
               <div className="text-gray-500 italic">
                 {hasTree ? '从左侧选择一个大纲文件查看' : '暂无大纲数据'}
               </div>
             ) : (
-              <div className="text-gray-300 whitespace-pre-wrap leading-relaxed">{text}</div>
+              <div className="text-gray-300 whitespace-pre-wrap leading-relaxed">{data}</div>
             )}
           </div>
         </div>

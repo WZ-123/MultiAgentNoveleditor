@@ -49,6 +49,65 @@ async function main() {
       assert.ok((await data.readOutlineMaster(target.dir)).includes('节点更新也使用规范入口'));
       assert.equal(await fs.readFile(main, 'utf8'), '原生修改同一总纲\n');
     });
+    await test('registered outline reads bind hierarchy, text and draft to one project', async () => {
+      const Module = require('node:module');
+      const handlers = new Map();
+      const original = Module._load;
+      try {
+        Module._load = function (name, ...args) {
+          if (name === 'electron') return { ipcMain: { handle: (key, fn) => handlers.set(key, fn) } };
+          return original.call(this, name, ...args);
+        };
+        require('../src/main/ipc/novel').registerNovelIpc();
+      } finally { Module._load = original; }
+      const target = await novels.createNovel({ title: '层级', dir: path.join(root, 'hierarchy') });
+      const read = (selection, id = target.id) => handlers.get('mana:novel:readOutline')({}, { id, selection });
+      const base = path.join(target.dir, 'outlines');
+      const legacy = path.join(base, 'main.md'), master = path.join(base, 'outline.md');
+      await fs.writeFile(path.join(base, 'another.md'), '无关笔记');
+      await novels.openNovel(entry.id);
+      const empty = (await read()).value;
+      assert.equal(empty.path, master);
+      assert.equal(empty.text, '');
+      assert.deepEqual(empty.hierarchy.volumes, []);
+      await fs.writeFile(legacy, '  旧入口\n');
+      assert.equal((await read({ level: 'master' })).value.text, '  旧入口\n');
+      await fs.writeFile(master, '规范入口');
+      const section = path.join(base, 'volume-002/section-003');
+      await fs.mkdir(section, { recursive: true });
+      await fs.mkdir(path.join(base, 'volume-010'));
+      await fs.writeFile(path.join(section, '../outline.md'), '# 卷标题');
+      await fs.writeFile(path.join(section, 'chapter-011.md'), '# 章标题\n原文');
+      await fs.writeFile(path.join(section, 'chapter-002.md'), '无标题');
+      const snapshot = (await read()).value;
+      assert.equal(snapshot.text, '规范入口');
+      assert.deepEqual(snapshot.hierarchy.volumes.map(v => v.title), ['卷标题', '第10卷']);
+      assert.deepEqual(snapshot.hierarchy.volumes[0].sections[0].chapters.map(c => c.title), ['第2章', '章标题']);
+      const choice = { level: 'section', volIdx: 2, secIdx: 3 };
+      const missing = (await read(choice)).value;
+      assert.equal(missing.text, '');
+      assert.equal(missing.label, '第3节');
+      assert.equal(missing.path, path.join(section, 'outline.md'));
+      const chapter = { ...choice, level: 'chapter', chIdx: 11 };
+      const selected = (await read(chapter)).value;
+      assert.equal(selected.text, '# 章标题\n原文');
+      await commitManualDraft(target.dir, { dataType: 'outline', draftId: 'selected-chapter', revision: 0,
+        resourcePath: selected.path, baseline: selected.text, value: '修改' });
+      assert.equal((await read(chapter)).value.text, '修改');
+      assert.equal(await fs.readFile(master, 'utf8'), '规范入口');
+      assert.equal((await read({}, 'unknown')).ok, false);
+      for (const invalid of [null, [], 'master', { path: master }, { level: 'volume' }, { level: 'unknown' },
+        { ...choice, path: legacy }, { ...choice, volIdx: -1 }, { ...choice, secIdx: 1.5 },
+        { ...chapter, chIdx: '11' }, { ...chapter, chIdx: Number.MAX_SAFE_INTEGER + 1 }]) {
+        assert.equal((await read(invalid)).ok, false, JSON.stringify(invalid));
+      }
+      await fs.mkdir(missing.path);
+      assert.equal((await read(choice)).ok, false);
+      await fs.symlink(path.join(base, 'volume-002'), path.join(base, 'volume-005'), 'dir');
+      assert.equal((await read({ ...chapter, volIdx: 5 })).ok, false);
+      await fs.symlink(path.join(root, 'external.md'), path.join(section, 'chapter-007.md'));
+      assert.equal((await read({ ...chapter, chIdx: 7 })).ok, false);
+    });
     await test('concurrent collection addition is not a deletion permit', async () => {
       await data.writeCharacter(dir, { id: 'a', name: '甲' });
       const baseline = await data.listCharacters(dir);

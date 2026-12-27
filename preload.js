@@ -88,6 +88,7 @@ function createManaApi({ request, onChannel, prompt, localOnly }) {
     appendTimeline: (id, event) => invoke('mana:novel:appendTimeline', { id, event }),
     commitManualDraft: (id, draft) => invoke('mana:novel:commitManualDraft', { id, draft }),
     replaceTimeline: (id, events) => invoke('mana:novel:replaceTimeline', { id, events }),
+    readOutline: (id, selection = {}) => invoke('mana:novel:readOutline', { id, selection }),
     readWorld: (id) => invoke('mana:novel:readWorld', { id }),
     writeWorld: (id, world) => invoke('mana:novel:writeWorld', { id, world }),
     readStyleMemory: (id) => invoke('mana:novel:readStyleMemory', { id }),

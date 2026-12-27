@@ -6,7 +6,9 @@ async function runManualDraftsUi(win) {
   win.webContents.on('console-message', event => { if (event.level >= 2) console.log('RENDERER', event.message); });
   const data = require('../src/main/store/novelData'), novels = require('../src/main/store/novels');
   const drafts = require('../src/main/store/manualDrafts');
-  const out = path.resolve('artifacts/data-import-safety-audit/manual-drafts-2026-10-20/ui');
+  const out = path.resolve(process.env.MANA_MANUAL_DRAFTS_ARTIFACT_ROOT || 'artifacts/data-import-safety-audit/manual-drafts-2026-10-20', 'ui');
+  assert.equal(win.isVisible(), false);
+  assert.equal(win.webContents.isAudioMuted(), true);
   await fs.mkdir(out, { recursive: true });
   const root = process.env.MANA_USER_DATA_ROOT;
   const a = await novels.createNovel({ title: '草稿甲', dir: path.join(root, 'qa-a') });
@@ -24,7 +26,7 @@ async function runManualDraftsUi(win) {
   const shot = async name => { await sleep(180); await fs.writeFile(path.join(out, name + '.png'), (await win.capturePage()).toPNG()); };
   let expectedNovelId;
   const open = async label => {
-    const type = {'角色卡':'characters','资产/物品':'assets','时间线':'timeline'}[label];
+    const type = {'角色卡':'characters','资产/物品':'assets','时间线':'timeline','大纲':'outline'}[label];
     await wait(() => js(label => !!document.querySelector(`button[title="在编辑器中打开${label}"]`), label), 'data entry missing');
     await click(`button[title="在编辑器中打开${label}"]`);
     await wait(() => js((type,id) => !!document.querySelector(`[data-resource-type="${type}"][data-project-id="${id}"]`),type,expectedNovelId),'bound data tab not loaded');
@@ -38,10 +40,155 @@ async function runManualDraftsUi(win) {
   const originalCommit = drafts.commitManualDraft;
   let checks = 0;
   const pass = name => { checks++; console.log('TEST_PASS manual_drafts_ui ' + name); };
+  async function checkOutlines() {
+    const volume = 'volume-002', section = volume + '/section-003';
+    const files = { notes: '000-notes.md', legacy: 'main.md', master: 'outline.md',
+      volume: volume + '/outline.md', section: section + '/outline.md', chapter: section + '/chapter-004.md' };
+    const file = (project, key) => path.join(project.dir, 'outlines', files[key]);
+    const fixture = name => ({
+      notes: name + '的无关笔记', legacy: name + '的旧总纲',
+      volume: '# ' + name + '卷\n从海边出发', section: '# ' + name + '节\n登上渡船',
+      chapter: '# ' + name + '章\n雨中靠岸',
+    });
+    const first = fixture('甲'), second = { ...fixture('乙'), master: '乙的规范总纲' };
+    for (const [project, contents] of [[a, first], [b, second]]) {
+      await fs.mkdir(path.dirname(file(project, 'chapter')), { recursive: true });
+      for (const [key, value] of Object.entries(contents)) await fs.writeFile(file(project, key), value);
+    }
+    const checkFiles = async () => {
+      for (const [project, contents] of [[a, first], [b, second]]) {
+        for (const [key, expected] of Object.entries(contents)) {
+          assert.equal(await fs.readFile(file(project, key), 'utf8'), expected, project.title + ' ' + files[key]);
+        }
+      }
+    };
+    const checkMaster = async (expected, name) => {
+      await js(() => document.querySelector('button[title="在编辑器中打开大纲"]').previousElementSibling.click());
+      const preview = () => js(() => document.querySelector('button[title="在编辑器中打开大纲"]')
+        .parentElement.nextElementSibling?.innerText.trim());
+      await wait(async () => [...Object.values(first), ...Object.values(second)].includes(await preview()),
+        'outline sidebar did not finish loading the fixture');
+      assert.equal(await preview(), expected, 'sidebar must show the authoritative master outline');
+      await open('大纲');
+      await edit();
+      assert.equal(await text(), expected, 'editor and sidebar must read the same master outline');
+      await shot(name);
+    };
+    const outlineEdit = '[data-testid="data-tab-edit"][data-resource-type="outline"][data-project-id="' + a.id + '"]';
+    const select = label => js((selector, label) => {
+      const pane = document.querySelector(selector).parentElement.nextElementSibling;
+      // The chapter wrapper has the same text as the row. Only the row owns its marker.
+      const marks = [...pane.querySelectorAll('span')].filter(mark => mark.parentElement.textContent.trim() === label);
+      if (marks.length !== 1) throw new Error('expected one outline row for ' + label + ', found ' + marks.length);
+      marks[0].parentElement.click();
+    }, outlineEdit, label);
+    const displayed = value => wait(() => js((selector, value) => {
+      const edit = document.querySelector(selector);
+      return edit && !edit.disabled && edit.parentElement.nextElementSibling.lastElementChild.textContent === value;
+    }, outlineEdit, value), 'outline not displayed: ' + value);
+    const selectChapterBeforeVolumeReturns = async () => {
+      // Hold only the completed reply, after the real project read releases its lock.
+      const read = novels.withRegisteredNovel;
+      let release;
+      novels.withRegisteredNovel = async (...args) => {
+        const result = await read(...args);
+        if (!release && args[0] === a.id && result?.level === 'volume' && result.text === first.volume) {
+          await new Promise(resolve => { release = resolve; });
+        }
+        return result;
+      };
+      try {
+        await select('[V] 甲卷');
+        await wait(() => !!release && js(selector => document.querySelector(selector)?.disabled, outlineEdit),
+          'editing not blocked during volume read');
+        await select('[C] 甲章');
+        await displayed(first.chapter);
+      } finally {
+        novels.withRegisteredNovel = read;
+        release?.();
+      }
+      // Let the IPC reply and React updates settle before opening the real editor.
+      await new Promise(resolve => setImmediate(resolve));
+      await js(async () => {
+        await window.mana.novel.active();
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      });
+    };
+    const update = async key => {
+      first[key] += '（甲手改）';
+      await input(first[key]);
+      await save();
+      await checkFiles();
+    };
+
+    await checkMaster(first.legacy, 'outline-legacy');
+    await update('legacy');
+    await assert.rejects(fs.stat(file(a, 'master')), { code: 'ENOENT' });
+    await switchTo(b.id);
+    first.master = '甲的规范总纲';
+    await fs.writeFile(file(a, 'master'), first.master);
+    await switchTo(a.id);
+    await checkMaster(first.master, 'outline-canonical');
+    await update('master');
+    pass('authoritative_legacy_and_canonical_outline_sidebar_edit_and_disk');
+
+    // Another client changes the host selection, without switching this editor.
+    const config = require('../src/main/store/appConfig');
+    await config.save({ lastNovelId: b.id, lastNovelDir: b.dir });
+    try {
+      assert.equal(await js(async () => (await window.mana.novel.active()).id), b.id);
+      await select('[V] 甲卷');
+      await displayed(first.volume);
+      for (const [label, key] of [['[S] 甲节', 'section'], ['[C] 甲章', 'chapter']]) {
+        if (key === 'chapter') await selectChapterBeforeVolumeReturns();
+        else await select(label);
+        await displayed(first[key]);
+        await edit();
+        assert.equal(await text(), first[key]);
+        await update(key);
+        await open('资产/物品');
+        await open('大纲');
+        await select(label);
+        await displayed(first[key]);
+        await shot('outline-saved-' + key);
+      }
+      await select('[#] 总大纲');
+      await displayed(first.master);
+      await checkFiles();
+      pass('late_volume_reply_cannot_replace_selected_chapter_or_its_save_target');
+      pass('outline_hierarchy_save_and_reopen_stays_with_visible_project');
+
+      // A real read failure must not turn an empty-state label into a draft.
+      const chapter = file(a, 'chapter');
+      await fs.rename(chapter, chapter + '.held');
+      try {
+        await fs.mkdir(chapter);
+        await select('[C] 甲章');
+        await wait(() => js(selector => {
+          const edit = document.querySelector(selector);
+          return edit?.disabled && !!edit.parentElement.nextElementSibling.querySelector('[role="alert"]')?.innerText.trim();
+        }, outlineEdit), 'failed outline remained editable');
+        await click(outlineEdit);
+        assert.equal(await js(() => !!document.querySelector('[data-testid="data-tab-editor-textarea"]')), false);
+        await shot('outline-read-error');
+      } finally {
+        await fs.rmdir(chapter);
+        await fs.rename(chapter + '.held', chapter);
+      }
+      await select('[C] 甲章');
+      await displayed(first.chapter);
+      await checkFiles();
+      pass('outline_read_error_blocks_edit_until_successful_retry');
+    } finally {
+      await config.save({ lastNovelId: a.id, lastNovelDir: a.dir });
+    }
+  }
   try {
     await win.webContents.reload();
     await wait(() => js(() => !!document.querySelector('[data-testid="workspace-switcher-trigger"]')), 'workspace missing');
-    await switchTo(a.id); await open('角色卡'); await edit();
+    await switchTo(a.id);
+    await checkOutlines();
+    await open('角色卡'); await edit();
     let draft = JSON.parse(await text()); draft[0].name = '甲手改'; const draftText = JSON.stringify(draft, null, 2); await input(draftText);
     await open('资产/物品'); await edit(); assert.equal(JSON.parse(await text())[0].id, 'key'); await save();
     assert.equal((await data.listAssets(a.dir))[0].id, 'key');
@@ -118,11 +265,42 @@ async function runManualDraftsUi(win) {
     await edit(); assert.equal(JSON.parse(await text())[0].id, 'key'); await save(); pass('late_load_cannot_overwrite_other_resource');
     // A receipt arriving while another project is active belongs to its origin.
     await open('角色卡'); await edit(); const late = JSON.parse(await text()); late.find(c => c.id === 'person-a').name = '迟到保存'; await input(JSON.stringify(late));
-    entered = false; drafts.commitManualDraft = async (...args) => { entered = true; await new Promise(r => { release = r; }); return originalCommit(...args); };
-    await click('[data-testid="data-tab-save"]'); await wait(() => entered, 'late save not entered');
-    await switchTo(b.id); await open('角色卡'); await edit(); const otherText = await text(); release(); drafts.commitManualDraft = originalCommit;
-    await wait(async () => (await data.readCharacter(a.dir, 'person-a')).name === '迟到保存', 'late origin save missing'); assert.equal(await text(), otherText);
-    await switchTo(a.id); await open('角色卡'); await wait(() => js(() => !document.querySelector('[data-testid="data-tab-editor-textarea"]')), 'late receipt not reconciled on return'); pass('late_save_receipt_reconciles_origin_without_clearing_other_project');
+    // Delaying commitManualDraft itself holds A's identity lock, which the
+    // chapter flush before switching may also need. Hold only its real receipt.
+    const registered = novels.withRegisteredNovel;
+    let deliver;
+    novels.withRegisteredNovel = async (...args) => {
+      const result = await registered(...args);
+      if (!deliver && args[0] === a.id && result?.committed && result.dataType === 'characters') {
+        await new Promise(resolve => { deliver = resolve; });
+      }
+      return result;
+    };
+    try {
+      await click('[data-testid="data-tab-save"]');
+      await wait(() => !!deliver, 'character save did not commit');
+      assert.equal((await data.readCharacter(a.dir, 'person-a')).name, '迟到保存');
+      assert.equal(await js(() => document.querySelector('[data-testid="data-tab-save"]')?.disabled), true);
+      await switchTo(b.id);
+      await open('角色卡');
+      await edit();
+      const otherText = await text();
+      assert.equal(JSON.parse(otherText).find(c => c.id === 'person-a').name, '乙');
+      deliver();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(await js(async () => (await window.mana.novel.active()).id), b.id);
+      assert.equal(await text(), otherText);
+      assert.equal((await data.readCharacter(b.dir, 'person-a')).name, '乙');
+    } finally {
+      novels.withRegisteredNovel = registered;
+      deliver?.();
+    }
+    await switchTo(a.id);
+    await open('角色卡');
+    await wait(() => js(() => !document.querySelector('[data-testid="data-tab-editor-textarea"]')
+      && !!document.querySelector('[aria-label="编辑角色卡 迟到保存"]')), 'late receipt not reconciled on return');
+    assert.equal((await data.readCharacter(a.dir, 'person-a')).name, '迟到保存');
+    pass('late_save_receipt_reconciles_origin_without_clearing_other_project');
     // History selection races and target CAS use real IPC handlers.
     await click('[data-chapter-file="chapter-001.md"]'); await wait(() => js(() => !!window.__manaChapterEditorView), 'chapter editor missing');
     const r2 = await data.createChapterRevision(a.dir, 'chapter-001.md', '第二个明确预览', {}, { revisionLabel: '新快照' });

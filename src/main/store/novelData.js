@@ -1608,45 +1608,31 @@ async function writeOutlineMaster(novelDir, text) {
   ensureNovelLayout(novelDir);
   await storage.writeFile(await resolveOutlineMasterPath(novelDir), text, 'utf8');
 }
+async function readOutlineText(novelDir, file) {
+  await assertContainedFile(novelDir, file);
+  try {
+    if (!(await fs.stat(file)).isFile()) throw identityError('大纲资源不是普通文件');
+    return await fs.readFile(file, 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return '';
+    throw err;
+  }
+}
+
 async function readOutlineMaster(novelDir) {
-  try { return await fs.readFile(await resolveOutlineMasterPath(novelDir), 'utf8'); }
-  catch (err) { if (err.code === 'ENOENT') return ''; throw err; }
+  return readOutlineText(novelDir, await resolveOutlineMasterPath(novelDir));
 }
 
-/**
- * 读取卷大纲 Markdown
- * @param {string} novelDir
- * @param {number} volIdx
- * @returns {Promise<string>}
- */
 async function readOutlineVolume(novelDir, volIdx) {
-  try { return await fs.readFile(outlineVolumePath(novelDir, volIdx), 'utf8'); }
-  catch (err) { if (err.code === 'ENOENT') return ''; throw err; }
+  return readOutlineText(novelDir, outlineVolumePath(novelDir, volIdx));
 }
 
-/**
- * 读取节大纲 Markdown
- * @param {string} novelDir
- * @param {number} volIdx
- * @param {number} secIdx
- * @returns {Promise<string>}
- */
 async function readOutlineSection(novelDir, volIdx, secIdx) {
-  try { return await fs.readFile(outlineSectionPath(novelDir, volIdx, secIdx), 'utf8'); }
-  catch (err) { if (err.code === 'ENOENT') return ''; throw err; }
+  return readOutlineText(novelDir, outlineSectionPath(novelDir, volIdx, secIdx));
 }
 
-/**
- * 读取章大纲 Markdown（最详细，含场景级 nodes + writingNotes）
- * @param {string} novelDir
- * @param {number} volIdx
- * @param {number} secIdx
- * @param {number} chIdx
- * @returns {Promise<string>}
- */
 async function readOutlineChapter(novelDir, volIdx, secIdx, chIdx) {
-  try { return await fs.readFile(outlineChapterPath(novelDir, volIdx, secIdx, chIdx), 'utf8'); }
-  catch (err) { if (err.code === 'ENOENT') return ''; throw err; }
+  return readOutlineText(novelDir, outlineChapterPath(novelDir, volIdx, secIdx, chIdx));
 }
 
 /**
@@ -1655,7 +1641,8 @@ async function readOutlineChapter(novelDir, volIdx, secIdx, chIdx) {
  * @returns {Promise<{volumes: number[], sections: {volIdx:number, secIdx:number}[], chapters: {volIdx:number, secIdx:number, chIdx:number}[]}>}
  */
 async function listOutlineHierarchy(novelDir) {
-  const outlinesDir = path.join(novelDir, 'outlines');
+  const outlinesDir = novelPaths(novelDir).outlines;
+  await assertContainedFile(novelDir, outlinesDir);
   const result = { volumes: [], sections: [], chapters: [] };
 
   try {
@@ -1688,6 +1675,65 @@ async function listOutlineHierarchy(novelDir) {
     if (err.code !== 'ENOENT') throw err;
   }
 
+  return result;
+}
+
+const outlineLevels = {
+  master: { keys: [], file: resolveOutlineMasterPath },
+  volume: { keys: ['volIdx'], file: outlineVolumePath, unit: '卷' },
+  section: { keys: ['volIdx', 'secIdx'], file: outlineSectionPath, unit: '节' },
+  chapter: { keys: ['volIdx', 'secIdx', 'chIdx'], file: outlineChapterPath, unit: '章' },
+};
+
+function outlineLabel(text, index, unit) {
+  return text.match(/^#\s+(.+)/m)?.[1].trim() || `第${index}${unit}`;
+}
+
+// Titles are optional previews. A broken child must not prevent opening the
+// master or a sibling. Opening that child still reports its actual read error.
+async function outlineTree(novelDir) {
+  const { volumes, sections, chapters } = await listOutlineHierarchy(novelDir);
+  const byVolume = new Map(), bySection = new Map();
+  async function node(level, indices) {
+    const { file, unit } = outlineLevels[level];
+    const index = indices.at(-1);
+    const text = await readOutlineText(novelDir, file(novelDir, ...indices)).catch(() => '');
+    return { index, title: outlineLabel(text, index, unit) };
+  }
+  for (const v of volumes.sort((a, b) => a - b)) {
+    if (Number.isSafeInteger(v)) byVolume.set(v, { ...await node('volume', [v]), sections: [] });
+  }
+  for (const { volIdx: v, secIdx: s } of sections.sort((a, b) => a.secIdx - b.secIdx)) {
+    if (!byVolume.has(v) || !Number.isSafeInteger(s)) continue;
+    const section = { ...await node('section', [v, s]), chapters: [] };
+    bySection.set(`${v}:${s}`, section);
+    byVolume.get(v).sections.push(section);
+  }
+  for (const { volIdx: v, secIdx: s, chIdx: c } of chapters.sort((a, b) => a.chIdx - b.chIdx)) {
+    const section = bySection.get(`${v}:${s}`);
+    if (section && Number.isSafeInteger(c)) section.chapters.push(await node('chapter', [v, s, c]));
+  }
+  return { volumes: [...byVolume.values()] };
+}
+
+async function readOutline(novelDir, selection = {}) {
+  if (!_isPlainObject(selection)) throw identityError('大纲层级不合法');
+  const initial = !Object.keys(selection).length;
+  const level = initial ? 'master' : selection.level;
+  if (typeof level !== 'string' || !Object.hasOwn(outlineLevels, level)) throw identityError('大纲层级不合法');
+  const { keys, file, unit } = outlineLevels[level];
+  if (Object.keys(selection).some(key => key !== 'level' && !keys.includes(key))
+    || keys.some(key => !Number.isSafeInteger(selection[key]) || selection[key] < 0)) {
+    throw identityError('大纲编号不合法');
+  }
+  const indices = keys.map(key => selection[key]);
+  const target = await file(novelDir, ...indices);
+  const text = await readOutlineText(novelDir, target);
+  const label = level === 'master'
+    ? (target === novelPaths(novelDir).outlineMain ? '大纲' : '总大纲')
+    : outlineLabel(text, indices.at(-1), unit);
+  const result = { path: target, level, label, text };
+  if (initial) result.hierarchy = await outlineTree(novelDir);
   return result;
 }
 
@@ -2624,7 +2670,7 @@ module.exports = {
   readOutlineNodes, writeOutlineNodes, writeOutlineNodesToHierarchy,
   writeHierarchicalOutline,
   resolveOutlineMasterPath, writeOutlineMaster, readOutlineMaster, readOutlineVolume, readOutlineSection, readOutlineChapter,
-  listOutlineHierarchy,
+  listOutlineHierarchy, readOutline,
   // chapter naming
   computeChapterDisplayName, computeDisplayNameForNovel, toChineseNum,
   listChaptersWithDisplay,

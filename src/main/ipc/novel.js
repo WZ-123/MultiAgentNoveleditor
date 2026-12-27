@@ -379,6 +379,10 @@ function registerNovelIpc() {
     return result;
   }));
 
+  ipcMain.handle('mana:novel:readOutline', safeIpc((_e, { id, selection }) =>
+    novelsStore.withRegisteredNovel(id, target => novelData.readOutline(target.dir, selection))
+  ));
+
   ipcMain.handle('mana:novel:readWorld', safeIpc(async (_e, { id }) => {
     const np = await novelsStore.pathsFor(id);
     return novelData.readWorld(np.root);

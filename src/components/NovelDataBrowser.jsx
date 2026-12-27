@@ -1,6 +1,6 @@
 import { styleBody } from '../domain/styleEnvelope.mjs';
 import { committedSections } from './chatRunState.mjs';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { User, Globe, Book, Pen, Calendar, ChevronRight, ChevronDown, Package } from 'lucide-react';
 
 
@@ -13,6 +13,7 @@ export function NovelDataBrowser({ activeNovel, onOpenTab }) {
   const [openSection, setOpenSection] = useState(null);
   const [sectionData, setSectionData] = useState({});
   const [loading, setLoading] = useState({});
+  const outlineRead = useRef(0);
 
   const loadSectionData = useCallback(async (key) => {
     if (!mana?.novel || !activeNovel?.id) return;
@@ -32,22 +33,15 @@ export function NovelDataBrowser({ activeNovel, onOpenTab }) {
         const evts = await mana.novel.listTimeline(nid);
         setSectionData((prev) => ({ ...prev, timeline: Array.isArray(evts) ? evts : [] }));
       } else if (key === 'outline') {
-        // Try master outline first, then list files for the tree path info
-        let text = '';
+        const request = ++outlineRead.current;
         try {
-          const exists = await mana.fs.pathExists(`${activeNovel.dir}/outlines/outline.md`);
-          if (exists) {
-            text = await mana.fs.readFile(`${activeNovel.dir}/outlines/outline.md`, 'utf8');
-          } else {
-            const files = await mana.fs.listDir(`${activeNovel.dir}/outlines`);
-            const mdFiles = (files || []).filter((f) => typeof f === 'string' ? f.endsWith('.md') : (f.name || '').endsWith('.md'));
-            if (mdFiles.length > 0) {
-              const firstName = typeof mdFiles[0] === 'string' ? mdFiles[0] : mdFiles[0].name;
-              text = await mana.fs.readFile(`${activeNovel.dir}/outlines/${firstName}`, 'utf8');
-            }
-          }
-        } catch { text = '(无大纲)'; }
-        setSectionData((prev) => ({ ...prev, outline: typeof text === 'string' ? text : String(text ?? '') }));
+          const { text } = await mana.novel.readOutline(nid, { level: 'master' });
+          if (request !== outlineRead.current) return;
+          setSectionData(prev => ({ ...prev, outline: text }));
+        } catch (err) {
+          if (request !== outlineRead.current) return;
+          setSectionData(prev => ({ ...prev, outline: { error: err.message || String(err) } }));
+        }
       } else if (key === 'style') {
         let text = '';
         try { text = await mana.novel.readStyleMemory(nid); } catch { text = '(无文风记录)'; }
@@ -63,7 +57,7 @@ export function NovelDataBrowser({ activeNovel, onOpenTab }) {
     if (!mana?.novel || !activeNovel?.id) return;
     if (openSection === key) { setOpenSection(null); return; }
     setOpenSection(key);
-    if (sectionData[key]) return; // already loaded
+    if (sectionData[key] && !sectionData[key].error) return; // already loaded
     await loadSectionData(key);
   }, [mana, activeNovel, openSection, sectionData, loadSectionData]);
 
@@ -73,6 +67,7 @@ export function NovelDataBrowser({ activeNovel, onOpenTab }) {
       if (payload?.novelId !== activeNovel?.id) return;
       const sectionsToRefresh = committedSections(payload.committedResources);
       if (!sectionsToRefresh.length) return;
+      if (sectionsToRefresh.includes('outline')) outlineRead.current++;
       setSectionData((prev) => {
         const next = { ...prev };
         for (const key of sectionsToRefresh) delete next[key];
@@ -173,6 +168,7 @@ export function NovelDataBrowser({ activeNovel, onOpenTab }) {
     }
 
     if (key === 'outline') {
+      if (data.error) return <div role="alert" className="px-4 py-1 text-[10px] text-rose-400">{data.error}</div>;
       const isHierarchical = typeof data === 'string' && data.startsWith('# 总大纲');
       const truncate = (str) => str && typeof str === 'string' ? str.slice(0, 300) : '';
       return (
