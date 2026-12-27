@@ -1,4 +1,5 @@
 'use strict';
+const { chatTreeRoute } = require('./fixtures/chat-tree-route.cjs');
 const { app, BrowserWindow } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -40,7 +41,8 @@ async function activeRun() {
     if (run) return run;
     await new Promise(resolve => setTimeout(resolve, 50));
   }
-  throw new Error('No active turn');
+  const error = await js(`document.querySelector('[data-testid="codex-error"]')?.innerText`);
+  throw new Error(error ? 'No active turn: ' + error : 'No active turn');
 }
 async function delta(run, text) {
   await service._onNotification({ method: 'item/agentMessage/delta', params: { threadId: run.threadId, turnId: run.turnId, delta: text } });
@@ -69,7 +71,7 @@ app.whenReady().then(async () => {
   await require('../src/main/index').initBackend();
   service = require('../src/main/codex-runtime').getCodexSessionService();
   service.status = async () => ({ ready: true, connectionName: '隔离恢复', modelId: '协议替身', toolStatus: 'failed' });
-  require('../src/main/modelConfig').activeRoute = async () => ({ fingerprint: 'restart', connection: { kind: 'api' }, model: { id: 'fixture', verification: { tools: 'failed' } } });
+  require('../src/main/modelConfig').activeRoute = async () => chatTreeRoute('restart');
   service._ensureProcess = async () => ({ request: async (method, params) => { requests.push({ method, params }); return {}; } });
   service._startThread = async () => `${phase}-native-${++serial}`;
   service._resumeThread = async () => {};
