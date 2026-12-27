@@ -114,12 +114,108 @@ async function main(){
    assert.deepEqual(found.data, listed.data.map(item => ({
     ...item, sourceHash: direct.sourceHash, snippet: direct.content, evidenceAuthority: false,
    })));
-   const snapshots = (await Array.fromAsync(readWorkspaceResources(novel))).filter(item => item.kind === 'timeline');
+   const snapshots = (await readWorkspaceResources(novel)).filter(item => item.kind === 'timeline');
    assert.deepEqual(snapshots, [direct, direct]);
    await assert.rejects(readResource(novel, 'timeline:event:missing'), { code: 'context_incomplete' });
    await assert.rejects(readResource(novel, 'timeline:all'), { code: 'timeline_corrupt', line: 2 });
    await assert.rejects(searchResources(novel, { ...options, allowedResourceRefs: ['timeline:all'] }), { code: 'timeline_corrupt' });
   });
+  const storage = require('../src/main/store/projectTransactions');
+  const { searchResources, listResourceDescriptors } = require('../src/main/mcp/novelResources');
+  const { syncNativeNovelWorkspace } = require('../src/main/codex-runtime/nativeNovelWorkspace');
+  await test('one journal recovery per listing, search or workspace snapshot, including nested reads', async () => {
+   const entry = await require('../src/main/store/novels').createNovel({ title: '回执读取', dir: path.join(root, 'receipts') });
+   for (let i = 0; i < 4; i++) {
+    await data.writeCharacter(entry.dir, { id: 'c' + i, name: '港口人物' + i });
+    await data.upsertAsset(entry.dir, { id: 'a' + i, name: '港口资产' + i });
+   }
+   const count = 3;
+   for (let j = 0; j < count; j++) {
+    await storage.transaction(entry.dir, async () => ({ j }), { id: 'manual-draft:fixture-' + j, fingerprint: 'test-' + j });
+   }
+   const options = { kinds: ['character', 'asset', 'character-memory'], query: '港口' };
+   const journals = path.join(storage.canonicalRoot(entry.dir), '.mana', 'transactions');
+   const mirrors = path.join(root, 'mirrors');
+   const { readFile, writeFile } = fs;
+   let reads = 0;
+   fs.readFile = async (file, ...args) => {
+    if (path.dirname(file) === journals) reads++;
+    return readFile(file, ...args);
+   };
+   fs.writeFile = async (file, ...args) => {
+    if (file.startsWith(mirrors + path.sep)) {
+     await assert.rejects(fs.stat(path.join(entry.dir, '.mana', 'storage.lock')), { code: 'ENOENT' });
+    }
+    return writeFile(file, ...args);
+   };
+   try {
+    const workspace = await syncNativeNovelWorkspace(entry, mirrors);
+    assert.ok(workspace.snapshots.has('asset:a0'));
+    assert.equal(reads, count, 'workspace');
+    reads = 0;
+    assert.equal((await searchResources(entry, options)).total, 8);
+    assert.equal(reads, count, 'search');
+    reads = 0;
+    assert.equal((await listResourceDescriptors(entry, options)).length, 12);
+    assert.equal(reads, count, 'listing');
+    reads = 0;
+    await storage.transaction(entry.dir, async () => {
+     await listResourceDescriptors(entry, options);
+     await searchResources(entry, options);
+    });
+    assert.equal(reads, count, 'nested operations reuse the transaction');
+    reads = 0;
+    assert.deepEqual(await listResourceDescriptors(entry, { kinds: ['unknown'] }), []);
+    assert.equal((await listResourceDescriptors(entry, { kinds: ['world'] })).length, 2);
+    const empty = await searchResources(entry, { query: '港口', kinds: ['world'], allowedResourceRefs: ['character:c1'] });
+    assert.equal(empty.total, 0);
+    assert.equal(reads, 0, 'static metadata and an empty selection need no disk access');
+   } finally { Object.assign(fs, { readFile, writeFile }); }
+   const journal = path.join(journals, (await fs.readdir(journals))[0]);
+   await fs.writeFile(journal, '{broken');
+   await assert.rejects(searchResources(entry, options), SyntaxError);
+   await assert.rejects(syncNativeNovelWorkspace(entry, mirrors), SyntaxError);
+  });
+
+  await test('parallel descriptor and search failures wait for sibling reads before returning', async () => {
+   for (const [first, second, kinds] of [
+    ['listCharacters', 'listAssets', ['character', 'asset']],
+    ['readWorld', 'readStyleMemory', ['world', 'style']],
+   ]) {
+    const original = { [first]: data[first], [second]: data[second] };
+    const failure = new Error('fixture failure');
+    let finished = false;
+    data[first] = async () => { throw failure; };
+    data[second] = async () => { await new Promise(resolve => setImmediate(resolve)); finished = true; return []; };
+    try {
+     await assert.rejects(searchResources(novel, { kinds, query: '甲' }), error => error === failure);
+     assert.equal(finished, true, second);
+    } finally { Object.assign(data, original); }
+   }
+  });
+
+  await test('a concurrent chapter write cannot split listing and content into different versions', async () => {
+   const options = { query: '铜钥匙', kinds: ['chapter'] };
+   const original = data.listChapters;
+   const listed = Promise.withResolvers(), resume = Promise.withResolvers();
+   data.listChapters = async dir => {
+    const result = await original(dir);
+    listed.resolve();
+    await resume.promise;
+    return result;
+   };
+   try {
+    const search = searchResources(novel, options);
+    await listed.promise;
+    const write = storage.transaction(novel.dir, () =>
+     storage.writeFile(path.join(novel.dir, 'chapters', 'chapter-001.md'), '改写后的正文'));
+    resume.resolve();
+    const [found] = await Promise.all([search, write]);
+    assert.equal(found.total, 1);
+    assert.equal((await searchResources(novel, options)).total, 0);
+   } finally { resume.resolve(); data.listChapters = original; }
+  });
+
   console.log('mcp-scoped-resource-queries: '+passed+' scenarios passed');
  }finally{await fs.rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
 }

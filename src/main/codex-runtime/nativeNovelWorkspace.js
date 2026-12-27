@@ -110,7 +110,8 @@ async function syncNativeNovelWorkspace(entry, workspacesRoot) {
   await fsp.rm(root, { recursive: true, force: true });
   await fsp.mkdir(root, { recursive: true, mode: 0o700 });
   const snapshots = new Map();
-  for await (const resource of readWorkspaceResources(entry)) {
+  const resources = await readWorkspaceResources(entry);
+  for (const resource of resources) {
     const relativePath = resourceRelativePath(resource.resourceRef);
     const prior = snapshots.get(resource.resourceRef);
     // Numeric and string event IDs can project the same first row. The full

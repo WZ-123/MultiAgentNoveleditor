@@ -142,8 +142,24 @@ function page(items, cursor, requestedLimit) {
   return { data, total: items.length, cursor: next < items.length ? String(next) : null, hasMore: next < items.length };
 }
 
+function needsStoredListing(options) {
+  const kinds = (options.kinds || []).map(String);
+  const stored = ['chapter', 'chapter-summary', 'character', 'character-memory', 'asset', 'timeline', 'outline'];
+  return !kinds.length || kinds.some(kind => stored.includes(kind));
+}
+
 async function listResourceDescriptors(entry, options = {}) {
-  return buildDescriptors(entry, options);
+  const list = () => buildDescriptors(entry, options);
+  return needsStoredListing(options) ? storage.exclusive(entry.dir, list) : list();
+}
+
+// Keep the lease until every started read settles, even when one fails.
+async function finishReads(reads) {
+  try { return await Promise.all(reads); }
+  catch (error) {
+    await Promise.allSettled(reads);
+    throw error;
+  }
 }
 
 function* timelineEventEntries(timeline) {
@@ -181,7 +197,7 @@ async function buildDescriptors(entry, options, entities) {
   // Unfiltered calls still load every kind and report any canonical read error.
   const kinds = new Set((options.kinds || []).map(String));
   const needs = (...candidates) => !kinds.size || candidates.some(kind => kinds.has(kind));
-  const [chapters, characters, assets, timeline, summaryFiles, outlineHierarchy] = await Promise.all([
+  const [chapters, characters, assets, timeline, summaryFiles, outlineHierarchy] = await finishReads([
     needs('chapter','chapter-summary') ? novelData.listChapters(entry.dir) : [],
     needs('character','character-memory') ? novelData.listCharacters(entry.dir) : [],
     needs('asset') ? novelData.listAssets(entry.dir) : [],
@@ -348,33 +364,46 @@ async function readListedResource(entry, descriptor, entities) {
   return serializeResource(entry, resourceRef, parseResourceRef(resourceRef), entities.get(descriptor));
 }
 
-async function* readWorkspaceResources(entry) {
-  const entities = new Map();
-  const descriptors = await buildDescriptors(entry, {}, entities);
-  for (const descriptor of descriptors) {
-    try { yield await readListedResource(entry, descriptor, entities); }
-    catch (error) {
-      if (!['context_incomplete', 'ENOENT', 'timeline_corrupt'].includes(error?.code)) throw error;
+function readWorkspaceResources(entry) {
+  // Finish the local snapshot before the caller starts writing mirror files.
+  return storage.exclusive(entry.dir, async () => {
+    const entities = new Map();
+    const descriptors = await buildDescriptors(entry, {}, entities);
+    const resources = [];
+    for (const descriptor of descriptors) {
+      try { resources.push(await readListedResource(entry, descriptor, entities)); }
+      catch (error) {
+        if (!['context_incomplete', 'ENOENT', 'timeline_corrupt'].includes(error?.code)) throw error;
+      }
     }
-  }
+    return resources;
+  });
+}
+
+function scopedDescriptors(listed, options) {
+  const allowed = new Set((options.allowedResourceRefs || []).map(String));
+  return allowed.size ? listed.filter(item => allowed.has(item.resourceRef)) : listed;
 }
 
 async function listResources(entry, options = {}) {
-  const kinds = new Set((options.kinds || []).map(String));
-  const allowed = new Set((options.allowedResourceRefs || []).map(String));
-  const all = await listResourceDescriptors(entry, options);
-  const scoped = allowed.size ? all.filter((item) => allowed.has(item.resourceRef)) : all;
-  const filtered = kinds.size ? scoped.filter((item) => kinds.has(item.kind)) : scoped;
-  return page(filtered, options.cursor, options.limit);
+  const listed = await listResourceDescriptors(entry, options);
+  return page(scopedDescriptors(listed, options), options.cursor, options.limit);
 }
 
 async function searchResources(entry, options = {}) {
   const query = normalizeSearchQuery(options.query);
   if (!query) throw contractError('search query is required', 'tool_scope_denied');
-  const kinds = new Set((options.kinds || []).map(String));
-  const allowed = new Set((options.allowedResourceRefs || []).map(String));
   const entities = new Map();
-  const descriptors = (await buildDescriptors(entry, options, entities)).filter((item) => (!allowed.size || allowed.has(item.resourceRef)) && (!kinds.size || kinds.has(item.kind)));
+  const list = async () => scopedDescriptors(await buildDescriptors(entry, options, entities), options);
+  // Static metadata can resolve an empty scope without touching the project.
+  const known = needsStoredListing(options) ? null : await list();
+  const { matches, skippedMissing } = known?.length === 0
+    ? { matches: [], skippedMissing: 0 }
+    : await storage.exclusive(entry.dir, async () => searchListedResources(entry, known || await list(), entities, query));
+  return { ...page(matches, options.cursor, options.limit), query, truncated: false, skippedMissing, sourceHash: hash(matches) };
+}
+
+async function searchListedResources(entry, descriptors, entities, query) {
   const indexedMatches = [];
   let skippedMissing = 0;
   let nextIndex = 0;
@@ -390,6 +419,7 @@ async function searchResources(entry, options = {}) {
           skippedMissing += 1;
           continue;
         }
+        nextIndex = descriptors.length;
         throw error;
       }
       const normalized = normalizeSearchText(`${descriptor.title}\n${resource.content}`);
@@ -407,9 +437,9 @@ async function searchResources(entry, options = {}) {
       } });
     }
   };
-  await Promise.all(Array.from({ length: Math.min(16, descriptors.length) }, () => worker()));
+  await finishReads(Array.from({ length: Math.min(16, descriptors.length) }, () => worker()));
   const matches = indexedMatches.sort((left, right) => left.descriptorIndex - right.descriptorIndex).map((item) => item.value);
-  return { ...page(matches, options.cursor, options.limit), query, truncated: false, skippedMissing, sourceHash: hash(matches) };
+  return { matches, skippedMissing };
 }
 
 async function listChapterResourceRefs(entry) {
