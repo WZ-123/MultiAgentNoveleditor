@@ -33,9 +33,14 @@ const analyzer = { startAnalyses: async () => ({ chunkCount: 1 }), finalizeAnaly
     assert.equal((await data.readCharacter(target.dir, 'doctor')).role, '医生');
     assert.equal((await data.readCharacter(target.dir, 'fisher')).role, '渔夫');
     const alias = await prepare('alias', '王医生');
-    item = alias.session.items.find((entry) => entry.type === 'character');
+    const shared = await service.createMerge(alias.run.runId, target.id, { sharedCharacters: true });
+    assert.equal(shared.chapterScan, false);
+    item = shared.items.find((entry) => entry.type === 'character');
     await merge.resolveConflict(alias.session.sessionId, item.id, 'left', { matchCharacterId: 'doctor' });
     const restored = (await merge.getMergeSession(alias.session.sessionId)).items.find((entry) => entry.id === item.id);
+    const targetCard = shared.identityCandidates.find(c => c.id === 'doctor').card;
+    const preview = require('../src/domain/mergeCharacter.mjs').mergeCharacterContent(item.importedCard, 'doctor', targetCard, shared.chapterScan);
+    assert.equal(preview, restored.leftContent);
     assert.equal(restored.identityTarget, 'doctor'); assert.equal(JSON.parse(restored.leftContent).id, 'doctor');
     await data.writeCharacter(target.dir, { id: 'doctor', name: '王明', role: '用户新编辑' });
     for (const entry of alias.session.items.filter((entry) => entry.id !== item.id)) await merge.resolveConflict(alias.session.sessionId, entry.id, 'right');

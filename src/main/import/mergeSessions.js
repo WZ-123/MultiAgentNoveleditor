@@ -10,6 +10,7 @@ const { assertEntityId, assignEntityIds, characterFileName, listCharacterFiles, 
 const { snapshot, read, commitPlan, conflict, digest } = require('./resourcePlan');
 const storage = require('../store/projectTransactions');
 const data = require('../store/novelData');
+const { mergeCharacterContent, preserveScanData } = require('../../domain/mergeCharacter.mjs');
 const { identityError } = require('../store/resourceIdentity');
 
 function sessionFile(id) {
@@ -84,17 +85,6 @@ async function listResources(root, directory, extension, prefix = '') {
     else if (entry.isFile() && entry.name.endsWith(extension)) resources.push(relative);
   }
   return resources;
-}
-function preserveScanData(old, card) {
-  if (!old) return card;
-  const candidate = { ...old, ...card, evidence: { ...old.evidence, ...card.evidence }, _analysisCandidates: { ...old._analysisCandidates, ...card._analysisCandidates },
-    _importAuthorConstraints: [...new Set([...(old._importAuthorConstraints || []), ...(card._importAuthorConstraints || [])])],
-    _factReviewHistory: [...new Set([...(old._factReviewHistory || []), old._factReviewId, ...(card._factReviewHistory || [])].filter(Boolean))] };
-  for (const [field, entries] of Object.entries(old._analysisCandidates || {})) candidate._analysisCandidates[field] = [...entries, ...(card._analysisCandidates?.[field] || [])].filter((entry, index, all) => all.findIndex(other => JSON.stringify(other) === JSON.stringify(entry)) === index);
-  for (const [key, value] of Object.entries(old)) {
-    if (!key.startsWith('_') && key !== 'evidence' && (card[key] == null || card[key] === '' || Array.isArray(card[key]) && !card[key].length) && !card._analysisCandidates?.[key]?.length) candidate[key] = value;
-  }
-  return candidate;
 }
 function chapterDependencies(scan) {
   if (!Array.isArray(scan?.sources) || !scan.sources.length) throw Object.assign(new Error('章节扫描缺少原始来源版本，请重新扫描'), { code: 'stale_import_review' });
@@ -181,8 +171,8 @@ async function buildMergeSession(stagingDir, novelId, novelDir) {
   for (const card of assignEntityIds(imported, 'character')) {
     const old = sources.get(card.id)?.baseline;
     const relative = old?.relative || 'characters/' + characterFileName(card.id);
-    const candidate = { schemaVersion: 1, ...(chapterScan ? preserveScanData(old && JSON.parse(old.before), card) : card), id: card.id };
-    await add(relative, JSON.stringify(candidate, null, 2), 'character', card.name, { characterId: card.id, importedCard: card, identityTarget: old ? card.id : null,
+    const content = mergeCharacterContent(card, card.id, old && JSON.parse(old.before), chapterScan);
+    await add(relative, content, 'character', card.name, { characterId: card.id, importedCard: card, identityTarget: old ? card.id : null,
       independentCharacterId: old ? `${card.id}-import-${crypto.randomUUID()}` : card.id,
       defaultRelative: relative, defaultCharacterId: card.id }, old);
   }
@@ -255,7 +245,7 @@ async function resolveConflict(id, itemId, decision, { resolvedContent, userNote
     const { target, relative, baseline, original } = reviewedCharacterTarget(session, item, matchCharacterId);
     if (session.items.some((other) => other.id !== item.id && other.relative.normalize('NFKC').toLowerCase() === relative.normalize('NFKC').toLowerCase())) throw new Error('multiple imported characters map to one reviewed target');
     Object.assign(item, { before: baseline.before, beforeHash: baseline.beforeHash, relative, characterId: target?.id || item.independentCharacterId, identityTarget: target?.id || null });
-    item.leftContent = JSON.stringify({ schemaVersion: 1, ...(session.chapterScan ? preserveScanData(original, item.importedCard) : item.importedCard), id: item.characterId }, null, 2);
+    item.leftContent = mergeCharacterContent(item.importedCard, item.characterId, original, session.chapterScan);
     item.rightContent = item.before || '';
     if (resolvedContent) {
       const edited = JSON.parse(resolvedContent); edited.id = item.characterId; resolvedContent = JSON.stringify(edited, null, 2);
@@ -375,7 +365,10 @@ async function prepareSession(stagingDir, novelId, novelDir, options) {
     const { session, created } = await storage.transaction(stagingDir, () => storage.transaction(novelDir, () => buildMergeSession(stagingDir, novelId, novelDir)));
     if (created) await save(session);
     const { items, identityCandidates } = sessionView(session, options);
-    return { sessionId: session.id, items, summary: summaryFor(session), ...(identityCandidates ? { identityCandidates } : {}) };
+    const result = { sessionId: session.id, items, summary: summaryFor(session) };
+    if (options?.sharedCharacters) result.chapterScan = !!session.chapterScan;
+    if (identityCandidates) result.identityCandidates = identityCandidates;
+    return result;
   });
 }
 async function executeMerge(id, authority) {
