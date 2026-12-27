@@ -8,7 +8,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const lockfile = require('proper-lockfile');
-const { assertContainedFile } = require('./entityIdentity');
+const { assertContainedFile, assertProjectFile } = require('./entityIdentity');
+const { chapterIdentityKey: fileKey } = require('./resourceIdentity');
 const { rawAtomicWriteFile } = require('./atomicFile');
 const context = new AsyncLocalStorage();
 const leases = new AsyncLocalStorage();
@@ -156,38 +157,53 @@ async function writeFile(file, value, options = {}) {
   const root = await rootFor(original);
   file = canonicalFile(original);
   if (!root) return put(file, value, options);
-  return transaction(root, async (tx) => {
-    await assertContainedFile(root, file);
-    const after = value === null ? null : Buffer.isBuffer(value) ? value : Buffer.from(String(value), options.encoding || 'utf8');
-    const before = await fs.readFile(file).catch((e) => { if (e.code === 'ENOENT') return null; throw e; });
-    if (hash(before) === hash(after)) return { path: file, bytes: after?.length || 0, contentHash: hash(after) };
-    const entry = { relative: path.relative(root, file), before: before?.toString('base64') ?? null, after: after?.toString('base64') ?? null, encoding: 'base64', state: 'intent' };
-    tx.entries.push(entry); tx.state = 'writing'; await persist(tx);
-    const receipt = await put(file, after, options);
-    const actual = await fs.readFile(file).catch((e) => { if (e.code === 'ENOENT') return null; throw e; });
-    if (hash(actual) !== hash(after)) throw new Error('storage readback mismatch');
-    entry.state = 'applied'; await persist(tx);
-    return receipt;
-  });
+  return transaction(root, tx => writeInTransaction(tx, file, value, options));
+}
+
+// Compare the actual bytes, including malformed UTF-8. The review hash must
+// still match when the file becomes the rollback baseline, not just at preflight.
+async function reviewedBaseline(root, file, change) {
+  const stat = await assertProjectFile(root, file);
+  const bytes = await read(file, null);
+  if (hash(bytes) !== change.beforeHash) {
+    throw Object.assign(new Error(`审阅后资源已变化，请重新审阅：${change.relative}`), { code: 'stale_import_review', retryable: true });
+  }
+  return { stat, bytes };
+}
+
+async function writeInTransaction(tx, file, value, options, review) {
+  if (!review) await assertContainedFile(tx.root, file);
+  const before = review ? (await reviewedBaseline(tx.root, file, review)).bytes : await read(file, null);
+  const after = value === null ? null : Buffer.isBuffer(value) ? value : Buffer.from(String(value), options.encoding || 'utf8');
+  const afterHash = hash(after);
+  if ((review?.beforeHash ?? hash(before)) === afterHash) return { path: file, bytes: after?.length || 0, contentHash: afterHash };
+  const entry = { relative: path.relative(tx.root, file), before: before?.toString('base64') ?? null, after: after?.toString('base64') ?? null, encoding: 'base64', state: 'intent' };
+  tx.entries.push(entry); tx.state = 'writing'; await persist(tx);
+  const receipt = await put(file, after, options);
+  if (hash(await read(file, null)) !== afterHash) throw new Error('storage readback mismatch');
+  entry.state = 'applied'; await persist(tx);
+  return receipt;
 }
 
 async function commitPlan(root, plan) {
   root = canonicalRoot(root);
-  if (new Set(plan.changes.map((c) => c.relative)).size !== plan.changes.length) throw new Error('duplicate plan resource');
   for (const c of plan.changes) if (hash(c.before) !== c.beforeHash) throw new Error('plan baseline hash mismatch');
   const fingerprint = planFingerprint(plan);
-  return transaction(root, async () => {
-    const resources = [];
-    for (const c of plan.changes) {
-      await assertContainedFile(root, path.resolve(root, c.relative));
-      // Hash the actual bytes: decoding malformed UTF-8 would alias it to the
-      // same U+FFFD text as a valid reviewed file. Buffer and string hashes are
-      // identical for every historical valid UTF-8 plan, including empty files.
-      if (hash(await read(path.resolve(root, c.relative), null)) !== c.beforeHash) throw Object.assign(new Error(`审阅后资源已变化，请重新审阅：${c.relative}`), { code: 'stale_import_review', retryable: true });
+  return transaction(root, async tx => {
+    const targets = new Set(), resources = [];
+    for (const change of plan.changes) {
+      const file = path.resolve(root, change.relative);
+      const { stat } = await reviewedBaseline(root, file, change);
+      // Existing files have a physical identity even under a different spelling.
+      // For new files use the same portable name comparison as project creation.
+      const key = stat?.ino ? `file:${stat.dev}:${stat.ino}` : `name:${fileKey(file)}`;
+      if (targets.has(key)) throw new Error('duplicate plan resource');
+      targets.add(key);
     }
     for (const c of plan.changes) {
-      await writeFile(path.resolve(root, c.relative), c.after);
-      resources.push({ path: c.relative, beforeHash: c.beforeHash, afterHash: hash(c.after), changed: c.beforeHash !== hash(c.after) });
+      const receipt = await writeInTransaction(tx, path.resolve(root, c.relative), c.after, {}, c);
+      const afterHash = receipt?.contentHash ?? hash(null);
+      resources.push({ path: c.relative, beforeHash: c.beforeHash, afterHash, changed: c.beforeHash !== afterHash });
     }
     return { schemaVersion: 2, planId: plan.id, written: resources.filter((c) => c.changed).length, preserved: resources.filter((c) => !c.changed).length, resources, committedAt: new Date().toISOString() };
   }, { id: plan.id, fingerprint });

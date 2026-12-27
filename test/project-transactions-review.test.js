@@ -243,6 +243,77 @@ async function resolveAll(root, reviewId, overrides = {}) {
       assert.deepEqual(await journalBytes(copy), [windowsBytes, originals[1]]);
     });
 
+    await test('reviewed files reject cross-project hard links even when the bytes match; committed plans replay unchanged', async () => {
+      const storage = require('../src/main/store/projectTransactions');
+      const dir = path.join(root, 'review-owner'), other = path.join(root, 'review-other');
+      ensureNovelLayout(dir); ensureNovelLayout(other);
+      const relative = 'chapters/chapter-001.md';
+      const file = path.join(dir, relative), foreign = path.join(other, relative);
+      await fs.writeFile(file, 'old'); await fs.writeFile(foreign, 'old');
+      const plan = { id: 'review-owner', changes: [{ ...await plans.snapshot(dir, relative), after: 'new' }] };
+      await fs.unlink(file); await fs.link(foreign, file);
+      await assert.rejects(plans.snapshot(dir, relative), { code: 'invalid_resource_name' });
+      await assert.rejects(storage.commitPlan(dir, plan), { code: 'invalid_resource_name' });
+      assert.equal(await storage.committedReceipt(dir, plan), null);
+      assert.equal((await fs.stat(file)).nlink, 2);
+      await fs.unlink(file); await fs.writeFile(file, 'old');
+      const receipt = await storage.commitPlan(dir, plan);
+      await fs.unlink(file); await fs.link(foreign, file);
+      assert.deepEqual(await storage.commitPlan(dir, plan), receipt);
+      assert.deepEqual(await storage.committedReceipt(dir, plan), receipt);
+      assert.equal((await fs.stat(file)).nlink, 2);
+      assert.equal(await fs.readFile(foreign, 'utf8'), 'old');
+    });
+    await test('one reviewed target cannot acquire two receipts through different path spellings', async () => {
+      const storage = require('../src/main/store/projectTransactions');
+      const dir = path.join(await fs.realpath(root), 'review-alias'); ensureNovelLayout(dir);
+      const relative = 'chapters/chapter-001.md', file = path.join(dir, relative);
+      await fs.writeFile(file, 'old');
+      const baseline = await plans.snapshot(dir, relative);
+      const aliases = [relative, file, 'chapters/./chapter-001.md', 'chapters/../' + relative];
+      if (await storage.read(path.join(dir, relative.toUpperCase())) === 'old') aliases.push(relative.toUpperCase());
+      if (path.sep === '\\') aliases.push(path.normalize(relative));
+      for (const alias of aliases) {
+        const plan = { id: 'review-alias-' + alias, changes: [
+          { ...baseline, after: 'first' }, { ...baseline, relative: alias, after: 'second' },
+        ] };
+        await assert.rejects(storage.commitPlan(dir, plan), /duplicate plan resource/);
+        assert.equal(await storage.read(file), 'old');
+        assert.equal(await storage.committedReceipt(dir, plan), null);
+      }
+      const absent = ['future.md', 'FUTURE.md'].map(relative => ({ relative, before: null, beforeHash: 'missing', after: relative }));
+      await assert.rejects(storage.commitPlan(dir, { id: 'missing-alias', changes: absent }), /duplicate plan resource/);
+      assert.equal(await storage.read(path.join(dir, 'future.md')), null);
+    });
+    await test('a second reviewed target replaced during a nested commit leaves no earlier write behind', async () => {
+      const storage = require('../src/main/store/projectTransactions');
+      for (const linked of [true, false]) {
+        const dir = path.join(await fs.realpath(root), 'late-change-' + linked); ensureNovelLayout(dir);
+        const one = path.join(dir, 'one'), two = path.join(dir, 'two'), foreign = path.join(root, 'late-foreign');
+        await fs.writeFile(one, 'one'); await fs.writeFile(two, 'two'); await fs.writeFile(foreign, 'two');
+        const plan = { id: 'late-change', changes: [
+          { ...await plans.snapshot(dir, 'one'), after: 'first' },
+          { ...await plans.snapshot(dir, 'two'), after: 'second' },
+        ] };
+        const rename = fs.rename;
+        let injected = false;
+        fs.rename = async (from, to) => {
+          await rename(from, to);
+          if (to !== one || injected) return;
+          injected = true;
+          if (linked) { await fs.unlink(two); await fs.link(foreign, two); }
+          else await fs.writeFile(two, 'outside');
+        };
+        try {
+          await assert.rejects(storage.transaction(dir, () => storage.commitPlan(dir, plan)),
+            { code: linked ? 'invalid_resource_name' : 'stale_import_review' });
+        } finally { fs.rename = rename; }
+        assert.ok(injected);
+        assert.equal(await storage.read(one), 'one');
+        assert.equal(await storage.read(two), linked ? 'two' : 'outside');
+        assert.equal(await storage.read(foreign), 'two');
+      }
+    });
     await test('reviewed UTF-8 plans compare exact bytes and preserve replacement characters and BOMs', async () => {
       const dir = path.join(root, 'exact-before-bytes'); ensureNovelLayout(dir);
       const file = path.join(dir, 'replacement.txt');
