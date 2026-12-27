@@ -1,85 +1,31 @@
 'use strict';
 
-const path = require('node:path');
+const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const data = require('../src/main/store/novelData');
 
-async function runChapterWriteSanitizationRegressionTest() {
-  const results = { total: 0, passed: 0, failed: 0 };
-  function pass(name, detail) {
-    results.total += 1;
-    results.passed += 1;
-    console.log(`TEST_PASS ${name}${detail ? ': ' + detail : ''}`);
-  }
-  function fail(name, reason) {
-    results.total += 1;
-    results.failed += 1;
-    console.log(`TEST_FAIL ${name}: ${reason}`);
-  }
+test('chapter saves preserve authored text and refuse to replace invalid UTF-8', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mana-chapter-text-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const name = 'chapter-001.md';
+  const metadata = { title: '保留原文' };
+  const original = '第一段。\n\n第二段。';
+  await data.writeChapterWithMeta(dir, name, original, metadata);
+  assert.equal(await data.readChapter(dir, name), original);
 
-  const ROOT = path.resolve(__dirname, '..');
-  const novelData = require(path.join(ROOT, 'src/main/store/novelData'));
+  // Literal escapes, deliberate spacing and a valid U+FFFD are all author text.
+  const edited = ['第一行\\n\\n第二行', '', '', '', '锟斤拷', '第三行\uFFFD', ''].join('\n');
+  const saved = await data.writeChapterWithMeta(dir, name, edited, metadata, { baseContent: original });
+  assert.equal(await data.readChapter(dir, name), edited);
+  const raw = await fs.readFile(saved.path);
+  assert.deepEqual(raw.subarray(-Buffer.byteLength(edited)), Buffer.from(edited));
 
-  const tmpRoot = path.join(ROOT, 'tmp-test-chapter-write-sanitization');
-  const novelDir = path.join(tmpRoot, 'novel-' + Date.now());
-
-  try {
-    await fs.rm(tmpRoot, { recursive: true, force: true });
-    await fs.mkdir(novelDir, { recursive: true });
-
-    const normalText = '第一段。\n\n第二段。';
-    await novelData.writeChapterWithMeta(novelDir, 'chapter-001.md', normalText, { title: '保留段落' });
-    const readNormal = await novelData.readChapter(novelDir, 'chapter-001.md');
-    if (readNormal === normalText) {
-      pass('S1_preserve_normal_paragraph_breaks', 'double newline remains unchanged');
-    } else {
-      fail('S1_preserve_normal_paragraph_breaks', JSON.stringify({ expected: normalText, actual: readNormal }));
-    }
-
-    const noisyText = [
-      '第一行\\n\\n第二行',
-      '',
-      '',
-      '',
-      '锟斤拷',
-      '第三行�',
-    ].join('\n');
-
-    await novelData.writeChapterWithMeta(novelDir, 'chapter-002.md', noisyText, { title: '清洗异常文本' });
-    const cleaned = await novelData.readChapter(novelDir, 'chapter-002.md');
-
-    if (
-      cleaned.includes('第一行\n\n第二行')
-      && cleaned.includes('第三行')
-      && !cleaned.includes('锟斤拷')
-      && !cleaned.includes('�')
-      && !/\n{3,}/.test(cleaned)
-    ) {
-      pass('S2_clean_pathological_newlines_and_mojibake', 'escaped newlines decoded and noisy placeholders removed');
-    } else {
-      fail('S2_clean_pathological_newlines_and_mojibake', JSON.stringify({ cleaned }));
-    }
-  } catch (err) {
-    fail('S3_harness', err && err.stack ? err.stack : String(err));
-  } finally {
-    try {
-      await fs.rm(tmpRoot, { recursive: true, force: true });
-    } catch {
-      // ignore cleanup failure
-    }
-  }
-
-  console.log('');
-  console.log(`TEST_SUMMARY ${results.passed}/${results.total} passed, ${results.failed} failed`);
-  console.log('TEST_DONE');
-  if (results.failed > 0) process.exitCode = 1;
-  return results;
-}
-
-module.exports = { runChapterWriteSanitizationRegressionTest };
-
-if (require.main === module) {
-  runChapterWriteSanitizationRegressionTest().catch((err) => {
-    console.error(err);
-    process.exitCode = 1;
-  });
-}
+  const damaged = Buffer.concat([raw, Buffer.from([0xff])]);
+  await fs.writeFile(saved.path, damaged);
+  await assert.rejects(data.readChapter(dir, name), { code: 'invalid_utf8' });
+  await assert.rejects(data.writeChapterWithMeta(dir, name, original, metadata), { code: 'invalid_utf8' });
+  assert.deepEqual(await fs.readFile(saved.path), damaged);
+});

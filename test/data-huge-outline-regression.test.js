@@ -20,14 +20,15 @@ async function run() {
       summary: `第 ${index} 个情节节点，包含完整边界标记 OUTLINE_${index}_END。`,
       characters: [`角色-${index % 17}`],
     }));
-    await data.writeOutlineNodes(novel.dir, nodes);
+    await data.writeOutlineNodes(novel.dir, structuredClone(nodes));
     const restored = await data.readOutlineNodes(novel.dir);
-    assert.equal(restored.nodes.length, 601);
-    assert.deepEqual(restored.nodes[0], nodes[0]);
-    assert.deepEqual(restored.nodes[300], nodes[300]);
-    assert.deepEqual(restored.nodes[600], nodes[600]);
-    const readable = fs.readFileSync(path.join(novel.dir, 'outlines', 'main.md'), 'utf8');
-    assert.equal(readable.includes('OUTLINE_600_END'), true);
+    assert.deepEqual(restored.nodes, nodes);
+    const readable = await data.readOutlineMaster(novel.dir);
+    assert.deepEqual(readable.match(/OUTLINE_\d+_END/gu), nodes.map((_, index) => `OUTLINE_${index}_END`));
+
+    const { readResource } = require('../src/main/mcp/novelResources');
+    assert.deepEqual(JSON.parse((await readResource(novel, 'outline:nodes')).content), restored);
+    assert.equal((await readResource(novel, 'outline:master')).content, readable);
     console.log('DATA-B08 passed: 601 outline nodes persist, reload, and remain represented in readable outline output without truncation.');
   } finally {
     if (previousRoot == null) delete process.env.MANA_USER_DATA_ROOT;
