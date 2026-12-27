@@ -84,6 +84,55 @@ async function run() {
       assert.equal(after.some((p) => p.id === 'new'), false);
       assert.deepEqual(JSON.parse(await fs.readFile(path.join(root, 'world/places.json'))).places, after);
     });
+    await check('legacy reviewed v1 places omit an empty list without authorizing damaged data', async () => {
+      const root = path.join(temp, 'legacy-places'); ensureNovelLayout(root);
+      const file = path.join(root, 'world/places.json');
+      const legacy = { schemaVersion: 1, _factReviewId: 'review-1234' };
+      await fs.writeFile(file, '{"schemaVersion":1}');
+      assert.deepEqual((await data.readWorld(root)).places, []);
+      const raw = JSON.stringify(legacy);
+      await fs.writeFile(file, raw);
+      assert.deepEqual((await data.readWorld(root)).places, []);
+      assert.equal(await fs.readFile(file, 'utf8'), raw);
+      await data.writeWorld(root, { places: [{ name: '旧城' }] });
+      assert.deepEqual(JSON.parse(await fs.readFile(file)), { ...legacy, places: [{ name: '旧城' }] });
+      assert.throws(() => require('../src/main/import/worldSchema').normalizeWorld({ places: null }), /places/);
+      for (const damaged of [{}, { schemaVersion: 2 }, { schemaVersion: 1, place: [] }, { schemaVersion: 1, _factReviewId: null },
+        { schemaVersion: 1, places: null }, { schemaVersion: 1, places: {} }]) {
+        await fs.writeFile(file, JSON.stringify(damaged));
+        await assert.rejects(data.readWorld(root), /places/);
+        await assert.rejects(data.writeWorld(root, { places: [] }), /places/);
+        assert.equal(await fs.readFile(file, 'utf8'), JSON.stringify(damaged));
+      }
+    });
+    await check('places review uses the frozen document, preserves extensions and retains unmentioned places', async () => {
+      const root = path.join(temp, 'review-places'); ensureNovelLayout(root);
+      const file = path.join(root, 'world/places.json');
+      const old = [{ name: '渡口', custom: true }, { name: '旧城' }];
+      const document = { schemaVersion: 3, extension: { owner: '用户', _analysisNotes: '原有批注' }, places: old };
+      const raw = JSON.stringify(document) + '\n';
+      await fs.writeFile(file, raw);
+      const proposed = [{ name: '渡口', description: '新渡船' }, { name: '新城' }];
+      async function prepare() {
+        const world = { places: proposed, _analysisCandidates: { places: [{ value: proposed }] } };
+        const changes = [{ ...await plans.snapshot(root, 'world/meta.json'), after: JSON.stringify(world) },
+          { ...await plans.snapshot(root, 'world/places.json'), after: JSON.stringify({ places: proposed }) }];
+        return reviews.create(root, { kind: 'analysis', fields: reviews.fieldsForChanges(changes), plan: { changes } });
+      }
+      const rejected = await prepare();
+      assert.deepEqual(rejected.fields[0].originalValue, old);
+      await approve(root, rejected, () => true);
+      assert.equal(await fs.readFile(file, 'utf8'), raw);
+      const accepted = await prepare();
+      await approve(root, accepted, () => false);
+      const expected = [{ ...old[0], description: '新渡船' }, old[1], proposed[1]];
+      assert.deepEqual(JSON.parse(await fs.readFile(file)), { ...document, places: expected, _factReviewId: accepted.id });
+      assert.deepEqual((await data.readWorldMeta(root)).places, expected);
+      const stale = await prepare();
+      await fs.writeFile(file, raw);
+      await assert.rejects(approve(root, stale, () => false), { code: 'stale_import_review' });
+      assert.equal(await fs.readFile(file, 'utf8'), raw);
+    });
     await check('promotion interrupted after target rename resumes the same operation and receipt', async () => {
       const target = path.join(temp, 'crash-target');
       const { run } = await ready(target);

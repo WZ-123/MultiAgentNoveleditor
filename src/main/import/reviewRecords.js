@@ -106,17 +106,21 @@ async function finish(root, id, approved) {
       const meta = plan.changes.find((c) => c.relative === 'world/meta.json');
       if (meta) {
         const world = JSON.parse(meta.after);
-        if (Array.isArray(world.places)) world.places = world.places.filter(Boolean);
-        meta.after = JSON.stringify(world, null, 2);
         const lore = plan.changes.find((c) => c.relative === 'world/lore.md');
         const places = plan.changes.find((c) => c.relative === 'world/places.json');
         const prior = JSON.parse(meta.before || '{}');
         const loreUnchanged = ['lore', 'timeSetting', 'location', 'society', 'rules'].every((key) => (world[key] || '') === (prior[key] || ''));
-        const placesUnchanged = JSON.stringify(world.places || []) === JSON.stringify(prior.places || []);
+        const document = places && require('../store/novelData').parsePlacesDocument(places.before);
+        const placesApproved = review.fields.some(f => f.relative === meta.relative && f.keys[0] === 'places' && review.decisions[f.id] !== 'reject');
+        if (document && !placesApproved) world.places = document.places;
+        else if (Array.isArray(world.places)) world.places = world.places.filter(Boolean);
+        meta.after = JSON.stringify(world, null, 2);
+        const placesUnchanged = JSON.stringify(world.places ?? []) === JSON.stringify(document?.places ?? prior.places ?? []);
         if ((!lore && !loreUnchanged) || (!places && !placesUnchanged)) throw Object.assign(new Error('世界观审阅缺少正文版本基线，请重新分析后审阅'), { code: 'stale_import_review' });
         if (lore) lore.after = loreUnchanged
           ? lore.before : require('./worldSchema').worldLore(world);
-        if (places) places.after = JSON.stringify({ schemaVersion: 1, places: world.places }, null, 2);
+        if (places) places.after = placesUnchanged
+          ? places.before : JSON.stringify({ ...document, places: world.places }, null, 2);
       }
     }
     for (const c of plan.changes) if (c.after && c.relative.endsWith('.jsonl')) c.after = c.after.split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter(Boolean).map((v) => JSON.stringify(v)).join('\n') + '\n';
@@ -136,7 +140,10 @@ async function finish(root, id, approved) {
     for (const c of plan.changes) {
       if (!c.after || c.after === c.before) continue;
       if (c.relative.endsWith('.json')) {
-        const object = confirmed(JSON.parse(c.after)); object._factReviewId = review.id;
+        const parsed = JSON.parse(c.after);
+        const object = c.relative === 'world/places.json'
+          ? { ...parsed, places: confirmed(parsed.places) } : confirmed(parsed);
+        object._factReviewId = review.id;
         c.after = JSON.stringify(object, null, 2);
       } else if (c.relative.endsWith('.jsonl')) {
         const originals = require('./reviewOperations').parse(c, true);
@@ -159,7 +166,7 @@ async function finish(root, id, approved) {
       const data = require('../store/novelData');
       summary.characters = (await data.listCharacters(root)).length;
       summary.timeline = (await data.listTimeline(root)).length;
-      const world = await data.readWorld(root); summary.lore = world.lore.length;
+      const world = await data.readWorld(root, { fields: ['lore'] }); summary.lore = world.lore.length;
       summary.style = require('./styleProfile').readProfile(await data.readStyleMemory(root)).body.length;
       summary.outline = (await data.readOutlineMaster(root)).length;
       summary.factions = (await fs.readdir(path.join(root, 'factions'))).filter((n) => n.endsWith('.json')).length;

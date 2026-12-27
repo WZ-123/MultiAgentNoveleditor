@@ -17,7 +17,7 @@ function baseline(change, changes) {
   const value = parse(change, true);
   if (change.relative === 'world/meta.json') {
     const places = changes.find((c) => c.relative === 'world/places.json');
-    if (places?.before) value.places = JSON.parse(places.before).places || [];
+    if (places) value.places = require('../store/novelData').parsePlacesDocument(places.before).places;
   }
   return value;
 }
@@ -32,6 +32,9 @@ function unique(values) {
   if (new Set(keys).size !== keys.length) throw new Error('ambiguous review entity identity');
   return keys;
 }
+function isPlacesList(field) {
+  return field.relative === 'world/meta.json' && field.keys.length === 1 && field.keys[0] === 'places';
+}
 function bindFields(changes, fields) {
   const operationId = (relative, binding) => require('../jsonDigest').jsonDigest([relative, binding.collection, binding.entityKey]);
   return fields.map((field) => {
@@ -44,6 +47,7 @@ function bindFields(changes, fields) {
     }
     const before = baseline(change, changes), candidate = parse(change);
     const entityPath = field.jsonl ? field.keys : field.entityPath || entityPathFor(candidate, field.keys);
+    if (isPlacesList(field)) return { ...field, hasOriginalValue: true, originalValue: before.places };
     if (!entityPath) return field;
     const collection = entityPath.slice(0, -1);
     const proposed = at(candidate, collection), original = at(before, collection) || [];
@@ -65,6 +69,19 @@ function entityPathFor(object, keys) {
   // Bind all fields inside an entity to that entity, not its current array slot.
   for (let i = 0; i < keys.length; i++) if (typeof keys[i] === 'number' && Array.isArray(at(object, keys.slice(0, i)))) return keys.slice(0, i + 1);
   return null;
+}
+// Keep unmentioned entities and extensions. Bound fields are applied below;
+// only a directly approved list supplies updates to existing entities here.
+function mergeCollection(original, proposed, { approvedList = false } = {}) {
+  const keys = unique(original);
+  unique(proposed);
+  const merged = structuredClone(original);
+  for (const entity of proposed) {
+    const index = keys.indexOf(key(entity));
+    if (index < 0) merged.push(structuredClone(entity));
+    else if (approvedList) merged[index] = { ...merged[index], ...entity };
+  }
+  return merged;
 }
 function apply(plan, fields, decisions, rejectedGroups) {
   fields = bindFields(plan.changes, fields);
@@ -88,13 +105,7 @@ function apply(plan, fields, decisions, rejectedGroups) {
       const { collection } = field.binding, token = JSON.stringify(collection);
       if (collections.has(token)) continue;
       const old = at(before, collection) || [], candidates = at(candidate, collection);
-      const oldKeys = unique(old); unique(candidates);
-      const merged = structuredClone(old);
-      for (const entity of candidates) {
-        const index = oldKeys.indexOf(key(entity));
-        if (index < 0) merged.push(structuredClone(entity));
-      }
-      collections.set(token, merged);
+      collections.set(token, mergeCollection(old, candidates));
     }
     // Bind each immutable operation once, before applying any editable fact.
     // Name/ID values in the resulting object never participate in later lookup.
@@ -119,6 +130,11 @@ function apply(plan, fields, decisions, rejectedGroups) {
         const selected = choice === 'reject' ? field.originalValue : field.candidates[choice].value;
         if (binding.kind === 'event') values[index] = selected === undefined ? null : { ...(binding.originalEntity || {}), ...structuredClone(selected) };
         else set(values[index], binding.relativeKeys, selected);
+      } else if (isPlacesList(field)) {
+        if (!collections.has(JSON.stringify(field.keys))) {
+          object.places = choice === 'reject' ? before.places
+            : mergeCollection(before.places ?? [], field.candidates[choice].value, { approvedList: true });
+        }
       } else {
         const original = field.hasOriginalValue || Object.hasOwn(field, 'originalValue') ? field.originalValue : at(before, field.keys);
         set(object, field.keys, choice === 'reject' ? original : field.candidates[choice].value);

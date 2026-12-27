@@ -206,7 +206,9 @@ async function finalizeAnalyses(stagingDir) {
           // Review can resolve initially empty conflicting fields. Freeze both
           // derived resources now, so that decision cannot silently rebase them.
           await add('world/lore.md', lore);
-          await add('world/places.json', JSON.stringify({ schemaVersion: 1, places: world.places }, null, 2));
+          // Location proposals live in meta; only approved changes project to this file.
+          const places = await snapshot(stagingDir, 'world/places.json');
+          changes.push({ ...places, after: places.before });
           await add('world/meta.json', JSON.stringify(world, null, 2));
         }
         result.lore = lore.length;

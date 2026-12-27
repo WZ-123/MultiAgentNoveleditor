@@ -94,15 +94,27 @@ function analysisValue(request,world={}) {
   await test('world replacement candidates project reviewed choices with frozen derived baselines',async()=>{
    const runtime=require('../src/main/codex-runtime'),service=runtime.getCodexSessionService(),original=service.runOneShot;
    const analyzer=require('../src/main/import/analysisJobs'),reviews=require('../src/main/import/reviewStore');
-   try {for(const mode of ['accept','concurrent','old-plan','reject']){
+   try {for(const mode of ['accept','concurrent','old-plan','reject','group','item']){
     const dir=path.join(root,'world-'+mode);await require('../src/main/store/paths').ensureNovelLayout(dir);
     await fs.writeFile(path.join(dir,'chapters','chapter-001.md'),'片段。'.repeat(15000));
     const originalMeta=JSON.stringify({schemaVersion:2,rules:'规则甲'});await fs.writeFile(path.join(dir,'world/meta.json'),originalMeta);await fs.writeFile(path.join(dir,'world/lore.md'),'原有手写正文\n');
-    let calls=0;service.runOneShot=async request=>{calls++;return nativeAnalysisReply(request,analysisValue(request,{rules:'规则乙',isFanwork:null}));};
+    const placesFile=path.join(dir,'world/places.json');
+    const originalPlaces='{"schemaVersion":3, "places":[{"name":"旧城"}], "custom":true}\n';
+    const withPlaces=mode==='group'||mode==='item';
+    if(mode==='reject'||withPlaces)await fs.writeFile(placesFile,originalPlaces);
+    const proposal={rules:'规则乙',isFanwork:null};
+    if(withPlaces)proposal.places=[{name:'渡口',description:'新渡船'}];
+    if(mode==='item')proposal.places[0].evidence={name:{quote:'片段。'},description:{quote:'片段。'}};
+    let calls=0;service.runOneShot=async request=>{calls++;return nativeAnalysisReply(request,analysisValue(request,proposal));};
     await analyzer.startAnalyses(dir,{concurrency:1});const result=await analyzer.finalizeAnalyses(dir);assert.equal(calls,14,'five paired domains plus three style observations and one independent verifier');
     let review=await reviews.get(dir,result.reviewId);assert.ok(review.plan.changes.some(c=>c.relative==='world/lore.md'&&c.before==='原有手写正文\n'));
     const rules=review.fields.find(f=>f.keys?.at(-1)==='rules');assert.ok(rules,'new rules require explicit review against the frozen original');assert.equal(rules.originalValue,'规则甲');assert.equal(rules.candidates[0].value,'规则乙');
-    const choices=Object.fromEntries(review.fields.map(f=>[f.id,mode==='reject'?'reject':0]));await reviews.decide(dir,review.id,choices);
+    if(withPlaces){
+     const locations=review.fields.filter(f=>f.keys[0]==='places');
+     assert.deepEqual(locations.map(f=>f.keys.join('.')),mode==='group'?['places']:['places','places.0.name','places.0.description']);
+     assert.deepEqual(locations[0].originalValue,[{name:'旧城'}]);
+    }
+    const choices=Object.fromEntries(review.fields.map(f=>[f.id,mode==='reject'||(mode==='item'&&f.keys.at(-1)==='description')?'reject':0]));await reviews.decide(dir,review.id,choices);
     if(mode==='concurrent')await fs.writeFile(path.join(dir,'world/lore.md'),'审阅期间的新正文');
     if(mode==='old-plan'){
      const file=path.join(dir,'.mana/reviews',review.id+'.json');review=JSON.parse(await fs.readFile(file,'utf8'));review.plan.changes=review.plan.changes.filter(c=>c.relative!=='world/lore.md');await fs.writeFile(file,JSON.stringify(review));
@@ -111,7 +123,19 @@ function analysisValue(request,world={}) {
      await assert.rejects(reviews.finish(dir,review.id,true),e=>e.code==='stale_import_review');
      assert.equal(await fs.readFile(path.join(dir,'world/lore.md'),'utf8'),mode==='concurrent'?'审阅期间的新正文':'原有手写正文\n');
      assert.equal(await fs.readFile(path.join(dir,'world/meta.json'),'utf8'),originalMeta,'failed commit must preserve the actual original metadata bytes');
-    }else{await reviews.finish(dir,review.id,true);assert.equal((await data.readWorld(dir)).lore,mode==='reject'?'原有手写正文\n':'## 世界规则\n\n规则乙');}
+    }else{
+     const committed=await reviews.finish(dir,review.id,true);
+     assert.equal((await data.readWorld(dir)).lore,mode==='reject'?'原有手写正文\n':'## 世界规则\n\n规则乙');
+     assert.equal(committed.receipt.resources.find(item=>item.path==='world/places.json').changed,withPlaces);
+     if(withPlaces){
+      const saved=JSON.parse(await fs.readFile(placesFile,'utf8'));
+      assert.equal(saved.custom,true);assert.equal(saved.schemaVersion,3);
+      assert.deepEqual(saved.places[0],{name:'旧城'});assert.equal(saved.places[1].name,'渡口');
+      assert.equal(saved.places[1].description,mode==='group'?'新渡船':undefined);
+      assert.deepEqual(saved.places,(await data.readWorldMeta(dir)).places);
+     }else if(mode==='reject')assert.equal(await fs.readFile(placesFile,'utf8'),originalPlaces);
+     else await assert.rejects(fs.access(placesFile),{code:'ENOENT'});
+    }
    }}finally{service.runOneShot=original;await runtime.disposeCodexSessionService();}
   });
   await test('completed ending refresh reaches current conversation, durable message, restart and direct continuation without inference',async()=>{

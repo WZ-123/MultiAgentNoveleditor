@@ -2443,14 +2443,22 @@ async function computeNextInsertNameForNovel(novelDir, afterFileName) {
 
 // ---------------- World / lore ----------------
 
-async function readPlacesDocument(np) {
-  const text = await readOptionalProjectText(np.root, np.worldPlaces);
+function parsePlacesDocument(text) {
   if (text === null) return { schemaVersion: 1, places: [] };
   const document = JSON.parse(text);
+  // Older analysis reviews serialized an absent list as a v1 envelope.
+  if (document?.schemaVersion === 1 && Object.keys(document).every(key => key === 'schemaVersion'
+    || (key === '_factReviewId' && typeof document[key] === 'string' && /^review-[a-f0-9-]+$/u.test(document[key])))) {
+    return { ...document, places: [] };
+  }
   if (!_isPlainObject(document) || !Array.isArray(document.places)) {
     throw new Error('world/places.json 必须是包含 places 数组的对象');
   }
   return document;
+}
+
+async function readPlacesDocument(np) {
+  return parsePlacesDocument(await readOptionalProjectText(np.root, np.worldPlaces));
 }
 
 async function readWorld(novelDir, { fields = ['lore', 'places'] } = {}) {
@@ -2670,7 +2678,7 @@ module.exports = {
   computeChapterDisplayName, computeDisplayNameForNovel, readChapterNaming, toChineseNum,
   listChaptersWithDisplay,
   // world
-  readWorld, writeWorld, applyWorldPatch, readWorldMeta,
+  parsePlacesDocument, readWorld, writeWorld, applyWorldPatch, readWorldMeta,
 };
 
 // One storage boundary for manual saves, imports, and callers such as MCP/LAN.
