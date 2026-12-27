@@ -5,37 +5,16 @@ const { ipcMain, dialog, BrowserWindow } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const fsp = fs.promises;
+const { isProtectedFile } = require('./fileAccess');
+const { readJson, writeJson, appendJsonl, pathExists } = require('../store/jsonStore');
 
 function getWindow(event) {
   return BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow();
 }
 
-// Credential and license material files must only flow through the dedicated
-// secrets/config IPC, never through the generic fs bridge (renderer or LAN).
-function protectedFiles() {
-  const { paths } = require('../store/paths');
-  return [
-    path.resolve(paths().secrets),
-    path.resolve(path.join(paths().root, 'providers.json')),
-  ];
-}
-
 async function assertNotProtected(filePath) {
-  const target = path.resolve(String(filePath || ''));
-  const candidates = new Set(protectedFiles());
-  for (const entry of [...candidates]) {
-    try { candidates.add(await fsp.realpath(entry)); } catch { /* not present */ }
-  }
-  if (candidates.has(target)) {
+  if (await isProtectedFile(path.resolve(String(filePath || '')))) {
     throw new Error('This file is managed by the application and cannot be accessed directly');
-  }
-  try {
-    const real = await fsp.realpath(target);
-    if (candidates.has(real)) {
-      throw new Error('This file is managed by the application and cannot be accessed directly');
-    }
-  } catch (err) {
-    if (err?.code !== 'ENOENT') throw err;
   }
 }
 
@@ -51,23 +30,15 @@ function registerFsIpc() {
   }));
   ipcMain.handle('mana:fs:readJson', safeIpc(async (_e, { filePath, fallback = null }) => {
     await assertNotProtected(filePath);
-    try {
-      const t = await fsp.readFile(filePath, 'utf8');
-      return JSON.parse(t);
-    } catch (err) {
-      if (err.code === 'ENOENT') return fallback;
-      throw err;
-    }
+    return readJson(filePath, fallback);
   }));
   ipcMain.handle('mana:fs:writeJson', safeIpc(async (_e, { filePath, data }) => {
     await assertNotProtected(filePath);
-    await fsp.mkdir(path.dirname(filePath), { recursive: true });
-    await require('../store/jsonStore').writeJson(filePath, data);
+    return writeJson(filePath, data);
   }));
   ipcMain.handle('mana:fs:appendJsonl', safeIpc(async (_e, { filePath, line }) => {
     await assertNotProtected(filePath);
-    await fsp.mkdir(path.dirname(filePath), { recursive: true });
-    return require('../store/projectTransactions').appendFile(filePath, JSON.stringify(line) + '\n');
+    return appendJsonl(filePath, line);
   }));
   ipcMain.handle('mana:fs:listDir', safeIpc(async (_e, { dir }) => {
     try {
@@ -81,9 +52,7 @@ function registerFsIpc() {
   ipcMain.handle('mana:fs:ensureDir', safeIpc(async (_e, { dir }) => {
     await fsp.mkdir(dir, { recursive: true });
   }));
-  ipcMain.handle('mana:fs:pathExists', safeIpc(async (_e, { path: p }) => {
-    try { await fsp.access(p); return true; } catch { return false; }
-  }));
+  ipcMain.handle('mana:fs:pathExists', safeIpc((_e, { path: p }) => pathExists(p)));
   ipcMain.handle('mana:fs:deleteFile', safeIpc(async (_e, { filePath }) => {
     await assertNotProtected(filePath);
     const absolute = path.resolve(filePath);

@@ -219,45 +219,7 @@ function isPathInside(childPath, parentPath) {
   return child === parent || child.startsWith(parent + path.sep);
 }
 
-// Files that hold credentials or license material. They stay readable by the
-// desktop main process but must never be reachable through the fs IPC bridge
-// (LAN or renderer), which only offers redacted APIs for them.
-function protectedFiles() {
-  return [
-    path.resolve(paths().secrets),
-    path.resolve(path.join(paths().root, 'providers.json')),
-  ];
-}
-
-async function protectedPathSet() {
-  const set = new Set(protectedFiles());
-  for (const candidate of [...set]) {
-    try { set.add(await fsp.realpath(candidate)); } catch { /* not present */ }
-  }
-  return set;
-}
-
-// Resolve symlinks along the existing prefix of target so a symlink inside an
-// allowed root cannot escape it (e.g. a synced folder or an imported project
-// directory pointing at arbitrary host paths).
-async function resolveRealPath(target) {
-  let current = target;
-  const tail = [];
-  for (;;) {
-    try {
-      const real = await fsp.realpath(current);
-      let result = real;
-      for (let i = tail.length - 1; i >= 0; i -= 1) result = path.join(result, tail[i]);
-      return result;
-    } catch (err) {
-      if (err?.code !== 'ENOENT') return target;
-      const parent = path.dirname(current);
-      if (parent === current) return target;
-      tail.push(path.basename(current));
-      current = parent;
-    }
-  }
-}
+const { isProtectedFile, resolveRealPath } = require('../ipc/fileAccess');
 
 async function realRoots(roots) {
   const resolved = [...roots];
@@ -276,13 +238,12 @@ async function assertAllowedPath(rawPath) {
   if (!roots.some((root) => isPathInside(target, root))) {
     throw new Error('LAN remote file access is limited to app data and registered novel folders');
   }
-  const realTarget = await resolveRealPath(target);
+  const realTarget = await resolveRealPath(target).catch(() => target);
   const candidates = await realRoots(roots);
   if (!candidates.some((root) => isPathInside(realTarget, root))) {
     throw new Error('LAN remote file access is limited to app data and registered novel folders');
   }
-  const protectedSet = await protectedPathSet();
-  if (protectedSet.has(target) || protectedSet.has(realTarget)) {
+  if (await isProtectedFile(target, realTarget)) {
     throw new Error('This file is managed by the desktop app and is not available to remote clients');
   }
 }

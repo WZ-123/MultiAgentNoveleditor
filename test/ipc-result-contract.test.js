@@ -99,4 +99,60 @@ test('desktop and LAN IPC preserve the event, result, and public error message',
   const record = await invoke('feedback:getRecord', { feedbackId: payload.feedbackId });
   assert.equal(record.ok, true);
   assert.equal(record.value.payload.userInput.issueTitle, payload.userInput.issueTitle);
+
+  await t.test('generic file access protects managed files on both bridges without blocking host storage', async () => {
+    const { readJson, writeJson } = require('../src/main/store/jsonStore');
+    const { paths } = require('../src/main/store/paths');
+    const { secrets, root } = paths();
+    const alias = path.join(root, 'managed-alias');
+    await fs.symlink(root, alias, 'junction');
+    const sample = { fixture: true };
+    for (const file of [secrets, path.join(root, 'providers.json')]) {
+      await writeJson(file, sample);
+      for (const filePath of [file, path.join(alias, path.basename(file))]) {
+        for (const method of ['readFile', 'readJson', 'writeFile', 'writeJson', 'appendJsonl', 'deleteFile']) {
+          const payload = { filePath, content: '', data: {}, line: {} };
+          assert.deepEqual(await invoke('fs:' + method, payload), {
+            ok: false, error: 'This file is managed by the application and cannot be accessed directly',
+          });
+          await assert.rejects(remoteServer._debug.assertRpcAllowed('mana:fs:' + method, payload), {
+            message: 'This file is managed by the desktop app and is not available to remote clients',
+          });
+        }
+      }
+      assert.deepEqual(await readJson(file), sample);
+    }
+  });
+
+  await t.test('only LAN requires registration and JSON operations preserve values and disk format', async (t) => {
+    const project = await fs.mkdtemp(path.join(os.tmpdir(), 'mana-ipc-project-'));
+    t.after(() => fs.rm(project, { recursive: true, force: true }));
+    const filePath = path.join(project, 'notes', 'draft.json');
+    const data = { title: '第一章' };
+    const allowed = remoteServer._debug.assertRpcAllowed;
+    const limited = { message: 'LAN remote file access is limited to app data and registered novel folders' };
+    const linked = path.join(dir, 'linked-project');
+    await fs.symlink(project, linked, 'junction');
+    await assert.rejects(allowed('mana:fs:writeJson', { filePath }), limited);
+    await assert.rejects(allowed('mana:fs:writeJson', { filePath: path.join(linked, 'notes', 'draft.json') }), limited);
+    assert.deepEqual(await invoke('fs:pathExists', { path: filePath }), { ok: true, value: false });
+    assert.deepEqual(await invoke('fs:readJson', { filePath, fallback: false }), { ok: true, value: false });
+    assert.deepEqual(await invoke('fs:writeJson', { filePath, data }), { ok: true, value: undefined });
+    assert.equal(await fs.readFile(filePath, 'utf8'), JSON.stringify(data, null, 2));
+    await require('../src/main/store/novels').createNovel({ dir: project, title: 'IPC fixture' });
+    await allowed('mana:fs:readJson', { filePath });
+    assert.deepEqual(await ipcBridge.invoke('mana:fs:readJson', { filePath }), { ok: true, value: data });
+    const log = path.join(project, 'logs', 'draft.jsonl');
+    for (const line of [data, false]) {
+      await allowed('mana:fs:appendJsonl', { filePath: log });
+      const result = await ipcBridge.invoke('mana:fs:appendJsonl', { filePath: log, line });
+      assert.equal(result.ok, true, result.error);
+    }
+    assert.equal(await fs.readFile(log, 'utf8'), JSON.stringify(data) + '\nfalse\n');
+    assert.deepEqual(await invoke('fs:pathExists', { path: filePath }), { ok: true, value: true });
+    assert.equal((await invoke('fs:writeFile', { filePath, content: '{' })).ok, true);
+    assert.equal((await invoke('fs:readJson', { filePath, fallback: false })).ok, false);
+    assert.deepEqual(await invoke('fs:deleteFile', { filePath }), { ok: true, value: { deleted: true } });
+    await assert.rejects(fs.stat(filePath), { code: 'ENOENT' });
+  });
 });
