@@ -199,7 +199,7 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
       throw error;
     });
     const file = (novelId, date) => path.join(dir, `${novelId}-${date}.jsonl`);
-    const row = (id, marker) => JSON.stringify({ id, schemaVersion: 2, persistence: 'local_committed', payload: { marker }, synced: true, receipt: 'disk-receipt' }) + '\n';
+    const row = (id, marker) => JSON.stringify({ id, novelId: entries.find(e => e.id === id)?.novelId, schemaVersion: 2, persistence: 'local_committed', payload: { marker }, synced: true, receipt: 'disk-receipt' }) + '\n';
     const entries = [
       { id: 'load-a-first', novelId: 'offline-load-a', date: '2030-01-01', synced: false, receipt: 'index-receipt' },
       { id: 'load-b-only', novelId: 'offline-load-b', date: '2030-01-01', synced: false },
@@ -259,7 +259,7 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
     const novelId = 'offline-sync-load';
     const file = (date) => path.join(dir, `${novelId}-${date}.jsonl`);
     const files = { other: file('2030-02-01'), target: file('2030-02-02'), own: file('2030-02-03') };
-    const row = (id) => { const payload = { saved: true }; return JSON.stringify({ id, schemaVersion: 2, persistence: 'local_committed', payload, payloadHash: require('../src/main/store/resourceIdentity').contentHashExact(JSON.stringify(payload)), synced: false }) + '\n'; };
+    const row = (id) => { const payload = { saved: true }; return JSON.stringify({ id, novelId, schemaVersion: 2, persistence: 'local_committed', payload, payloadHash: require('../src/main/store/resourceIdentity').contentHashExact(JSON.stringify(payload)), synced: false }) + '\n'; };
     const entries = [
       { id: 'sync-other-missing', novelId, date: '2030-02-01', synced: false },
       { id: 'sync-target', novelId, date: '2030-02-02', synced: false },
@@ -303,6 +303,98 @@ async function stage(text = '甲推开门。'.repeat(30)) { const result = await
       fs.readFile = originalReadFile;
       if (previousIndex === null) await fs.rm(indexFile, { force: true });
       else await write(indexFile, previousIndex);
+    }
+  });
+  await test('offline selection rejects mixed projects, ambiguous IDs and foreign receipts before replay', async () => {
+    const target = await novels.createNovel({ dir: path.join(root, 'offline-identity') });
+    const novelId = target.id;
+    const { hash } = require('../src/main/codex-runtime/contracts');
+    await data.writeStyleMemory(target.dir, '原文');
+    const entry = await offline.appendEntry({ novelId, type: 'style',
+      change: { resourceRef: 'style:memory', mode: 'replace', baseHash: hash('原文'), content: '不能写入' } });
+    const dir = path.join(process.env.MANA_USER_DATA_ROOT, 'offline-logs');
+    const index = path.join(dir, 'index.json');
+    const file = path.join(dir, novelId + '-' + entry.timestamp.slice(0, 10) + '.jsonl');
+    const original = await fs.readFile(index, 'utf8');
+    const row = JSON.parse(original).entries.find(item => item.id === entry.id);
+    const save = (...entries) => write(index, JSON.stringify({ entries }));
+    const sync = () => syncEntry(novelId, entry.id);
+    const receipt = { novelId, entryId: entry.id, status: 'committed' };
+    try {
+      const before = offlineTransactions;
+      for (const payload of [{ ...entry, novelId: 'other' }, { ...entry, novelId: undefined },
+        { ...entry, novelId: 'other', persistence: 'local_committed' }]) {
+        await write(file, JSON.stringify(payload));
+        await assert.rejects(offline.listUnsyncedEntries(novelId), /another novel/);
+        await assert.rejects(sync(), /another novel/);
+        assert.equal(await fs.readFile(index, 'utf8'), original);
+      }
+      await save({ ...row, receipt });
+      await assert.rejects(offline.markSynced([entry.id]), /another novel/);
+      await write(file, JSON.stringify(entry));
+      for (const foreign of ['unbound', { ...receipt, novelId: 'other' }, { ...receipt, entryId: 'different' }]) {
+        await save({ ...row, receipt: foreign });
+        await assert.rejects(sync(), /receipt/);
+        await assert.rejects(offline.markSynced([entry.id]), /receipt/);
+        await save({ ...row, synced: true, receipt: foreign });
+        await assert.rejects(sync(), /receipt/);
+      }
+      const other = { ...row, novelId: 'other' };
+      await save(row, other);
+      await assert.rejects(sync(), /duplicate/);
+      await assert.rejects(offline.listUnsyncedEntries(novelId), /duplicate/);
+      await assert.rejects(offline.markSynced([entry.id]), /duplicate/);
+      assert.equal(offlineTransactions, before);
+      assert.equal(await data.readStyleMemory(target.dir), '原文');
+      assert.deepEqual(await offline.discardUnsynced(novelId), { discarded: 1 });
+      assert.deepEqual(JSON.parse(await fs.readFile(index, 'utf8')).entries, [other]);
+      await save({ ...row, synced: true });
+      assert.equal(await sync(), undefined);
+      await save({ id: 'summary', date: row.date, synced: false });
+      await write(path.join(dir, 'global-' + row.date + '.jsonl'), '{"id":"summary","payload":{"summary":"旧版"}}');
+      assert.equal((await offline.listUnsyncedEntries())[0].payload.summary, '旧版');
+      await assert.rejects(syncEntry(null, 'summary'), /bound novel/);
+    } finally {
+      await write(index, original);
+      await offline.discardUnsynced(novelId);
+    }
+  });
+  await test('offline groups handle inherited names and log paths reject invalid dates and symlinks', async () => {
+    const previous = process.env.MANA_USER_DATA_ROOT;
+    process.env.MANA_USER_DATA_ROOT = path.join(root, 'offline-paths');
+    try {
+      const novelId = 'group';
+      const dir = path.join(process.env.MANA_USER_DATA_ROOT, 'offline-logs');
+      const index = path.join(dir, 'index.json');
+      const types = ['constructor', '__proto__', 'toString'];
+      for (const type of types) await offline.appendEntry({ novelId, type });
+      const groups = await invoke('offlineLog:listUnsyncedByType', { novelId });
+      for (const type of types) assert.equal(groups[type][0].type, type);
+      const original = await fs.readFile(index, 'utf8');
+      const { entries } = JSON.parse(original);
+      for (const date of ['2030-02-30', 'x/../../outside']) {
+        await write(index, JSON.stringify({ entries: [{ ...entries[0], date }] }));
+        await assert.rejects(offline.listUnsyncedEntries(novelId), /invalid offline log date/);
+      }
+      await write(index, original);
+      const file = path.join(dir, novelId + '-' + entries[0].date + '.jsonl');
+      const outside = path.join(root, 'other-log.jsonl');
+      await fs.rename(file, outside);
+      const bytes = await fs.readFile(outside, 'utf8');
+      await fs.symlink(outside, file);
+      await fs.mkdir(path.join(dir, 'folder.jsonl'));
+      await assert.rejects(offline.listUnsyncedEntries(novelId), /symlink/);
+      await assert.rejects(offline.appendEntry({ novelId }), /symlink/);
+      assert.equal((await offline.getStorageStats()).totalBytes, Buffer.byteLength(original));
+      assert.deepEqual(await offline.enforceQuota(1), { deleted: 0 });
+      assert.equal(await fs.readFile(outside, 'utf8'), bytes);
+      assert.equal((await fs.lstat(file)).isSymbolicLink(), true);
+      await fs.rename(index, index + '.original');
+      await fs.symlink(index + '.original', index);
+      await assert.rejects(offline.listUnsyncedEntries(), /symlink/);
+      assert.equal((await offline.getStorageStats()).totalBytes, 0);
+    } finally {
+      process.env.MANA_USER_DATA_ROOT = previous;
     }
   });
   await test('production offline IPC acknowledges saved content without replay; legacy/unsupported stay pending', async () => {
