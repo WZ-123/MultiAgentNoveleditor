@@ -61,11 +61,10 @@ function _isGeneratedCharacterId(value) {
 }
 
 function _slugifyCharacterId(value) {
-  const raw = _cleanStr(value)
+  return _cleanStr(value)
     .toLowerCase()
     .replace(/[^a-z0-9\u4e00-\u9fff]+/g, '-')
     .replace(/^-+|-+$/g, '');
-  return raw || generateId('char');
 }
 
 function _parseRawCharacter(value) {
@@ -128,9 +127,12 @@ function normalizeCharacter(character, options = {}) {
   if (!_isPlainObject(character)) return null;
   const raw = options.migrateLegacy === false || character.normalizationVersion === 2 ? null : _parseRawCharacter(character.__raw);
   const next = { ...(raw || {}), ...character };
-  const name = _cleanStr(next.name) || _cleanStr(next.originalName)
-    || (!_isGeneratedCharacterId(next.id) ? _cleanStr(next.id) : '') || '未命名角色';
-  next.id = assertEntityId(_cleanStr(next.id) || _slugifyCharacterId(name));
+  const label = _cleanStr(next.name) || _cleanStr(next.originalName);
+  const name = label || (!_isGeneratedCharacterId(next.id) ? _cleanStr(next.id) : '') || '未命名角色';
+  // Only new cards may invent an ID. A stored legacy name must resolve the same way on every read.
+  const id = _cleanStr(next.id) || _slugifyCharacterId(options.stored ? label : name);
+  if (!id && options.stored) throw identityError('已存角色卡无法确定稳定编号');
+  next.id = assertEntityId(id || generateId('char'));
   next.name = _hasOwn(next, 'name') ? _cleanStr(next.name) : name;
   for (const key of ['role', 'faction', 'gender', 'age', 'sourceWork', 'originalName', 'bio', 'appearance', 'personality', 'background', 'quotes']) {
     next[key] = typeof next[key] === 'string' ? next[key] : _cleanStr(next[key]);
@@ -160,190 +162,189 @@ function _characterIndexSummary(character) {
   return text.length > 240 ? `${text.slice(0, 240)}...` : text;
 }
 
-async function _buildCharacterIndexEntry(file, character) {
-  let updatedAt = 0;
-  try {
-    const stat = await fs.stat(file);
-    updatedAt = Math.floor(stat.mtimeMs);
-  } catch {
-    updatedAt = Date.now();
-  }
+function _characterIndexEntry({ stat, character }) {
   return {
     id: character.id,
     name: character.name,
-    aliases: Array.isArray(character.aliases) ? character.aliases : [],
-    role: character.role || '',
-    faction: character.faction || '',
-    sourceWork: character.sourceWork || '',
-    originalName: character.originalName || '',
-    updatedAt,
+    aliases: character.aliases,
+    role: character.role,
+    faction: character.faction,
+    sourceWork: character.sourceWork,
+    originalName: character.originalName,
+    updatedAt: Math.floor(stat.mtimeMs),
     summary: _characterIndexSummary(character),
   };
 }
 
-async function _buildCharacterIndexSnapshot(novelDir) {
-  const np = ensureNovelLayout(novelDir);
-  const files = _characterJsonFiles(await listJsonFiles(np.characters)).sort();
-  const characters = [];
-  for (const file of files) {
-    await assertContainedFile(np.characters, file);
-    const character = normalizeCharacter(await readJson(file, null));
-    if (!character) continue;
-    characters.push(await _buildCharacterIndexEntry(file, character));
+async function characterSources(np, withStats = false) {
+  await assertContainedFile(np.root, np.characters);
+  const sources = [];
+  for (const file of _characterJsonFiles(await listJsonFiles(np.characters))) {
+    const source = { file };
+    if (withStats) {
+      source.stat = await assertProjectFile(np.root, file);
+      if (!source.stat) throw identityError('character disappeared during indexing', 'stale_character');
+    }
+    sources.push(source);
   }
-  return { schemaVersion: 1, generatedAt: Date.now(), characters };
+  return sources;
+}
+
+function ambiguousCharacter(id) {
+  return identityError(`角色身份对应多个文件，需先审阅：${id}`, 'ambiguous_entity_identity');
+}
+
+async function loadCharacterCards(np, sources) {
+  const cards = new Map();
+  for (const source of sources) {
+    const character = normalizeCharacter(JSON.parse(await readProjectText(np.root, source.file)), { stored: true });
+    if (!character) throw identityError(`角色卡必须是对象：${path.basename(source.file)}`);
+    if (cards.has(character.id)) throw ambiguousCharacter(character.id);
+    source.character = character;
+    cards.set(character.id, source);
+  }
+  return cards;
+}
+
+// An old or stale index can be derived again. A damaged file must not be
+// silently replaced by a read, by a card edit or by an unrelated import.
+async function storedCharacterIndex(np) {
+  const text = await readOptionalProjectText(np.root, np.charactersIndex);
+  if (text === null) return null;
+  const index = JSON.parse(text);
+  const ids = new Set();
+  if (!Array.isArray(index?.characters)) throw identityError('角色索引缺少 characters 数组');
+  for (const row of index.characters) {
+    if (typeof row?.id !== 'string') throw identityError('角色索引缺少角色编号');
+    const id = assertEntityId(row.id);
+    if (ids.has(id)) throw ambiguousCharacter(id);
+    ids.add(id);
+  }
+  return index;
+}
+
+// Include the directory membership and the actual summary rows. Neither a
+// count nor a global generation time can identify a replaced or edited card.
+function characterIndexFingerprint(sources, characters) {
+  const files = sources.map(({ file, stat }) => [
+    path.basename(file), stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs,
+  ]).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  return contentHashExact(JSON.stringify([files, characters]));
+}
+
+async function saveCharacterIndex(np, sources, { persist = true, sortByName = false } = {}) {
+  const characters = sources.map(_characterIndexEntry);
+  if (sortByName) characters.sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id, 'zh-Hans-CN'));
+  const sourceFingerprint = characterIndexFingerprint(sources, characters);
+  const index = { schemaVersion: 1, generatedAt: Date.now(), characters, sourceFingerprint };
+  if (persist) await writeJson(np.charactersIndex, index);
+  return index;
+}
+
+async function characterIndex(novelDir, { persist = true, force = false } = {}) {
+  const np = novelPaths(novelDir);
+  const index = await storedCharacterIndex(np);
+  const sources = await characterSources(np, true);
+  if (!force && index && index.characters.length === sources.length &&
+      index.sourceFingerprint === characterIndexFingerprint(sources, index.characters)) return index;
+  sources.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0);
+  await loadCharacterCards(np, sources);
+  return saveCharacterIndex(np, sources, { persist });
 }
 
 async function rebuildCharacterIndex(novelDir) {
-  const np = ensureNovelLayout(novelDir);
-  const index = await _buildCharacterIndexSnapshot(novelDir);
-  await writeJson(np.charactersIndex, index);
-  return index;
+  return characterIndex(novelDir, { force: true });
 }
 
 async function readCharacterIndex(novelDir, options = {}) {
-  const np = ensureNovelLayout(novelDir);
-  const persistRebuild = options.persistRebuild !== false;
-  const files = _characterJsonFiles(await listJsonFiles(np.characters));
-  const index = await readJson(np.charactersIndex, null);
-  if (!index || !Array.isArray(index.characters) || index.characters.length !== files.length) {
-    return persistRebuild ? rebuildCharacterIndex(novelDir) : _buildCharacterIndexSnapshot(novelDir);
-  }
-  const generatedAt = Number(index.generatedAt) || 0;
-  for (const file of files) {
-    try {
-      const stat = await fs.stat(file);
-      if (Math.floor(stat.mtimeMs) > generatedAt) {
-        return persistRebuild ? rebuildCharacterIndex(novelDir) : _buildCharacterIndexSnapshot(novelDir);
-      }
-    } catch {
-      return persistRebuild ? rebuildCharacterIndex(novelDir) : _buildCharacterIndexSnapshot(novelDir);
-    }
-  }
-  return index;
+  return characterIndex(novelDir, { persist: options.persistRebuild !== false });
 }
 
 async function listCharacterIndex(novelDir, options = {}) {
-  const index = await readCharacterIndex(novelDir, options);
-  return Array.isArray(index.characters) ? index.characters : [];
-}
-
-async function upsertCharacterIndex(novelDir, character) {
-  const np = ensureNovelLayout(novelDir);
-  let index = await readJson(np.charactersIndex, null);
-  if (!index || !Array.isArray(index.characters)) {
-    index = { schemaVersion: 1, generatedAt: Date.now(), characters: [] };
-  }
-  const file = await safeEntityPath(np.characters, character.id);
-  const entry = await _buildCharacterIndexEntry(file, character);
-  const nextCharacters = index.characters.filter((item) => item?.id !== character.id);
-  nextCharacters.push(entry);
-  nextCharacters.sort((left, right) => String(left.name || left.id).localeCompare(String(right.name || right.id), 'zh-Hans-CN'));
-  const next = { schemaVersion: 1, generatedAt: Date.now(), characters: nextCharacters };
-  await writeJson(np.charactersIndex, next);
-  return entry;
-}
-
-async function removeCharacterFromIndex(novelDir, characterId) {
-  const np = ensureNovelLayout(novelDir);
-  const index = await readJson(np.charactersIndex, null);
-  if (!index || !Array.isArray(index.characters)) return null;
-  const wanted = _cleanStr(characterId);
-  const next = {
-    schemaVersion: 1,
-    generatedAt: Date.now(),
-    characters: index.characters.filter((item) => item?.id !== wanted),
-  };
-  await writeJson(np.charactersIndex, next);
-  return next;
+  return (await readCharacterIndex(novelDir, options)).characters;
 }
 
 async function listCharacters(novelDir) {
   const np = novelPaths(novelDir);
-  const files = _characterJsonFiles(await listJsonFiles(np.characters));
-  const out = [];
-  for (const f of files) {
-    await assertContainedFile(np.characters, f);
-    const obj = normalizeCharacter(await readJson(f, null));
-    if (obj) {
-      if (out.some((c) => c.id === obj.id)) throw Object.assign(new Error(`角色身份对应多个文件：${obj.id}`), { code: 'ambiguous_entity_identity' });
-      out.push(obj);
-    }
-  }
-  return out;
+  const cards = await loadCharacterCards(np, await characterSources(np));
+  return Array.from(cards.values(), row => row.character);
 }
 
-async function resolveCharacterFile(novelDir, id, options = {}) {
-  const key = assertEntityId(id), np = novelPaths(novelDir);
-  const exact = [], aliases = [];
-  for (const file of _characterJsonFiles(await listJsonFiles(np.characters)).sort()) {
-    await assertContainedFile(np.characters, file);
-    const character = normalizeCharacter(await readJson(file, null));
-    if (!character) continue;
-    const entry = { file, fileId: path.basename(file, '.json'), character };
-    if (character.id === key) exact.push(entry);
-    else if (!options.exact && [entry.fileId, character.name, character.originalName, ...(character.aliases || [])]
-      .some((v) => String(v || '').toLowerCase() === key.toLowerCase())) aliases.push(entry);
-  }
-  const matches = exact.length ? exact : aliases;
-  if (matches.length > 1) throw Object.assign(new Error(`角色身份对应多个文件，需先审阅：${key}`), { code: 'ambiguous_entity_identity' });
-  return matches[0] || null;
+function resolveCharacter(cards, id, { exact = false } = {}) {
+  const key = assertEntityId(id);
+  if (cards.has(key) || exact) return cards.get(key) || null;
+  const lower = key.toLowerCase();
+  const aliases = [...cards.values()].filter(({ file, character }) =>
+    [path.basename(file, '.json'), character.name, character.originalName, ...character.aliases]
+      .some(value => value.toLowerCase() === lower));
+  if (aliases.length > 1) throw ambiguousCharacter(key);
+  return aliases[0] || null;
 }
 
-async function readCharacter(novelDir, id) {
-  const resolved = await resolveCharacterFile(novelDir, id);
-  return resolved?.character || null;
+async function readCharacter(novelDir, id, options = {}) {
+  const np = novelPaths(novelDir);
+  const cards = await loadCharacterCards(np, await characterSources(np));
+  return resolveCharacter(cards, id, options)?.character || null;
 }
 
-async function writeCharacter(novelDir, character, options = {}) {
-  const normalized = normalizeCharacter(character);
-  if (!normalized?.id) throw new Error('character.id required');
+async function changeCharacter(novelDir, change) {
   const np = ensureNovelLayout(novelDir);
-  const file = await safeEntityPath(np.characters, normalized.id);
   return fileLocks.withLocks([np.characters], async () => {
-    const wantedName = entityFileName(normalized.id);
-    for (const existing of await listJsonFiles(np.characters)) {
-      const name = path.basename(existing);
-      if (name !== wantedName && name.normalize('NFKC').toLowerCase() === wantedName.normalize('NFKC').toLowerCase()) {
-        throw Object.assign(new Error('character identity collides with an existing file'), { code: 'resource_name_conflict' });
-      }
-    }
-    const targetCharacter = normalizeCharacter(await readJson(file, null));
-    if (targetCharacter && targetCharacter.id !== normalized.id) throw Object.assign(new Error('character file belongs to a different identity'), { code: 'resource_name_conflict' });
-    if (options.expectedCharacter) {
-      const current = (await resolveCharacterFile(novelDir, normalized.id, { exact: true }))?.character || null;
-      if (JSON.stringify(current) !== JSON.stringify(options.expectedCharacter)) throw Object.assign(new Error('character changed during update'), { code: 'stale_character' });
-    }
-    const legacy = await resolveCharacterFile(novelDir, normalized.id, { exact: true });
-    await writeJson(file, { schemaVersion: 1, ...normalized });
-    if (legacy && path.resolve(legacy.file) !== path.resolve(file)) await deleteFile(legacy.file);
-    await upsertCharacterIndex(novelDir, normalized);
-    return normalized;
+    await storedCharacterIndex(np);
+    const cards = await loadCharacterCards(np, await characterSources(np, true));
+    const result = await change(np, cards);
+    if (result) await saveCharacterIndex(np, [...cards.values()], { sortByName: true });
+    return result;
   });
 }
 
-async function patchCharacter(novelDir, id, patch) {
-  const resolved = await resolveCharacterFile(novelDir, id);
-  if (!resolved?.character) throw new Error(`character not found: ${id}`);
-  const canonicalId = _cleanStr(resolved.character.id || resolved.fileId);
-  const next = _deepMergePatch(resolved.character, _isPlainObject(patch) ? patch : {});
-  // Names and aliases are valid lookup keys, but never new identities.
-  next.id = canonicalId;
-  const written = await writeCharacter(novelDir, next);
-  const canonicalFile = await safeEntityPath(ensureNovelLayout(novelDir).characters, canonicalId);
-  if (path.resolve(resolved.file) !== path.resolve(canonicalFile)) {
-    await deleteFile(resolved.file);
+async function saveCharacterCard(np, cards, character, options = {}) {
+  const normalized = normalizeCharacter(character);
+  if (!normalized?.id) throw new Error('character.id required');
+  const existing = cards.get(normalized.id);
+  const file = await safeEntityPath(np.characters, normalized.id);
+  const wanted = path.basename(file).normalize('NFKC').toLowerCase();
+  for (const item of cards.values()) {
+    if (item.file === file && item === existing) continue;
+    if (path.basename(item.file).normalize('NFKC').toLowerCase() === wanted) {
+      throw identityError('character identity collides with an existing file', 'resource_name_conflict');
+    }
   }
-  return written;
+  // Case-insensitive volumes can also resolve a file outside the JSON listing.
+  if (existing?.file !== file && await assertProjectFile(np.root, file)) {
+    throw identityError('character file belongs to a different identity', 'resource_name_conflict');
+  }
+  if (options.expectedCharacter && JSON.stringify(existing?.character || null) !== JSON.stringify(options.expectedCharacter)) {
+    throw identityError('character changed during update', 'stale_character');
+  }
+  await writeJson(file, { schemaVersion: 1, ...normalized });
+  if (existing && existing.file !== file) await deleteFile(existing.file);
+  cards.set(normalized.id, { file, character: normalized, stat: await assertProjectFile(np.root, file) });
+  return normalized;
+}
+
+async function writeCharacter(novelDir, character, options = {}) {
+  return changeCharacter(novelDir, (np, cards) => saveCharacterCard(np, cards, character, options));
+}
+
+async function patchCharacter(novelDir, id, patch) {
+  return changeCharacter(novelDir, (np, cards) => {
+    const resolved = resolveCharacter(cards, id);
+    if (!resolved) throw new Error(`character not found: ${id}`);
+    const next = _deepMergePatch(resolved.character, _isPlainObject(patch) ? patch : {});
+    // Names and aliases are valid lookup keys, but never new identities.
+    next.id = resolved.character.id;
+    return saveCharacterCard(np, cards, next);
+  });
 }
 
 async function deleteCharacter(novelDir, id) {
-  return fileLocks.withLocks([novelPaths(novelDir).characters], async () => {
-    const resolved = await resolveCharacterFile(novelDir, id);
+  return changeCharacter(novelDir, async (_np, cards) => {
+    const resolved = resolveCharacter(cards, id, { exact: true });
     if (!resolved) return null;
     await deleteFile(resolved.file);
-    await removeCharacterFromIndex(novelDir, resolved.character?.id || resolved.fileId);
-    return resolved.character || null;
+    cards.delete(resolved.character.id);
+    return resolved.character;
   });
 }
 
