@@ -16,6 +16,8 @@ const { parseFrontmatter, serializeFrontmatter, computeNextInsertName } = requir
 const { readJson, writeJson, listJsonFiles, deleteFile, appendJsonl, readJsonl } = require('./jsonStore');
 const storage = require('./projectTransactions');
 const {
+  chapterIdentityKey: fileIdentityKey,
+  identityError,
   assertChapterName,
   assertWritableChapterName,
   chapterPath,
@@ -436,17 +438,6 @@ async function patchCharacterMemory(novelDir, characterId, patch = {}) {
 
 const ASSET_SCHEMA_VERSION = 2;
 
-function emptyAssets() { return { schemaVersion: ASSET_SCHEMA_VERSION, assets: [] }; }
-
-function _safeAssetId(id) {
-  return _cleanStr(id).replace(/[^\w.\-\u4e00-\u9fff]+/g, '_').replace(/^_+|_+$/g, '') || generateId('asset');
-}
-
-function _assetFilePath(novelDir, assetId) {
-  const np = novelPaths(novelDir);
-  return path.join(np.assetItems, `${_safeAssetId(assetId)}.json`);
-}
-
 function _activeAssetGrantEntries(asset) {
   return (Array.isArray(asset?.grantedTo) ? asset.grantedTo : [])
     .filter((entry) => entry && entry.revoked !== true && _cleanStr(entry.charId));
@@ -498,110 +489,122 @@ function _assetSummary(asset) {
   };
 }
 
-async function _readAssetItemFiles(novelDir) {
-  const np = ensureNovelLayout(novelDir);
-  const files = await listJsonFiles(np.assetItems);
-  const assets = [];
-  for (const file of files) {
-    const asset = normalizeAsset(await readJson(file, null));
-    if (asset?.id) assets.push(asset);
+// Item IDs, not their sometimes lossy legacy filenames, own the grants.
+function _newAssetPath(np, id, names) {
+  const encoded = () => 'entity-' + contentHashExact(id) + '.json';
+  let name;
+  try { name = entityFileName(id); }
+  catch (error) {
+    if (error.code !== 'invalid_resource_name') throw error;
+    // Old indexes accepted punctuation and path separators as data.
+    name = encoded();
   }
-  return assets.sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id));
+  if (names.has(fileIdentityKey(name))) name = encoded();
+  if (names.has(fileIdentityKey(name))) throw identityError('资产文件名已被占用：' + id, 'resource_name_conflict');
+  names.add(fileIdentityKey(name));
+  return path.join(np.assetItems, name);
 }
 
-async function _writeAssetsIndex(novelDir, assets) {
-  const np = ensureNovelLayout(novelDir);
-  const normalized = (Array.isArray(assets) ? assets : []).map(normalizeAsset).filter(Boolean);
+function _sortedAssets(items) {
+  return [...items.values()].map(item => item.asset).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+}
+
+async function _writeAssetsIndex(np, items, previous) {
+  const assets = _sortedAssets(items).map(_assetSummary);
+  if (previous?.schemaVersion === ASSET_SCHEMA_VERSION && previous.storage === 'items'
+      && JSON.stringify(previous.assets) === JSON.stringify(assets)) return;
   await writeJson(np.assetsMain, {
-    schemaVersion: ASSET_SCHEMA_VERSION,
-    storage: 'items',
-    assets: normalized.map(_assetSummary),
-    updatedAt: new Date().toISOString(),
+    schemaVersion: ASSET_SCHEMA_VERSION, storage: 'items', assets, updatedAt: new Date().toISOString(),
   });
 }
 
-function _assetIndexIsCurrent(data, assets) {
-  if (!data || data.schemaVersion !== ASSET_SCHEMA_VERSION || data.storage !== 'items') return false;
-  const current = Array.isArray(data.assets) ? data.assets : [];
-  const expected = (Array.isArray(assets) ? assets : []).map(normalizeAsset).filter(Boolean).map(_assetSummary);
-  return JSON.stringify(current) === JSON.stringify(expected);
-}
-
-async function _ensureAssetStore(novelDir) {
-  const np = ensureNovelLayout(novelDir);
-  const itemFiles = await listJsonFiles(np.assetItems);
-  if (itemFiles.length > 0) {
-    const assets = await _readAssetItemFiles(novelDir);
-    const currentIndex = await readJson(np.assetsMain, null);
-    if (!_assetIndexIsCurrent(currentIndex, assets)) {
-      await _writeAssetsIndex(novelDir, assets);
-    }
-    return assets;
-  }
-
-  const data = await readJson(np.assetsMain, null);
-  const legacyAssets = Array.isArray(data?.assets) ? data.assets : [];
-  if (!legacyAssets.length) {
-    if (!_assetIndexIsCurrent(data, [])) await _writeAssetsIndex(novelDir, []);
-    return [];
-  }
-
-  const migrated = legacyAssets.map(normalizeAsset).filter(Boolean);
-  for (const asset of migrated) {
-    await writeJson(_assetFilePath(novelDir, asset.id), {
-      ...asset,
-      migratedAt: asset.migratedAt || new Date().toISOString(),
-    });
-  }
-  await _writeAssetsIndex(novelDir, migrated);
-  return migrated;
-}
-
-async function readAssetsFile(novelDir) {
-  const assets = await _ensureAssetStore(novelDir);
-  return { ...emptyAssets(), storage: 'items', assets };
-}
-
-async function writeAssetsFile(novelDir, data) {
-  const np = ensureNovelLayout(novelDir);
-  const assets = Array.isArray(data?.assets) ? data.assets.map(normalizeAsset).filter(Boolean) : [];
-  await fileLocks.withLocks([np.assetsMain], async () => {
-    for (const file of await listJsonFiles(np.assetItems)) await deleteFile(file);
-    await fs.mkdir(np.assetItems, { recursive: true });
-    for (const asset of assets) {
-      await writeJson(_assetFilePath(novelDir, asset.id), asset);
-    }
-    await _writeAssetsIndex(novelDir, assets);
+async function _loadAssetStore(np, { writing = false, lookup } = {}) {
+  await assertContainedFile(np.root, np.assetItems);
+  const files = await fs.readdir(np.assetItems, { withFileTypes: true }).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
   });
+  const names = new Set(files.map(file => fileIdentityKey(file.name)));
+  const itemFiles = files.filter(file => file.name.endsWith('.json'));
+  const items = new Map();
+  // Exact reads still check all item IDs for duplicates, but an unrelated
+  // malformed index or item cannot prevent reading a uniquely identified asset.
+  const directRead = lookup && itemFiles.length > 0;
+  if (!directRead) await assertContainedFile(np.root, np.assetsMain);
+  const index = directRead ? null : await readJson(np.assetsMain, { assets: [] });
+  const entries = directRead ? [] : index?.assets;
+  const legacy = index?.storage !== 'items';
+  // A summary cannot restore the details or grant history of a missing item.
+  // Never overwrite a full legacy catalog alongside independently stored items.
+  let issue;
+  if (!Array.isArray(entries) || (legacy && itemFiles.length && entries.length)) {
+    issue = identityError('资产索引与单项文件不一致，需先核对', 'ambiguous_entity_identity');
+  }
+  const migrating = !itemFiles.length && legacy && Array.isArray(entries) && entries.length > 0;
+  for (const entry of migrating ? entries : itemFiles) {
+    let raw, file;
+    if (migrating) raw = entry;
+    else {
+      try {
+        if (!entry.isFile()) throw identityError('资产文件不是常规文件：' + entry.name);
+        file = path.join(np.assetItems, entry.name);
+        raw = await readJson(file);
+      } catch (error) {
+        if (!lookup) throw error;
+        issue = error;
+        continue;
+      }
+    }
+    const id = _cleanStr(raw?.id);
+    if (directRead && id && id !== lookup) continue;
+    if (!id || items.has(id)) {
+      const error = identityError(id ? '资产身份重复：' + id : '资产缺少 ID', 'ambiguous_entity_identity');
+      if (!lookup || id === lookup) throw error;
+      issue = error;
+      continue;
+    }
+    const asset = normalizeAsset(raw);
+    if (migrating) asset.migratedAt ||= new Date().toISOString();
+    items.set(id, { asset, file: migrating ? _newAssetPath(np, id, names) : file });
+  }
+  if (!legacy && Array.isArray(entries) && entries.some(entry => !items.has(_cleanStr(entry?.id)))) {
+    issue = identityError('资产索引缺少对应单项文件，需先核对', 'ambiguous_entity_identity');
+  }
+  if (issue) {
+    if (writing || (lookup && !items.has(lookup))) throw issue;
+    return { items, names };
+  }
+  if (migrating) {
+    for (const { file, asset } of items.values()) await writeJson(file, asset);
+  }
+  if (!writing && !directRead) await _writeAssetsIndex(np, items, index);
+  return { items, names };
 }
 
 async function listAssets(novelDir) {
-  return _ensureAssetStore(novelDir);
+  const { items } = await _loadAssetStore(novelPaths(novelDir));
+  return _sortedAssets(items);
 }
 
 async function readAsset(novelDir, id) {
   const assetId = _cleanStr(id);
   if (!assetId) return null;
-  const direct = normalizeAsset(await readJson(_assetFilePath(novelDir, assetId), null));
-  if (direct) return direct;
-  await _ensureAssetStore(novelDir);
-  return normalizeAsset(await readJson(_assetFilePath(novelDir, assetId), null));
+  const { items } = await _loadAssetStore(novelPaths(novelDir), { lookup: assetId });
+  return items.get(assetId)?.asset || null;
 }
 
 async function upsertAsset(novelDir, asset) {
-  if (!asset?.id) throw new Error('asset.id required');
-  const np = ensureNovelLayout(novelDir);
+  const id = _cleanStr(asset?.id);
+  if (!id) throw new Error('asset.id required');
+  const np = novelPaths(novelDir);
   return fileLocks.withLocks([np.assetsMain], async () => {
-    await _ensureAssetStore(novelDir);
-    const current = await readJson(_assetFilePath(novelDir, asset.id), null);
-    const next = normalizeAsset({
-      ...(current || {}),
-      grantedTo: Array.isArray(current?.grantedTo) ? current.grantedTo : [],
-      ...asset,
-      updatedAt: new Date().toISOString(),
-    });
-    await writeJson(_assetFilePath(novelDir, next.id), next);
-    await _writeAssetsIndex(novelDir, await _readAssetItemFiles(novelDir));
+    const { items, names } = await _loadAssetStore(np, { writing: true });
+    const current = items.get(id);
+    const next = normalizeAsset({ ...current?.asset, ...asset, updatedAt: new Date().toISOString() });
+    const file = current?.file || _newAssetPath(np, id, names);
+    await writeJson(file, next);
+    items.set(id, { file, asset: next });
+    await _writeAssetsIndex(np, items);
     return next;
   });
 }
@@ -609,11 +612,15 @@ async function upsertAsset(novelDir, asset) {
 async function deleteAsset(novelDir, id) {
   const assetId = _cleanStr(id);
   if (!assetId) throw new Error('asset id required');
-  const np = ensureNovelLayout(novelDir);
+  const np = novelPaths(novelDir);
   return fileLocks.withLocks([np.assetsMain], async () => {
-    await _ensureAssetStore(novelDir);
-    await deleteFile(_assetFilePath(novelDir, assetId));
-    await _writeAssetsIndex(novelDir, await _readAssetItemFiles(novelDir));
+    const { items } = await _loadAssetStore(np, { writing: true });
+    const current = items.get(assetId);
+    if (current) {
+      await deleteFile(current.file);
+      items.delete(assetId);
+    }
+    await _writeAssetsIndex(np, items);
     return { id: assetId, deleted: true };
   });
 }
@@ -705,9 +712,8 @@ function _applyAssetPatchEdit(asset, edit) {
 }
 
 async function applyAssetPatch(novelDir, patch = {}) {
-  const np = ensureNovelLayout(novelDir);
+  const np = novelPaths(novelDir);
   return fileLocks.withLocks([np.assetsMain], async () => {
-    await _ensureAssetStore(novelDir);
     const rawEdits = Array.isArray(patch.edits) ? patch.edits : [];
     const edits = rawEdits.map((edit, index) => _coerceAssetPatchEdit(edit, index));
     if (!edits.length) throw new Error('applyAssetPatch requires a non-empty edits array');
@@ -720,15 +726,14 @@ async function applyAssetPatch(novelDir, patch = {}) {
       seenAssetIds.add(edit.assetId);
     }
 
-    const nextAssets = await _readAssetItemFiles(novelDir);
+    const { items } = await _loadAssetStore(np, { writing: true });
     const updatedAssets = [];
     let operationCount = 0;
 
     for (const edit of edits) {
-      const assetIndex = nextAssets.findIndex((asset) => asset?.id === edit.assetId);
-      if (assetIndex < 0) throw new Error(`asset not found: ${edit.assetId}`);
-
-      const currentAsset = nextAssets[assetIndex] || {};
+      const current = items.get(edit.assetId);
+      if (!current) throw new Error('asset not found: ' + edit.assetId);
+      const currentAsset = current.asset;
       if (_hasOwn(edit, 'baseGrantedTo')) {
         _assertAssetGrantSnapshot(currentAsset, edit.baseGrantedTo, edit.assetId);
       }
@@ -737,15 +742,15 @@ async function applyAssetPatch(novelDir, patch = {}) {
         ..._applyAssetPatchEdit(currentAsset, edit),
         updatedAt: new Date().toISOString(),
       });
-      nextAssets[assetIndex] = nextAsset;
-      updatedAssets.push(_cloneStructuredValue(nextAsset));
+      current.asset = nextAsset;
+      updatedAssets.push(nextAsset);
       operationCount += edit.operations.length;
     }
 
     for (const asset of updatedAssets) {
-      await writeJson(_assetFilePath(novelDir, asset.id), asset);
+      await writeJson(items.get(asset.id).file, asset);
     }
-    await _writeAssetsIndex(novelDir, await _readAssetItemFiles(novelDir));
+    await _writeAssetsIndex(np, items);
 
     return {
       assetCount: updatedAssets.length,

@@ -23,9 +23,7 @@ async function run() {
     console.log(`TEST_FAIL ${name}: ${reason}`);
   }
 
-  const tmpRoot = path.join(ROOT, 'tmp-test-assets-revisions');
-  await fs.rm(tmpRoot, { recursive: true, force: true });
-  await fs.mkdir(tmpRoot, { recursive: true });
+  const tmpRoot = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'mana-assets-revisions-'));
   const novelDir = path.join(tmpRoot, 'novel');
   const np = ensureNovelLayout(novelDir);
 
@@ -94,6 +92,104 @@ async function run() {
     const { results: searchResults } = await searchEngine.searchNovel(novelDir, '月钥', { categories: ['assets'] });
     assert.equal(searchResults.some((result) => result.type === 'asset' && result.target.assetId === 'moon-key'), true);
     pass('AR4_asset_search_returns_asset_targets', 'asset search finds migrated assets');
+
+    const isolated = ensureNovelLayout(path.join(tmpRoot, 'isolated'));
+    await novelData.upsertAsset(isolated.root, { id: 'room:key', grantedTo: [{ charId: 'hero' }], origin: 'house' });
+    assert.strictEqual(await novelData.readAsset(isolated.root, 'room_key'), null);
+    await novelData.deleteAsset(isolated.root, 'room_key');
+    const second = await novelData.upsertAsset(isolated.root, { id: 'room_key' });
+    assert.deepStrictEqual(second.grantedTo, []);
+    assert.strictEqual(second.origin, undefined);
+    await novelData.upsertAsset(isolated.root, { id: '💧', name: '水滴' });
+    assert.equal((await novelData.readAsset(isolated.root, '💧')).name, '水滴');
+    await novelData.deleteAsset(isolated.root, 'room_key');
+    assert.equal((await novelData.readAsset(isolated.root, 'room:key')).grantedTo[0].charId, 'hero');
+    pass('AR5_distinct_asset_ids_never_share_data_or_deletion');
+
+    const old = ensureNovelLayout(path.join(tmpRoot, 'legacy-items'));
+    const cleaned = path.join(old.assetItems, 'room_key.json');
+    const random = path.join(old.assetItems, 'asset-old-random.json');
+    await fs.writeFile(cleaned, JSON.stringify({ id: 'room:key', grantedTo: [{ charId: 'hero' }], extra: true }));
+    await fs.writeFile(random, JSON.stringify({ id: '💧', name: '水滴' }));
+    await novelData.upsertAsset(old.root, { id: 'room_key', name: '另一把钥匙' });
+    await novelData.upsertAsset(old.root, { id: '💧', description: '清水' });
+    const edits = [
+      { assetId: 'room:key', operations: [{ action: 'revoke', charId: 'hero' }] },
+      { assetId: 'room_key', operations: [{ action: 'grant', charId: 'guard' }] },
+      { assetId: '💧', operations: [{ action: 'grant', charId: 'guide' }] },
+    ];
+    await assert.rejects(novelData.applyAssetPatch(old.root, {
+      edits: [edits[0], { ...edits[1], baseGrantedTo: [{ charId: 'hero' }] }],
+    }), /snapshot mismatch/);
+    assert.deepStrictEqual((await novelData.readAsset(old.root, 'room:key')).grantedTo, [{ charId: 'hero' }]);
+    const patched = await novelData.applyAssetPatch(old.root, { edits });
+    assert.deepStrictEqual(patched.assetIds, ['room:key', 'room_key', '💧']);
+    const original = JSON.parse(await fs.readFile(cleaned, 'utf8'));
+    assert.equal(original.extra, true);
+    assert.equal(original.grantedTo[0].revoked, true);
+    assert.equal(JSON.parse(await fs.readFile(random, 'utf8')).description, '清水');
+    const summaries = JSON.parse(await fs.readFile(old.assetsMain, 'utf8')).assets;
+    assert.deepStrictEqual(Object.fromEntries(summaries.map(item => [item.id, item.activeHolders])),
+      { 'room:key': [], room_key: ['guard'], '💧': ['guide'] });
+    await novelData.deleteAsset(old.root, 'room:key');
+    await assert.rejects(fs.stat(cleaned), { code: 'ENOENT' });
+    assert.equal((await novelData.readAsset(old.root, 'room_key')).grantedTo[0].charId, 'guard');
+    await novelData.deleteAsset(old.root, '💧');
+    await assert.rejects(fs.stat(random), { code: 'ENOENT' });
+    pass('AR6_legacy_paths_preserve_identity_through_patch_and_delete');
+
+    const catalog = ensureNovelLayout(path.join(tmpRoot, 'catalog'));
+    const ids = ['room:key', 'room_key', '💧', '.', 'door..lock', 'A', 'a'];
+    await fs.writeFile(catalog.assetsMain, JSON.stringify({ schemaVersion: 1, assets: ids.map(id => ({ id, note: id })) }));
+    assert.equal((await novelData.listAssets(catalog.root)).length, ids.length);
+    assert.equal((await fs.readdir(catalog.assetItems)).length, ids.length);
+    for (const id of ids) assert.equal((await novelData.readAsset(catalog.root, id)).note, id);
+    pass('AR7_legacy_catalog_migrates_without_collapsing_nonportable_ids');
+
+    const broken = ensureNovelLayout(path.join(tmpRoot, 'broken'));
+    const conflict = { code: 'ambiguous_entity_identity' };
+    for (const assets of [[{ id: 'ok' }, { id: 'ok' }], [{ id: 'ok' }, { name: '无编号' }]]) {
+      const text = JSON.stringify({ schemaVersion: 1, assets });
+      await fs.writeFile(broken.assetsMain, text);
+      await assert.rejects(novelData.listAssets(broken.root), conflict);
+      assert.deepStrictEqual(await fs.readdir(broken.assetItems), []);
+      assert.equal(await fs.readFile(broken.assetsMain, 'utf8'), text);
+    }
+    const summary = JSON.stringify({ schemaVersion: 2, storage: 'items', assets: [{ id: 'missing', activeHolders: ['hero'] }] });
+    await fs.writeFile(broken.assetsMain, summary);
+    await assert.rejects(novelData.upsertAsset(broken.root, { id: 'missing' }), conflict);
+    assert.deepStrictEqual(await fs.readdir(broken.assetItems), []);
+    assert.equal(await fs.readFile(broken.assetsMain, 'utf8'), summary);
+    const valid = path.join(broken.assetItems, 'valid.json');
+    await fs.writeFile(valid, JSON.stringify({ id: 'valid', name: '可读' }));
+    const mixed = JSON.stringify({ schemaVersion: 1, assets: [{ id: 'unmigrated', description: '旧资料' }] });
+    await fs.writeFile(broken.assetsMain, mixed);
+    assert.equal((await novelData.listAssets(broken.root))[0].name, '可读');
+    await assert.rejects(novelData.deleteAsset(broken.root, 'valid'), conflict);
+    assert.equal(await fs.readFile(broken.assetsMain, 'utf8'), mixed);
+    await fs.unlink(broken.assetsMain);
+    for (const filename of ['one.json', 'two.json']) {
+      await fs.writeFile(path.join(broken.assetItems, filename), JSON.stringify({ id: 'duplicate' }));
+    }
+    assert.equal((await novelData.readAsset(broken.root, 'valid')).name, '可读');
+    await assert.rejects(novelData.readAsset(broken.root, 'duplicate'), conflict);
+    await assert.rejects(novelData.deleteAsset(broken.root, 'duplicate'), conflict);
+    await assert.rejects(novelData.grantAsset(broken.root, { assetId: 'duplicate', charId: 'hero' }), conflict);
+    assert.deepStrictEqual((await fs.readdir(broken.assetItems)).sort(), ['one.json', 'two.json', 'valid.json']);
+    await assert.rejects(fs.stat(broken.assetsMain), { code: 'ENOENT' });
+    pass('AR8_conflicting_or_incomplete_stores_never_guess_or_overwrite');
+
+    const links = ensureNovelLayout(path.join(tmpRoot, 'links'));
+    const outside = path.join(tmpRoot, 'outside.json');
+    const protectedText = JSON.stringify({ id: 'outside', secret: 'other project' });
+    await fs.writeFile(outside, protectedText);
+    await novelData.upsertAsset(links.root, { id: 'inside' });
+    await fs.symlink(outside, path.join(links.assetItems, 'outside.json'));
+    assert.equal((await novelData.readAsset(links.root, 'inside')).id, 'inside');
+    await assert.rejects(novelData.readAsset(links.root, 'outside'), { code: 'invalid_resource_name' });
+    await assert.rejects(novelData.deleteAsset(links.root, 'outside'), { code: 'invalid_resource_name' });
+    assert.equal(await fs.readFile(outside, 'utf8'), protectedText);
+    pass('AR9_symlinks_do_not_expose_or_modify_another_asset');
   } catch (err) {
     fail('AR_harness', err?.stack || String(err));
   } finally {
