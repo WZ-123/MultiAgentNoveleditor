@@ -12,7 +12,7 @@ const { readJson, writeJson } = require('../store/jsonStore');
 const storage = require('../store/projectTransactions');
 const { paths } = require('../store/paths');
 const { hash } = require('../codex-runtime/contracts');
-const { parseResourceRef, readResource, writeResource, deleteResource, stableJson, assertTimelineRepresentation } = require('./novelResources');
+const { parseCandidateJson, parseResourceRef, readResource, writeResource, deleteResource, stableJson, assertTimelineRepresentation } = require('./novelResources');
 const { ResourceLockService } = require('../store/resourceLockService');
 
 const locks = new ResourceLockService();
@@ -32,12 +32,12 @@ function candidateFor(change, snapshot) {
   if (mode === 'create' || mode === 'replace') return typeof change.content === 'string' ? change.content : stableJson(change.content);
   throw new Error(`不支持的变更模式：${mode}`);
 }
-function parseCandidateJson(resourceRef, content) {
-  try { return JSON.parse(String(content || '')); }
-  catch { throw new Error(`${resourceRef} 必须是有效 JSON`); }
-}
 function canonicalCandidate(resourceRef, content, snapshot) {
   if (content == null) return null;
+  resourceRef = String(resourceRef);
+  if (resourceRef === 'novel:meta' || resourceRef === 'world:places') {
+    return stableJson(parseCandidateJson(resourceRef, content, snapshot?.novelId));
+  }
   const parsed = parseResourceRef(resourceRef);
   if (parsed.kind === 'character') {
     const value = novelData.normalizeCharacter(parseCandidateJson(resourceRef, content), { migrateLegacy: false });

@@ -69,6 +69,12 @@ async function main() {
       await assert.rejects(prepare([{resourceRef:missing,content:'覆盖。'}]),e=>e.code==='resource_version_read_required','once a resource exists the model must read it before editing');
       assert.equal(require('../src/main/mcp/readVersionReceipts').readVersion('different-run',ref),undefined);
     });
+    await test('a metadata patch cannot change the bound project identity before review', async () => {
+      const current = await readResource(novel, 'novel:meta');
+      const content = JSON.stringify({ ...JSON.parse(current.content), id: 'another' });
+      await assert.rejects(prepare([{ resourceRef: current.resourceRef, baseHash: current.sourceHash, content }]), /项目身份不一致/);
+      assert.deepEqual(await readResource(novel, current.resourceRef), current);
+    });
     await test('stale hash, absent context, ambiguous replacement and no-op are rejected',async()=>{
       await assert.rejects(prepare([{resourceRef:ref,baseHash:'stale',content:'新文'}]),e=>e.code==='resource_version_changed');
       await assert.rejects(one([{oldText:'不存在',newText:''}]),e=>e.code==='replacement_not_found');

@@ -28,11 +28,16 @@ async function readNovelMetadata(dir, { expectedId = null, allowMissing = false,
     if (allowMissing) return null;
     throw novelMetadataError(missingCode, `novel.json missing in ${dir}`);
   }
+  return validateNovelMetadata(meta, { expectedId, file });
+}
+
+function validateNovelMetadata(meta, { expectedId, file } = {}) {
+  const code = file ? 'recovery_required' : 'invalid_novel_metadata';
   if (!meta || typeof meta !== 'object' || Array.isArray(meta) || typeof meta.id !== 'string' || !meta.id) {
-    throw novelMetadataError('recovery_required', `Invalid novel metadata at ${file}: expected a non-empty string id`);
+    throw novelMetadataError(code, `Invalid novel metadata at ${file || 'novel:meta'}: expected a non-empty string id`);
   }
   if (expectedId && meta.id !== expectedId) {
-    throw novelMetadataError('recovery_required', `项目身份不一致：登记为 ${expectedId}，磁盘为 ${meta.id}`);
+    throw novelMetadataError(code, `项目身份不一致：登记为 ${expectedId}，${file ? '磁盘' : '候选'}为 ${meta.id}`);
   }
   return meta;
 }
@@ -266,6 +271,8 @@ async function setChapterNamingRule(id, rule, separator) {
 
 module.exports = {
   SCHEMA_VERSION,
+  readNovelMetadata,
+  validateNovelMetadata,
   listNovels,
   getNovelById,
   createNovel,

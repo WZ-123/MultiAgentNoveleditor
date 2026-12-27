@@ -12,7 +12,7 @@ async function run() {
   const novelData = require('../src/main/store/novelData');
   const { readJson, writeJson } = require('../src/main/store/jsonStore');
   const { hash } = require('../src/main/codex-runtime/contracts');
-  const { listResourceDescriptors, readResource } = require('../src/main/mcp/novelResources');
+  const { listResourceDescriptors, readResource, writeResource } = require('../src/main/mcp/novelResources');
   const { syncNativeNovelWorkspace } = require('../src/main/codex-runtime/nativeNovelWorkspace');
   const { prepareChanges, applyPrepared, recoverIncompleteTransactions } = require('../src/main/mcp/mutationService');
 
@@ -224,6 +224,51 @@ async function run() {
   await assert.rejects(() => applyPrepared(entry, stalePrepared), (error) => error.code === 'stale_hash');
   assert.equal((await readResource(entry, 'chapter:chapter-001.md')).content, '用户刚刚修改。');
 
+  const legacyMeta = { id: entry.id, title: novel.title, extension: { untouched: true } };
+  await writeResource(entry, 'novel:meta', legacyMeta);
+  const metadata = await readResource(entry, 'novel:meta');
+  assert.deepEqual(JSON.parse(metadata.content), legacyMeta);
+  const mismatched = { ...entry, id: 'another' };
+  await assert.rejects(writeResource(mismatched, 'novel:meta', { ...legacyMeta, id: mismatched.id }), { code: 'recovery_required' });
+  const initialPlaces = await readResource(entry, 'world:places');
+  const meta = JSON.parse(metadata.content);
+  const replace = (resource, content) => ({
+    resourceRef: resource.resourceRef, baseHash: resource.sourceHash, mode: 'replace', content,
+  });
+  for (const [resource, invalid] of [
+    [metadata, [{ ...meta, id: 'another' }, {}, { id: 1 }, [], null, '{broken']],
+    [initialPlaces, ['这不是 JSON', { places: [] }, null, '"地名"']],
+  ]) {
+    for (const content of invalid) {
+      await assert.rejects(prepareChanges(entry, {
+        reason: '无效项目资料不能进入事务', changes: [replace(resource, content)],
+      }));
+      await assert.rejects(writeResource(entry, resource.resourceRef, content));
+      assert.deepEqual(await readResource(entry, resource.resourceRef), resource);
+    }
+  }
+
+  const updated = { ...meta, title: '新标题' };
+  const locations = [{ name: '渡口', source: { chapter: 3 } }];
+  const jsonPatch = await prepareChanges(entry, {
+    reason: '按镜像格式修订项目资料与地点',
+    changes: [
+      replace(metadata, JSON.stringify(updated, null, 2) + '\n'),
+      replace(initialPlaces, JSON.stringify(locations) + '\n'),
+    ],
+  });
+  const savedJson = await applyPrepared(entry, jsonPatch);
+  for (const [index, value] of [updated, locations].entries()) {
+    const receipt = savedJson.resources[index];
+    const saved = await readResource(entry, receipt.resourceRef);
+    assert.equal(saved.content, JSON.stringify(value, null, 2));
+    assert.equal(jsonPatch.preview[index].after, saved.content);
+    assert.equal(receipt.afterHash, saved.sourceHash);
+    assert.equal(receipt.afterHash, hash(saved.content));
+  }
+  assert.equal((await novels.getNovelById(entry.id)).title, novel.title);
+  assert.deepEqual(JSON.parse((await readResource(entry, 'novel:meta')).content), updated);
+
   const rollbackChapter = await readResource(entry, 'chapter:chapter-001.md');
   const places = await readResource(entry, 'world:places');
   const previousOutline = await readResource(entry, 'outline:chapter:1:2:3');
@@ -232,10 +277,21 @@ async function run() {
     changes: [
       { resourceRef: previousOutline.resourceRef, mode: 'delete', baseHash: previousOutline.sourceHash },
       { resourceRef: 'chapter:chapter-001.md', baseHash: rollbackChapter.sourceHash, mode: 'replace', content: '事务中间态。' },
-      { resourceRef: 'world:places', baseHash: places.sourceHash, mode: 'replace', content: '这不是 JSON' },
+      { resourceRef: 'world:places', baseHash: places.sourceHash, mode: 'replace', content: [] },
     ],
   });
-  await assert.rejects(() => applyPrepared(entry, rollbackPrepared));
+  const writeWorld = novelData.writeWorld;
+  novelData.writeWorld = async () => {
+    await assert.rejects(readResource(entry, previousOutline.resourceRef), { code: 'ENOENT' });
+    assert.equal((await readResource(entry, rollbackChapter.resourceRef)).content, '事务中间态。');
+    throw new Error('模拟第三项写入失败');
+  };
+  try {
+    await assert.rejects(applyPrepared(entry, rollbackPrepared), /模拟第三项写入失败/);
+  } finally {
+    novelData.writeWorld = writeWorld;
+  }
+  assert.deepEqual(await readResource(entry, places.resourceRef), places);
   assert.deepEqual(await readResource(entry, previousOutline.resourceRef), previousOutline);
   assert.equal((await readResource(entry, 'chapter:chapter-001.md')).content, '用户刚刚修改。', 'first resource must roll back');
   const wal = await readJson(path.join(process.env.MANA_USER_DATA_ROOT, 'mutation-service', 'wal.json'), null);
@@ -267,6 +323,19 @@ async function run() {
   await assert.rejects(() => applyPrepared(entry, racePrepared), error => error.code === 'preparation_dependency_changed');
   await assert.rejects(fsp.stat(path.join(entry.dir, 'chapters/chapter-race.md')), error => error.code === 'ENOENT');
   assert.equal((await novelData.readWorld(entry.dir)).lore, '最后一刻的用户修改。');
+  // An old or damaged WAL must not restore a different project's identity.
+  const walFile = path.join(process.env.MANA_USER_DATA_ROOT, 'mutation-service', 'wal.json');
+  const unsafeWal = await readJson(walFile);
+  const foreign = JSON.stringify({ ...updated, id: 'another' }, null, 2);
+  unsafeWal.transactions.push({
+    transactionId: 'foreign-identity', novelId: entry.id, novelDir: entry.dir, status: 'prepared',
+    resources: [{ resourceRef: 'novel:meta', before: foreign, beforeHash: hash(foreign), afterHash: savedJson.resources[0].afterHash, existed: true }],
+  });
+  await writeJson(walFile, unsafeWal);
+  await assert.rejects(recoverIncompleteTransactions(), { code: 'recovery_required' });
+  assert.equal((await novels.getNovelById(entry.id)).title, novel.title);
+  assert.deepEqual(JSON.parse((await readResource(entry, 'novel:meta')).content), updated);
+  assert.equal((await readJson(walFile)).blocked, true);
   console.log('novel-mcp-mutation: ok');
 }
 

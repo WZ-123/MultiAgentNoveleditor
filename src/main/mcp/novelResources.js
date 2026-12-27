@@ -3,6 +3,7 @@
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const novelData = require('../store/novelData');
+const { readNovelMetadata, validateNovelMetadata } = require('../store/novels');
 const storage = require('../store/projectTransactions');
 const { writeJson } = require('../store/jsonStore');
 const { novelPaths, outlineChapterPath } = require('../store/paths');
@@ -225,6 +226,20 @@ async function buildDescriptors(entry, options, entities) {
   return descriptors.filter(item => !kinds.size || kinds.has(item.kind)).sort((left, right) => left.resourceRef.localeCompare(right.resourceRef, 'zh-CN'));
 }
 
+function validatePlaces(value) {
+  if (!Array.isArray(value)) throw new Error('world:places 必须是 JSON 数组');
+  return value;
+}
+
+function parseCandidateJson(resourceRef, content, novelId) {
+  let value;
+  try { value = JSON.parse(String(content || '')); }
+  catch { throw new Error(`${resourceRef} 必须是有效 JSON`); }
+  if (resourceRef === 'novel:meta') return validateNovelMetadata(value, { expectedId: novelId });
+  if (resourceRef === 'world:places') return validatePlaces(value);
+  return value;
+}
+
 async function writeResource(entry, resourceRef, content) {
   const parsed = parseResourceRef(resourceRef);
   const value = typeof content === 'string' ? content : stableJson(content);
@@ -246,9 +261,12 @@ async function writeResource(entry, resourceRef, content) {
   else if (parsed.kind === 'outline' && parsed.key === 'chapter') await storage.writeFile(outlineChapterPath(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex), value);
   else if (parsed.kind === 'world') {
     const world = await novelData.readWorld(entry.dir);
-    await novelData.writeWorld(entry.dir, parsed.key === 'lore' ? { lore: value } : { places: JSON.parse(value) }, { baseLore: world.lore || '' });
-  } else if (parsed.kind === 'novel') await writeJson(path.join(entry.dir, 'novel.json'), JSON.parse(value));
-  else if (parsed.kind === 'chapter-summary') await storage.writeFile(path.join(entry.dir, 'summaries', `${parsed.key}.md`), value);
+    await novelData.writeWorld(entry.dir, parsed.key === 'lore' ? { lore: value } : { places: parseCandidateJson('world:places', value) }, { baseLore: world.lore || '' });
+  } else if (parsed.kind === 'novel') {
+    // Direct writes and crash recovery may bypass candidate preparation.
+    const current = await readNovelMetadata(entry.dir, { expectedId: entry.id });
+    await writeJson(novelPaths(entry.dir).novelMeta, parseCandidateJson('novel:meta', value, current.id));
+  } else if (parsed.kind === 'chapter-summary') await storage.writeFile(path.join(entry.dir, 'summaries', `${parsed.key}.md`), value);
   else throw new Error(`该资源暂不支持写入：${resourceRef}`);
 }
 async function deleteResource(entry, resourceRef) {
@@ -268,7 +286,7 @@ async function readResource(entry, resourceRef) {
   const parsed = parseResourceRef(resourceRef);
   let value;
   if (parsed.kind === 'novel') {
-    value = JSON.parse(await fsp.readFile(path.join(entry.dir, 'novel.json'), 'utf8'));
+    value = await readNovelMetadata(entry.dir, { expectedId: entry.id });
   } else if (parsed.kind === 'chapter') {
     // The editor treats a missing file as an empty draft. Resource and
     // transaction reads must distinguish absence from an existing empty file.
@@ -289,7 +307,7 @@ async function readResource(entry, resourceRef) {
   else if (parsed.kind === 'outline' && parsed.key === 'chapter') value = await fsp.readFile(outlineChapterPath(entry.dir, parsed.volumeIndex, parsed.sectionIndex, parsed.chapterIndex), 'utf8');
   else if (parsed.kind === 'world') {
     const world = await novelData.readWorld(entry.dir, { fields: [parsed.key] });
-    value = parsed.key === 'lore' ? world?.lore || '' : world?.places || [];
+    value = parsed.key === 'lore' ? world?.lore || '' : validatePlaces(world.places);
   }
   return serializeResource(entry, resourceRef, parsed, value);
 }
@@ -394,6 +412,7 @@ module.exports = {
   normalizeSearchQuery,
   normalizeSearchText,
   page,
+  parseCandidateJson,
   parseResourceRef,
   proseRepetitionEvidence,
   readResource,
