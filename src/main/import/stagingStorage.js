@@ -16,6 +16,7 @@
 
 const fs = require('node:fs').promises;
 const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
 const { isUtf8 } = require('node:buffer');
 const { assertContainedFile, assertProjectFile, assertEntityId, listCharacterFiles, readProjectText, readOptionalProjectText } = require('../store/entityIdentity');
 const { readNovelMetadata } = require('../store/novels');
@@ -75,17 +76,12 @@ async function _writeRegistry(registry) {
   await writeJson(registryPath(), registry);
 }
 
-async function _ensureNovelLayout(np) {
-  await fs.mkdir(np.chapters, { recursive: true });
-  await fs.mkdir(np.characters, { recursive: true });
-  await fs.mkdir(np.world, { recursive: true });
-  await fs.mkdir(np.outlines, { recursive: true });
-  await fs.mkdir(np.timeline, { recursive: true });
-  await fs.mkdir(np.assets, { recursive: true });
-  await fs.mkdir(np.style, { recursive: true });
-  await fs.mkdir(np.factions, { recursive: true });
-  await fs.mkdir(np.summaries, { recursive: true });
-  await fs.mkdir(np.sources, { recursive: true });
+function stagingPaths(dir) {
+  return { ...novelPaths(dir), sources: path.join(dir, 'sources') };
+}
+
+function stagingFolders(np) {
+  return [np.chapters, np.characters, np.world, np.outlines, np.timeline, np.assets, np.style, np.factions, np.summaries, np.sources];
 }
 
 // ---------- Fingerprint ----------
@@ -112,6 +108,8 @@ async function checkDuplicateImport(filePaths) {
 
 // ---------- CRUD ----------
 
+const chapterFile = i => `chapter-${String(i + 1).padStart(3, '0')}.md`;
+
 async function createStagingProject({ sourceFiles, chapters, metadata, targetNovelId, runId, inputFingerprint }) {
   const fingerprint = sourceFiles?.length && isSourceFingerprint(inputFingerprint)
     ? inputFingerprint
@@ -124,8 +122,8 @@ async function createStagingProject({ sourceFiles, chapters, metadata, targetNov
   const dir = projectDir(importId);
   await fs.mkdir(stagingRoot(), { recursive: true });
   await fs.mkdir(dir);
-  const np = { ...novelPaths(dir), sources: path.join(dir, 'sources') };
-  await _ensureNovelLayout(np);
+  const np = stagingPaths(dir);
+  for (const folder of stagingFolders(np)) await fs.mkdir(folder);
 
   // Write novel.json
   const novelMeta = {
@@ -162,7 +160,7 @@ async function createStagingProject({ sourceFiles, chapters, metadata, targetNov
   // Write chapters
   for (let i = 0; i < chapters.length; i++) {
     const ch = chapters[i];
-    const fileName = `chapter-${String(i + 1).padStart(3, '0')}.md`;
+    const fileName = chapterFile(i);
     const content = ch.title ? `# ${ch.title}\n\n${ch.content}` : ch.content;
     await fs.writeFile(path.join(np.chapters, fileName), content, 'utf8');
   }
@@ -295,21 +293,153 @@ async function updateStagingStatus(importId, status) {
   });
 }
 
+function expired(entry) {
+  if (typeof entry?.id !== 'string' || !/^import-[a-z0-9]+-[a-z0-9]+$/u.test(entry.id) || !['active', 'merged', 'promoted', 'discarded'].includes(entry.status)) return false;
+  const start = Date.parse(entry.importedAt), end = Date.parse(entry.expiresAt);
+  return end > start && new Date(start).toISOString() === entry.importedAt && new Date(end).toISOString() === entry.expiresAt
+    && (entry.status === 'discarded' || end < Date.now());
+}
+
+async function registeredProjectOverlaps(dir) {
+  const file = paths().novelsRegistry;
+  await assertProjectFile(paths().root, file);
+  const root = storage.canonicalRoot(dir);
+  return (await require('../store/novels').listNovels()).some(({ dir: other }) => {
+    const target = storage.canonicalRoot(other);
+    return root === target || target.startsWith(root + path.sep) || root.startsWith(target + path.sep);
+  });
+}
+
+function cleanupIdentity(stat) {
+  return [stat.dev, stat.ino, stat.size, stat.ctimeMs];
+}
+
+// Staging has no general attachment inventory. A file outside the import
+// writers' output means we cannot prove ownership of the whole directory.
+async function cleanupSnapshot(entry) {
+  const root = await checkedProjectDir(entry.id);
+  const stat = await assertContainedFile(paths().root, root);
+  if (!stat?.isDirectory() || await registeredProjectOverlaps(root)) return null;
+  const meta = await readNovelMetadata(root, { expectedId: entry.id, allowMissing: true });
+  const imported = meta?.importMeta;
+  if (!imported || !['status', 'importedAt', 'expiresAt', 'targetNovelId', 'sourceFiles'].every(key => isDeepStrictEqual(entry[key], imported[key]))) return null;
+
+  const np = stagingPaths(root);
+  const folders = new Set([...stagingFolders(np), np.mana, ...['analysis-sources', 'reviews', 'transactions'].map(name => path.join(np.mana, name))]);
+  const fixed = new Set([np.novelMeta, np.worldLore, np.worldPlaces, np.styleMemory, np.charactersIndex,
+    path.join(np.sources, 'analysis-hints.md'), path.join(np.sources, 'import-source.json')]);
+  const files = new Map(), dirs = [];
+  const receipts = new Set(), generated = [];
+  async function visit(dir) {
+    const names = (await fs.readdir(dir)).sort();
+    if (dir === np.chapters) {
+      const chapters = new Set(names);
+      if (names.some((_, i) => !chapters.has(chapterFile(i)))) return false;
+    }
+    for (const name of names) {
+      const file = path.join(dir, name);
+      const info = await assertContainedFile(root, file);
+      if (!info || info.dev !== stat.dev) return false;
+      if (info.isDirectory()) {
+        if (dir === np.mana && name === 'storage.lock') {
+          if ((await fs.readdir(file)).length) return false;
+          continue;
+        }
+        if (!folders.has(file) || !await visit(file)) return false;
+        if (file !== np.mana) dirs.push(file);
+        continue;
+      }
+      if (!info.isFile() || info.nlink !== 1) return false;
+      const rawRelative = path.relative(root, file);
+      const relative = rawRelative.split(path.sep).join('/');
+      if (dir === path.join(np.mana, 'transactions')) {
+        const tx = await readOptionalObject(root, file);
+        if (!tx?.id || tx.root !== storage.canonicalRoot(root) || name !== storage.hash(tx.id) + '.json' || tx.state !== 'committed') return false;
+      } else if (isReview(rawRelative) || relative === '.mana/analysis-summary.json') {
+        const record = await readOptionalObject(root, file);
+        if (!record) return false;
+        if (isReview(rawRelative) && (name !== record.id + '.json' || !/^review-[a-f0-9-]+$/u.test(record.id)
+          || (record.receipt && (record.state !== 'committed' || record.receipt.planId !== record.id)) || typeof record.root !== 'string'
+          || storage.canonicalRoot(record.root) !== storage.canonicalRoot(root))) return false;
+        for (const item of record.receipt?.resources || []) {
+          if (item.changed) receipts.add(item.path + ':' + item.afterHash);
+        }
+      } else if (!fixed.has(file)
+        && dir !== np.chapters
+        && !/^\.mana\/(?:analysis-(?:commit|progress|results)\.json|analysis-source\.txt|analysis-sources\/[a-f0-9]{64}\.txt)$/u.test(relative)) {
+        // Cards and other reviewed outputs have no fixed names. A receipt
+        // covers only the exact bytes it wrote, never a later manual edit.
+        if (![np.worldMeta, np.outlineMaster, np.outlineMain, np.timelineEvents].includes(file)
+          && !([np.characters, np.factions].includes(dir) && name.endsWith('.json'))) return false;
+        generated.push(relative + ':' + contentHashExact(await readProjectText(root, file)));
+      }
+      files.set(file, cleanupIdentity(info));
+    }
+    return true;
+  }
+  if (!await visit(root) || !files.has(np.novelMeta) || generated.some(key => !receipts.has(key))) return null;
+  return { root, dev: stat.dev, ino: stat.ino, owner: imported.runId, files, dirs };
+}
+
+async function cleanupOne(entry, cancelImport) {
+  const matches = registry => {
+    const rows = registry.projects.filter(row => typeof row?.id === 'string' && row.id.toLowerCase() === entry.id);
+    return rows.length === 1 && isDeepStrictEqual(rows[0], entry) && expired(entry);
+  };
+  const before = await storage.exclusive(paths().root, async () => {
+    if (!matches(await _readRegistry())) return null;
+    try { return await cleanupSnapshot(entry); }
+    catch (error) {
+      if (error instanceof SyntaxError || ['invalid_resource_name', 'invalid_utf8', 'recovery_required'].includes(error.code)) return null;
+      throw error;
+    }
+  });
+  if (!before) return false;
+  if (before.owner) {
+    const run = await new (require('./importRunStore').ImportRunStore)().findByImportId(entry.id);
+    if (run?.runId !== before.owner) return false;
+  }
+  // Cancellation may itself recover a commit and update the staging status.
+  // Never wait for that authority while holding the registry or project lease.
+  const run = await cancelImport(entry.id);
+  if (run.importId !== entry.id || (before.owner && before.owner !== run.runId) || !['cancelled', 'completed'].includes(run.state)) return false;
+
+  return storage.exclusive(paths().root, async () => {
+    const registry = await _readRegistry();
+    if (!matches(registry)) return false;
+    const stat = await assertContainedFile(paths().root, before.root);
+    if (stat?.dev !== before.dev || stat.ino !== before.ino) return false;
+    const removed = await storage.exclusive(before.root, async () => {
+      if (!isDeepStrictEqual(before, await cleanupSnapshot(entry))) return false;
+      async function remove(file) {
+        const stat = await assertProjectFile(paths().root, file);
+        if (!stat || !isDeepStrictEqual(cleanupIdentity(stat), before.files.get(file))) throw new Error('staging file changed during cleanup');
+        await fs.unlink(file);
+      }
+      const meta = path.join(before.root, 'novel.json');
+      for (const file of before.files.keys()) if (file !== meta) await remove(file);
+      for (const dir of before.dirs) await fs.rmdir(dir);
+      await remove(meta);
+      return true;
+    });
+    if (!removed) return false;
+    await fs.rmdir(path.join(before.root, '.mana'));
+    await fs.rmdir(before.root);
+    registry.projects = registry.projects.filter(row => row?.id !== entry.id);
+    await _writeRegistry(registry);
+    return true;
+  });
+}
+
 async function cleanupExpiredProjects(cancelImport) {
   const registry = await storage.exclusive(paths().root, _readRegistry);
-  const deleted = [];
-  for (const entry of registry.projects || []) {
-    if (new Date(entry.expiresAt).getTime() >= Date.now() && entry.status !== 'discarded') continue;
-    const run = await cancelImport(entry.id);
-    if (!['cancelled', 'completed'].includes(run.state)) continue;
-    await storage.exclusive(await checkedProjectDir(entry.id), async () => {
-      // Keep the lease directory while held; remove it after the owner releases.
-      for (const name of await fs.readdir(projectDir(entry.id))) if (name !== '.mana') await fs.rm(path.join(projectDir(entry.id), name), { recursive: true, force: true });
-    });
-    await fs.rm(projectDir(entry.id), { recursive: true, force: true }); deleted.push(entry.id);
+  let deleted = 0, failure;
+  for (const entry of registry.projects.filter(expired)) {
+    try { if (await cleanupOne(entry, cancelImport)) deleted++; }
+    catch (error) { failure ??= error; }
   }
-  await storage.exclusive(paths().root, async () => { const current = await _readRegistry(); current.projects = current.projects.filter((p) => !deleted.includes(p.id)); await _writeRegistry(current); });
-  return { deleted: deleted.length };
+  if (failure) throw failure;
+  return { deleted };
 }
 
 const reviewFolder = path.join('.mana', 'reviews');

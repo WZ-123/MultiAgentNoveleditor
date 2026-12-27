@@ -175,6 +175,94 @@ async function run() {
       assert.equal(closed.sourceRoot, source);
       assert.equal(closed.state, 'cancelled');
     });
+    await check('staging cleanup preserves uncertain ownership and rechecks after authoritative cancellation', async () => {
+      const prior = process.env.MANA_USER_DATA_ROOT;
+      process.env.MANA_USER_DATA_ROOT = path.join(temp, 'cleanup');
+      try {
+        const root = path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging');
+        const registry = path.join(root, 'staging-registry.json');
+        const readRegistry = async () => JSON.parse(await fs.readFile(registry));
+        const cases = new Map();
+        const names = ['missing', 'no-meta', 'foreign', 'duplicate', 'invalid-date', 'renewed', 'replaced', 'attachment', 'wrong-run', 'linked', 'registered', 'current', 'valid'];
+        for (const name of names) {
+          const { importId } = await staging.createStagingProject({ chapters: [{ content: name }] });
+          cases.set(importId, name);
+        }
+        const db = await readRegistry();
+        for (const row of [...db.projects]) {
+          const name = cases.get(row.id), dir = path.join(root, row.id), file = path.join(dir, 'novel.json');
+          if (name === 'current') continue;
+          const meta = JSON.parse(await fs.readFile(file));
+          if (name === 'duplicate') db.projects.push({ ...row });
+          row.importedAt = meta.importMeta.importedAt = new Date(0).toISOString();
+          row.expiresAt = meta.importMeta.expiresAt = name === 'invalid-date' ? 'oops' : new Date(1000).toISOString();
+          if (name === 'foreign') meta.id = 'different-id';
+          await fs.writeFile(file, JSON.stringify(meta));
+          if (name === 'attachment') await fs.writeFile(path.join(dir, 'private.md'), '作者另存稿');
+          if (name === 'linked') await fs.link(file, path.join(temp, 'linked-meta'));
+          if (name === 'registered') await novels.importExistingNovel(dir);
+          if (name === 'no-meta') await fs.unlink(file);
+          if (name === 'missing') await fs.rm(dir, { recursive: true });
+        }
+        await fs.writeFile(registry, JSON.stringify(db));
+        const called = [];
+        const result = await storage.cleanupExpiredProjects(async id => {
+          const name = cases.get(id);
+          called.push(name);
+          if (name === 'renewed') {
+            const current = await readRegistry();
+            current.projects.find(p => p.id === id).expiresAt = new Date(Date.now() + 60000).toISOString();
+            await fs.writeFile(registry, JSON.stringify(current));
+          }
+          if (name === 'replaced') {
+            const dir = path.join(root, id);
+            await fs.rename(dir, dir + '-old');
+            await fs.cp(dir + '-old', dir, { recursive: true });
+          }
+          return { state: 'cancelled', importId: name === 'wrong-run' ? 'other' : id };
+        });
+        assert.equal(result.deleted, 1);
+        const remaining = (await readRegistry()).projects;
+        assert.equal(remaining.length, db.projects.length - 1);
+        for (const [id, name] of cases) {
+          assert.equal(remaining.some(p => p.id === id), name !== 'valid', name);
+          const chapter = path.join(root, id, 'chapters/chapter-001.md');
+          if (['missing', 'valid'].includes(name)) await assert.rejects(fs.stat(path.join(root, id)), { code: 'ENOENT' });
+          else assert.equal(await fs.readFile(chapter, 'utf8'), name);
+        }
+        for (const name of ['foreign', 'duplicate', 'invalid-date', 'no-meta', 'registered', 'current']) assert.ok(!called.includes(name), name);
+      } finally { process.env.MANA_USER_DATA_ROOT = prior; }
+    });
+    await check('staging cleanup retains a failed cancellation, removes confirmed discards and is repeatable', async () => {
+      const prior = process.env.MANA_USER_DATA_ROOT;
+      process.env.MANA_USER_DATA_ROOT = path.join(temp, 'cleanup-discard');
+      try {
+        const { importId } = await staging.createStagingProject({ chapters: [{ content: '旧书' }] });
+        await staging.discardStagingProject(importId);
+        await assert.rejects(storage.cleanupExpiredProjects(async () => { throw new Error('cancel failed'); }), /cancel failed/);
+        assert.equal((await staging.getStagingProject(importId)).chapters[0].content, '旧书');
+        assert.deepEqual(await staging.cleanupExpiredProjects(), { deleted: 1 });
+        assert.equal(await staging.getStagingProject(importId), null);
+        assert.deepEqual(await staging.cleanupExpiredProjects(), { deleted: 0 });
+      } finally { process.env.MANA_USER_DATA_ROOT = prior; }
+    });
+    await check('staging cleanup only owns analyzed cards matching a committed receipt', async () => {
+      const prior = process.env.MANA_USER_DATA_ROOT;
+      process.env.MANA_USER_DATA_ROOT = path.join(temp, 'cleanup-reviewed');
+      try {
+        for (const modified of [true, false]) {
+          const { run } = await ready(path.join(temp, 'discard-' + modified));
+          const root = path.join(process.env.MANA_USER_DATA_ROOT, 'import-staging', run.importId);
+          const changes = [{ ...await plans.snapshot(root, 'characters/test.json'), after: '{"id":"test","name":"甲"}' }];
+          const review = await reviews.create(root, { kind: 'analysis', fields: [], plan: { changes } });
+          await reviews.finish(root, review.id, true);
+          await staging.discardStagingProject(run.importId);
+          if (modified) await fs.writeFile(path.join(root, 'characters/test.json'), '{"name":"作者新增"}');
+          assert.equal((await staging.cleanupExpiredProjects()).deleted, modified ? 0 : 1);
+          if (modified) assert.equal((await staging.getStagingProject(run.importId)).characters[0].name, '作者新增');
+        }
+      } finally { process.env.MANA_USER_DATA_ROOT = prior; }
+    });
     await check('nested storage scopes keep their own journal when addressed through a parent path alias', async () => {
       const storage = require('../src/main/store/projectTransactions');
       const real = path.join(temp, 'real-parent'), alias = path.join(temp, 'alias-parent');
