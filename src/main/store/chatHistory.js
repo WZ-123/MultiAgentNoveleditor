@@ -280,38 +280,6 @@ async function setExecutionMode(threadId, novelId, executionMode) {
   });
 }
 
-async function updateRoleplayWorkflow(threadId, workflow) {
-  const snapshot = workflow && typeof workflow === 'object'
-    ? strictCloneJson(workflow)
-    : null;
-  return enqueueThreadMutation(threadId, async () => {
-    const thread = await getThread(threadId);
-    if (!thread) return null;
-    thread.pendingRoleplayWorkflow = snapshot;
-    thread.updatedAt = new Date().toISOString();
-    await writeJson(threadPath(threadId), thread);
-    await updateIndexEntry(thread);
-    _emitChange({ type: 'workflow', threadId, thread });
-    return thread;
-  });
-}
-
-async function updateChapterTransaction(threadId, transaction) {
-  const snapshot = transaction && typeof transaction === 'object'
-    ? strictCloneJson(transaction)
-    : null;
-  return enqueueThreadMutation(threadId, async () => {
-    const thread = await getThread(threadId);
-    if (!thread) return null;
-    thread.pendingChapterTransaction = snapshot;
-    thread.updatedAt = new Date().toISOString();
-    await writeJson(threadPath(threadId), thread);
-    await updateIndexEntry(thread);
-    _emitChange({ type: 'chapter-transaction', threadId, thread });
-    return thread;
-  });
-}
-
 // ---------- message operations (DAG) ----------
 
 function createMessage({ role, text, parentId, toolCalls, codexTurnId }) {
@@ -744,8 +712,6 @@ module.exports = {
   getBranch,
   updateThreadNovelId,
   updateCodexBinding,
-  updateRoleplayWorkflow,
-  updateChapterTransaction,
   createMessage,
   getStorageStats,
   enforceQuota,
