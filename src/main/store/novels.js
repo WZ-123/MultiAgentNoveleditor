@@ -10,6 +10,7 @@
 const path = require('node:path');
 const fs = require('node:fs').promises;
 const { paths, novelPaths, ensureNovelLayout, generateId } = require('./paths');
+const { createChapterNaming, resolveChapterNaming } = require('../../domain/chapterNaming.mjs');
 const { readJson, writeJson } = require('./jsonStore');
 
 const SCHEMA_VERSION = 1;
@@ -239,9 +240,6 @@ async function pathsFor(id) {
   return novelPaths(entry.dir);
 }
 
-/** 默认章节命名规则 */
-const DEFAULT_NAMING = { rule: '第{n}章', separator: '：' };
-
 /**
  * @param {string} id
  * @returns {Promise<{rule: string, separator: string}>}
@@ -250,11 +248,7 @@ async function getChapterNamingRule(id) {
   const reg = await loadRegistry();
   const resolved = await resolveRegisteredNovel(reg, id);
   if (!resolved) throw new Error(`novel not found: ${id}`);
-  const cfg = resolved.meta.chapterNaming;
-  if (cfg && typeof cfg === 'object' && typeof cfg.rule === 'string') {
-    return { rule: cfg.rule, separator: cfg.separator || DEFAULT_NAMING.separator };
-  }
-  return { ...DEFAULT_NAMING };
+  return resolveChapterNaming(resolved.meta.chapterNaming);
 }
 
 /**
@@ -264,7 +258,7 @@ async function getChapterNamingRule(id) {
  * @returns {Promise<{rule: string, separator: string}>}
  */
 async function setChapterNamingRule(id, rule, separator) {
-  const cfg = { rule, separator: separator || DEFAULT_NAMING.separator };
+  const cfg = createChapterNaming(rule, separator);
   await saveNovelMeta(id, { chapterNaming: cfg });
   return cfg;
 }

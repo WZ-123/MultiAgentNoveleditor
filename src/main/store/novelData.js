@@ -10,6 +10,7 @@ const fs = require('node:fs').promises;
 const { assertEntityId, entityFileName, safeEntityPath, assertContainedFile } = require('./entityIdentity');
 const fastGlob = require('fast-glob');
 const { novelPaths, ensureNovelLayout, generateId, outlineVolumePath, outlineSectionPath, outlineChapterPath, outlineVolumeDir, outlineSectionDir } = require('./paths');
+const { computeChapterDisplayName, resolveDirectoryChapterNaming, toChineseNum } = require('../../domain/chapterNaming.mjs');
 const { CHARACTER_MEMORY_CATEGORIES, emptyCharacterMemory } = require('../../domain/characterMemory.mjs');
 const { parseFrontmatter, serializeFrontmatter, computeNextInsertName } = require('./frontmatter');
 const { readJson, writeJson, listJsonFiles, deleteFile, appendJsonl, readJsonl } = require('./jsonStore');
@@ -2582,53 +2583,14 @@ async function applyWorldPatch(novelDir, patch = {}) {
 
 // ---------------- 章节命名规则 ----------------
 
-const CN_NUMS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
-
-/**
- * 数字转中文数字（支持 1~99）
- * @param {number} n
- * @returns {string}
- */
-function toChineseNum(n) {
-  if (n <= 10) return CN_NUMS[n];
-  if (n < 20) return '十' + (n % 10 > 0 ? CN_NUMS[n % 10] : '');
-  const tens = Math.floor(n / 10);
-  const rem = n % 10;
-  return CN_NUMS[tens] + '十' + (rem > 0 ? CN_NUMS[rem] : '');
+async function readChapterNaming(novelDir) {
+  const meta = await readJson(novelPaths(novelDir).novelMeta, null);
+  return resolveDirectoryChapterNaming(meta?.chapterNaming);
 }
 
-/**
- * 根据命名规则和序号、标题计算章节显示名。
- * @param {string} rule - 如 "第{n}章"、"Chapter {n}"、"第{cn}章"
- * @param {number} seq - 序号（从1开始）
- * @param {string} [separator] - 分隔符，默认 "："
- * @param {string} [title] - 章节标题
- * @returns {string}
- */
-function computeChapterDisplayName(rule, seq, separator, title) {
-  const sep = separator || '：';
-  let name = rule
-    .replace(/\{cn\}/g, toChineseNum(seq))
-    .replace(/\{n\}/g, String(seq));
-  if (title) name += sep + title;
-  return name;
-}
-
-/**
- * 读取章节命名配置并按 seq 计算显示名。
- * 用于接入 novel.json 中的 per-novel 配置。
- * @param {string} novelDir
- * @param {number} seq - 序号
- * @param {string} [title] - 标题
- * @returns {Promise<string>}
- */
 async function computeDisplayNameForNovel(novelDir, seq, title) {
-  const np = novelPaths(novelDir);
-  const meta = await readJson(np.novelMeta, null);
-  const cfg = meta?.chapterNaming;
-  const rule = (cfg && cfg.rule) ? cfg.rule : '第{n}章';
-  const sep = (cfg && cfg.separator) ? cfg.separator : '：';
-  return computeChapterDisplayName(rule, seq, sep, title);
+  const { rule, separator } = await readChapterNaming(novelDir);
+  return computeChapterDisplayName(rule, seq, separator, title);
 }
 
 /**
@@ -2639,11 +2601,7 @@ async function computeDisplayNameForNovel(novelDir, seq, title) {
 async function listChaptersWithDisplay(novelDir) {
   const chapters = await listChapters(novelDir);
   if (chapters.length === 0) return chapters;
-  const np = novelPaths(novelDir);
-  const meta = await readJson(np.novelMeta, null);
-  const cfg = meta?.chapterNaming;
-  const rule = (cfg && cfg.rule) ? cfg.rule : '第{n}章';
-  const sep = (cfg && cfg.separator) ? cfg.separator : '：';
+  const { rule, separator } = await readChapterNaming(novelDir);
 
   return chapters.map((ch, idx) => {
     const seq = idx + 1;
@@ -2656,7 +2614,7 @@ async function listChaptersWithDisplay(novelDir) {
     } catch {}
     return {
       ...ch,
-      displayName: computeChapterDisplayName(rule, seq, sep, title),
+      displayName: computeChapterDisplayName(rule, seq, separator, title),
     };
   });
 }
@@ -2686,7 +2644,7 @@ module.exports = {
   resolveOutlineMasterPath, writeOutlineMaster, readOutlineMaster, readOutlineVolume, readOutlineSection, readOutlineChapter,
   listOutlineHierarchy, readOutline,
   // chapter naming
-  computeChapterDisplayName, computeDisplayNameForNovel, toChineseNum,
+  computeChapterDisplayName, computeDisplayNameForNovel, readChapterNaming, toChineseNum,
   listChaptersWithDisplay,
   // world
   readWorld, writeWorld, applyWorldPatch, readWorldMeta,
