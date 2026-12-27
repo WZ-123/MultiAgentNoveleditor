@@ -30,6 +30,11 @@ async function realMerge(received) {
   await write(dir, 'assets/items/key_one.json', { id: 'key:one', name: '钥匙' });
   await write(dir, 'assets/assets.json', { assets: [{ id: 'key:one' }], storage: 'items' });
   const session = await merge.createMergeSession(dir, target.id, target.dir);
+  const [a, b] = session.items.filter(item => item.type === 'character');
+  a.identityCandidates[0].card.name = '仅供展示';
+  a.identityBaselines['characters/old.json'].before = '仅供展示';
+  assert.equal(b.identityCandidates[0].card.name, '旧名');
+  assert.equal(JSON.parse(b.identityBaselines['characters/old.json'].before).name, '旧名');
   for (const item of session.items) await merge.resolveConflict(session.sessionId, item.id, 'left');
   received.length = 0;
   const receipt = await merge.finalizeMerge(session.sessionId);

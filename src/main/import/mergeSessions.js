@@ -4,9 +4,10 @@ const path = require('node:path');
 const fs = require('node:fs');
 const fsp = fs.promises;
 const crypto = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { paths } = require('../store/paths');
 const { assertEntityId, assignEntityIds, characterFileName, listCharacterFiles, readProjectText, assertContainedFile } = require('../store/entityIdentity');
-const { snapshot, read, commitPlan, conflict } = require('./resourcePlan');
+const { snapshot, read, commitPlan, conflict, digest } = require('./resourcePlan');
 const storage = require('../store/projectTransactions');
 const data = require('../store/novelData');
 const { identityError } = require('../store/resourceIdentity');
@@ -27,6 +28,35 @@ function getMergeSession(id) {
     if (session.id !== id || !Array.isArray(session.items) || !session.novelId || !session.stagingId) throw Object.assign(new Error('合并材料身份损坏'), { code: 'recovery_required', retryable: true });
     return session;
   } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+}
+
+// V2 sessions may expose different choices on every item. Keep their exact
+// scope. New materials store each offered source once, independent of choices.
+function sessionView(session, { sharedCharacters = false } = {}) {
+  if (!session || session.schemaVersion !== 3) return session;
+  const { characterSources, ...view } = session;
+  const candidates = characterSources.map(({ id, name, baseline }) => ({
+    id, name, relative: baseline.relative, card: JSON.parse(baseline.before),
+  }));
+  const baselines = !sharedCharacters && Object.fromEntries(characterSources.map(({ baseline }) => [baseline.relative, baseline]));
+  view.items = session.items.map(item => {
+    if (item.type !== 'character') return item;
+    const { independentBaseline, ...entry } = item;
+    if (sharedCharacters) return entry;
+    // Legacy callers can edit their own copies without affecting other items.
+    // Keep unopened items linear, including when only a single decision is read.
+    let choices, snapshots;
+    return {
+      ...entry,
+      get identityCandidates() { return choices ??= structuredClone(candidates); },
+      set identityCandidates(value) { choices = value; },
+      get identityBaselines() { return snapshots ??= structuredClone({ ...baselines, [independentBaseline.relative]: independentBaseline }); },
+      set identityBaselines(value) { snapshots = value; },
+    };
+  });
+  if (sharedCharacters) view.identityCandidates = candidates;
+  else view.schemaVersion = 2;
+  return view;
 }
 
 function mustGet(id) {
@@ -96,7 +126,7 @@ async function buildMergeSession(stagingDir, novelId, novelDir) {
     }
     return null;
   });
-  if (existing) return { sessionId: existing.id, items: existing.items, summary: summaryFor(existing) };
+  if (existing) return { session: existing, created: false };
 
   const items = [];
   const sourceSnapshots = [];
@@ -146,20 +176,15 @@ async function buildMergeSession(stagingDir, novelId, novelDir) {
     imported.push(JSON.parse(await readProjectText(stagingDir, path.join(stagingDir, 'characters', file))));
   }
   const sources = imported.length ? await data.listCharacterSources(novelDir) : new Map();
-  const targets = new Map();
-  const identityBaselines = {};
-  for (const [id, { character, baseline }] of sources) {
-    targets.set(id, { id, name: character.name, relative: baseline.relative, card: JSON.parse(baseline.before) });
-    identityBaselines[baseline.relative] = baseline;
-  }
-  const identityCandidates = [...targets.values()].sort((a, b) => a.relative < b.relative ? -1 : 1);
+  const characterSources = Array.from(sources, ([id, { character, baseline }]) => ({ id, name: character.name, baseline }));
+  characterSources.sort((a, b) => a.baseline.relative < b.baseline.relative ? -1 : 1);
   for (const card of assignEntityIds(imported, 'character')) {
-    const old = targets.get(card.id);
+    const old = sources.get(card.id)?.baseline;
     const relative = old?.relative || 'characters/' + characterFileName(card.id);
-    const candidate = { schemaVersion: 1, ...(chapterScan ? preserveScanData(old?.card, card) : card), id: card.id };
+    const candidate = { schemaVersion: 1, ...(chapterScan ? preserveScanData(old && JSON.parse(old.before), card) : card), id: card.id };
     await add(relative, JSON.stringify(candidate, null, 2), 'character', card.name, { characterId: card.id, importedCard: card, identityTarget: old ? card.id : null,
-      identityCandidates, independentCharacterId: old ? `${card.id}-import-${crypto.randomUUID()}` : card.id,
-      defaultRelative: relative, defaultCharacterId: card.id }, sources.get(card.id)?.baseline);
+      independentCharacterId: old ? `${card.id}-import-${crypto.randomUUID()}` : card.id,
+      defaultRelative: relative, defaultCharacterId: card.id }, old);
   }
   // Every persisted import resource is reviewed. Place objects are reviewed as a
   // complete JSON collection so IDs, extra fields and additions survive decisions.
@@ -189,15 +214,37 @@ async function buildMergeSession(stagingDir, novelId, novelDir) {
   }
   for (const item of items.filter((entry) => entry.type === 'character')) {
     const independentRelative = 'characters/' + characterFileName(item.independentCharacterId);
-    const independent = independentRelative === item.relative
-      ? { before: item.before, beforeHash: item.beforeHash }
+    item.independentBaseline = independentRelative === item.relative
+      ? { relative: independentRelative, before: item.before, beforeHash: item.beforeHash }
       : await snapshot(novelDir, independentRelative);
-    item.identityBaselines = { ...identityBaselines, [independentRelative]: independent };
   }
-  const session = { id: `merge-${crypto.randomUUID()}`, schemaVersion: 2, chapterScan: !!chapterScan, sourceDependencies, sourceSnapshots, stagingDir: path.resolve(stagingDir), stagingId: path.basename(stagingDir),
+  const session = { id: `merge-${crypto.randomUUID()}`, schemaVersion: 3, characterSources, chapterScan: !!chapterScan, sourceDependencies, sourceSnapshots, stagingDir: path.resolve(stagingDir), stagingId: path.basename(stagingDir),
     novelId, novelDir: path.resolve(novelDir), items, createdAt: new Date().toISOString() };
-  return session;
+  return { session, created: true };
 }
+// Match only an original offer. Never rebase a choice onto current file bytes.
+function reviewedCharacterTarget(session, item, id) {
+  const shared = session.schemaVersion === 3;
+  const offered = shared ? session.characterSources : item.identityCandidates || [];
+  const matches = id === null ? [] : offered.filter(c => c.id === id);
+  if (matches.length > 1) throw new Error('ambiguous identity target');
+  const target = matches[0];
+  if (id !== null && !target) throw new Error('identity target was not offered for review');
+  const relative = id === null ? 'characters/' + characterFileName(item.independentCharacterId)
+    : shared ? target.baseline.relative : target.relative;
+  let baseline;
+  if (shared) baseline = target ? target.baseline : item.independentBaseline;
+  else if (item.identityBaselines) baseline = item.identityBaselines[relative];
+  else if (item.relative === relative) baseline = item;
+  if (!baseline || (baseline.relative && baseline.relative !== relative) || digest(baseline.before) !== baseline.beforeHash) throw new Error('identity target lacks reviewed baseline');
+  if (!target && baseline.before !== null) throw identityError('独立角色文件已被占用：' + relative, 'resource_name_conflict');
+  const original = baseline.before === null ? null : JSON.parse(baseline.before);
+  if (target && (data.normalizeCharacter(original, { stored: true })?.id !== id || (!shared && !isDeepStrictEqual(original, target.card)))) {
+    throw new Error('identity target does not match reviewed baseline');
+  }
+  return { target, relative, baseline, original };
+}
+
 async function resolveConflict(id, itemId, decision, { resolvedContent, userNote, matchCharacterId } = {}) {
   const session = mustGet(id); editable(session);
   const item = session.items.find((item) => item.id === itemId);
@@ -205,17 +252,10 @@ async function resolveConflict(id, itemId, decision, { resolvedContent, userNote
   if (!['left', 'right', 'edited', 'ai_merged', 'disputed'].includes(decision)) throw new Error('invalid merge decision');
   if (['edited', 'ai_merged'].includes(decision) && typeof resolvedContent !== 'string') throw new Error('resolved content required');
   if (item.type === 'character' && matchCharacterId !== undefined) {
-    const target = matchCharacterId === null ? null : item.identityCandidates?.find((c) => c.id === matchCharacterId);
-    if (matchCharacterId !== null && !target) throw new Error('identity target was not offered for review');
-    const relative = target?.relative || `characters/${characterFileName(item.independentCharacterId)}`;
+    const { target, relative, baseline, original } = reviewedCharacterTarget(session, item, matchCharacterId);
     if (session.items.some((other) => other.id !== item.id && other.relative.normalize('NFKC').toLowerCase() === relative.normalize('NFKC').toLowerCase())) throw new Error('multiple imported characters map to one reviewed target');
-    // The target keeps its original review baseline; never adopt edits made since preparation.
-    item.identityBaselines ||= { [item.relative]: { before: item.before, beforeHash: item.beforeHash } };
-    const baseline = item.identityBaselines[relative];
-    if (!baseline) throw new Error('identity target lacks reviewed baseline');
-    if (!target && baseline.before !== null) throw identityError('独立角色文件已被占用：' + relative, 'resource_name_conflict');
-    Object.assign(item, baseline, { relative, characterId: target?.id || item.independentCharacterId, identityTarget: target?.id || null });
-    item.leftContent = JSON.stringify({ schemaVersion: 1, ...(session.chapterScan ? preserveScanData(target?.card, item.importedCard) : item.importedCard), id: item.characterId }, null, 2);
+    Object.assign(item, { before: baseline.before, beforeHash: baseline.beforeHash, relative, characterId: target?.id || item.independentCharacterId, identityTarget: target?.id || null });
+    item.leftContent = JSON.stringify({ schemaVersion: 1, ...(session.chapterScan ? preserveScanData(original, item.importedCard) : item.importedCard), id: item.characterId }, null, 2);
     item.rightContent = item.before || '';
     if (resolvedContent) {
       const edited = JSON.parse(resolvedContent); edited.id = item.characterId; resolvedContent = JSON.stringify(edited, null, 2);
@@ -329,13 +369,13 @@ async function commitMerge(id, authority) {
   }
 }
 
-async function prepareSession(stagingDir, novelId, novelDir) {
+async function prepareSession(stagingDir, novelId, novelDir, options) {
   const lock = path.join(paths().root, 'import-merge-executions', 'prepare-' + storage.hash(`${path.resolve(stagingDir)}:${novelId}`));
   return storage.exclusive(lock, async () => {
-    const session = await storage.transaction(stagingDir, () => storage.transaction(novelDir, () => buildMergeSession(stagingDir, novelId, novelDir)));
-    if (session.sessionId) return session;
-    await save(session);
-    return { sessionId: session.id, items: session.items, summary: summaryFor(session) };
+    const { session, created } = await storage.transaction(stagingDir, () => storage.transaction(novelDir, () => buildMergeSession(stagingDir, novelId, novelDir)));
+    if (created) await save(session);
+    const { items, identityCandidates } = sessionView(session, options);
+    return { sessionId: session.id, items, summary: summaryFor(session), ...(identityCandidates ? { identityCandidates } : {}) };
   });
 }
 async function executeMerge(id, authority) {
@@ -365,7 +405,7 @@ async function legacyDecision(importId) {
   return decisions[0] || null;
 }
 module.exports = {
-  getMergeSession: id => storage.exclusive(materialRoot(), () => getMergeSession(id)),
+  getMergeSession: (id, options) => storage.exclusive(materialRoot(), () => sessionView(getMergeSession(id), options)),
   getMergeSummary: id => storage.exclusive(materialRoot(), () => getMergeSummary(id)),
   materialRoot,
   saveMaterial: save,
