@@ -6,7 +6,7 @@ const { EventEmitter, getEventListeners } = require('node:events');
 const { PassThrough } = require('node:stream');
 const https = require('node:https');
 const { networkFetch, networkFetchJson, hasProxyConfigured } = require('../src/main/import/networkFetch');
-const { fetchWebPage } = require('../src/main/import/searchEngine');
+const { fetchWebPage, SOURCES } = require('../src/main/import/searchEngine');
 
 const { createResearchTools } = require('../src/main/import/nativeResearchTools');
 
@@ -94,4 +94,69 @@ test('without proxy the page reader uses native fetch with a timeout', async t =
   assert.equal((await fetchWebPage(url)).text, '正文');
   assert.ok(direct.mock.calls[0].arguments[1].signal instanceof AbortSignal);
   assert.equal(request.mock.callCount(), 0);
+});
+
+test('a proxy request with a caller signal still obeys its timeout', async t => {
+  const { req } = setup(t);
+  const timer = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', () => timer.signal);
+  const controller = new AbortController();
+  const pending = networkFetch(url, { timeout: 30, signal: controller.signal });
+  timer.abort();
+  const destroyed = req.destroy.mock.callCount();
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.equal(destroyed, 1);
+});
+
+test('a per-attempt timeout can retry with a fresh deadline and the same caller', async t => {
+  setup(t, false);
+  const controller = new AbortController();
+  const deadlines = [new AbortController(), new AbortController()];
+  let attempt = 0;
+  t.mock.method(AbortSignal, 'timeout', () => deadlines[attempt].signal);
+  const direct = t.mock.method(globalThis, 'fetch', async (_, { signal }) => {
+    if (attempt++ === 0) deadlines[0].abort(new DOMException('Timeout', 'TimeoutError'));
+    signal.throwIfAborted();
+    return new Response('{"ok":true}');
+  });
+  const result = await networkFetchJson(url, { signal: controller.signal, timeout: 20, retries: 1 });
+  assert.deepEqual(result, { ok: true });
+  assert.equal(direct.mock.callCount(), 2);
+  assert.equal(controller.signal.aborted, false);
+});
+
+for (const when of ['before request', 'during request', 'during retry delay']) {
+  test('caller cancellation stops retries immediately ' + when, async t => {
+    setup(t, false);
+    const controller = new AbortController();
+    const direct = t.mock.method(globalThis, 'fetch', async (_, { signal }) => {
+      if (when === 'during request') controller.abort();
+      signal.throwIfAborted();
+      throw new Error('temporary failure');
+    });
+    if (when === 'before request') controller.abort();
+    const outcome = networkFetchJson(url, { signal: controller.signal, retries: 1 }).catch(err => err);
+    if (when === 'during retry delay') {
+      await new Promise(resolve => setImmediate(resolve));
+      controller.abort();
+    }
+    const immediate = await Promise.race([outcome, new Promise(resolve => setImmediate(resolve, null))]);
+    await outcome;
+    assert.equal(immediate?.name, 'AbortError');
+    assert.equal(direct.mock.callCount(), when === 'before request' ? 0 : 1);
+    assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+  });
+}
+
+test('Bing and page reads each keep one deadline and propagate caller cancellation', async t => {
+  setup(t, false);
+  const controller = new AbortController();
+  const timeout = t.mock.method(AbortSignal, 'timeout');
+  const direct = t.mock.method(globalThis, 'fetch', async () => new Response('正文'));
+  await SOURCES.bing.search('词条', 'zh', { abortSignal: controller.signal });
+  await fetchWebPage(url, { abortSignal: controller.signal });
+  assert.deepEqual(timeout.mock.calls.map(call => call.arguments[0]), [10000, 15000]);
+  controller.abort();
+  assert.deepEqual(direct.mock.calls.map(call => call.arguments[1].signal.aborted), [true, true]);
 });

@@ -5,6 +5,7 @@
  * Reads HTTPS_PROXY / HTTP_PROXY / ALL_PROXY in that order, including lowercase variants.
  */
 
+const { setTimeout: delay } = require('node:timers/promises');
 const http = require('http');
 const https = require('https');
 const { HttpsProxyAgent } = require('https-proxy-agent');
@@ -93,7 +94,10 @@ function _requestWithAgent(url, options, agent) {
 async function networkFetch(url, options = {}) {
   const proxy = _getProxyUrl();
   const { timeout, ...rest } = options;
-  if (timeout && !rest.signal) rest.signal = AbortSignal.timeout(timeout);
+  if (timeout) {
+    const deadline = AbortSignal.timeout(timeout);
+    rest.signal = rest.signal ? AbortSignal.any([rest.signal, deadline]) : deadline;
+  }
 
   if (!proxy) {
     return fetch(url, rest);
@@ -106,14 +110,18 @@ async function networkFetch(url, options = {}) {
  * Fetch with retries (for Wikipedia etc.).
  */
 async function networkFetchWithRetry(url, options = {}, retries = 2) {
+  // Only caller cancellation stops retries. Each attempt gets its own deadline.
+  const signal = options.signal ?? undefined;
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
+    signal?.throwIfAborted();
     try {
       return await networkFetch(url, options);
     } catch (err) {
+      if (signal?.aborted) throw err;
       lastErr = err;
       if (attempt < retries) {
-        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        await delay(400 * (attempt + 1), undefined, { signal });
       }
     }
   }
