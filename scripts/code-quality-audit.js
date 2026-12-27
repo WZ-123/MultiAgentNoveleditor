@@ -16,6 +16,12 @@ function binding(source, identifier) {
   }
 }
 
+function requiredModule(source, call) {
+  if (call?.type === 'CallExpression' && call.callee.type === 'Identifier' && call.callee.name === 'require'
+    && call.arguments.length === 1 && typeof call.arguments[0].value === 'string'
+    && !binding(source, call.callee)?.defs.length) return call.arguments[0].value;
+}
+
 function isCommonJsImport(source, def) {
   if (source.ast.sourceType !== 'commonjs' || def.type !== 'Variable' || def.parent.kind !== 'const') return false;
   const { id, init } = def.node;
@@ -24,9 +30,7 @@ function isCommonJsImport(source, def) {
     && id.properties.every(property => property.type === 'Property' && property.value.type === 'Identifier'))) return false;
   let call = init;
   while (call?.type === 'MemberExpression' && !call.computed) call = call.object;
-  return call?.type === 'CallExpression' && call.callee.type === 'Identifier' && call.callee.name === 'require'
-    && call.arguments.length === 1 && typeof call.arguments[0].value === 'string'
-    && !binding(source, call.callee)?.defs.length;
+  return requiredModule(source, call) !== undefined;
 }
 
 function reactHook(source, callee) {
@@ -59,6 +63,61 @@ function hookDuringInitialization(source, reference, variable) {
   }
   return hook;
 }
+
+// Match the sender's actual binding. Merely looking up one window or counting
+// renderers is not a broadcast.
+function broadcastCollection(source, sender) {
+  if (sender.type !== 'Identifier') return;
+  const def = binding(source, sender)?.defs[0];
+  if (def?.type === 'Variable' && def.node.id === def.name && def.parent.parent.type === 'ForOfStatement') {
+    return def.parent.parent.right;
+  }
+  if (def?.type !== 'Parameter' || def.node.params[0] !== def.name) return;
+  const call = def.node.parent;
+  if (call.type === 'CallExpression' && call.arguments[0] === def.node && call.callee.type === 'MemberExpression'
+      && !call.callee.computed && ['forEach', 'map'].includes(call.callee.property.name)) return call.callee.object;
+}
+
+// Follow immutable aliases back to Electron. Ignore mutable or unknown sources.
+function electronApi(source, node, seen = new Set()) {
+  if (!node || seen.has(node)) return;
+  seen.add(node);
+  if (node.type === 'ChainExpression') return electronApi(source, node.expression, seen);
+  if (node.type === 'LogicalExpression' && ['||', '??'].includes(node.operator)
+      && node.right.type === 'ArrayExpression' && !node.right.elements.length) return electronApi(source, node.left, seen);
+  if (node.type === 'MemberExpression' && !node.computed) {
+    const owner = electronApi(source, node.object, seen);
+    return owner && owner + '.' + node.property.name;
+  }
+  const electron = ['electron', 'electron/main'];
+  if (node.type === 'CallExpression') {
+    if (electron.includes(requiredModule(source, node))) return 'electron';
+    if (electronApi(source, node.callee, seen) === 'electron.webContents.getAllWebContents') return 'windows';
+  }
+  if (node.type !== 'Identifier') return;
+  const def = binding(source, node)?.defs[0];
+  if (def?.type === 'ImportBinding' && electron.includes(def.parent.source.value)) {
+    return def.node.type === 'ImportSpecifier' ? 'electron.' + def.node.imported.name : 'electron';
+  }
+  if (def?.type !== 'Variable' || def.parent.kind !== 'const') return;
+  const init = electronApi(source, def.node.init, seen);
+  if (!init || def.node.id === def.name) return init;
+  const prop = def.name.parent;
+  if (prop.type === 'Property' && !prop.computed && prop.parent === def.node.id) return init + '.' + prop.key.name;
+}
+
+const broadcastRule = {
+  meta: { messages: { DIRECT_BROADCAST: 'Send public events through src/main/events/clientEvents.js' } },
+  create(context) {
+    const source = context.sourceCode;
+    return {
+      'CallExpression[callee.type="MemberExpression"][callee.computed=false][callee.property.name="send"]'(node) {
+        const collection = broadcastCollection(source, node.callee.object);
+        if (electronApi(source, collection) === 'windows') context.report({ node, messageId: 'DIRECT_BROADCAST' });
+      },
+    };
+  },
+};
 
 const bindingRule = {
   meta: { messages: {
@@ -99,15 +158,16 @@ const bindingRule = {
 };
 
 const linter = new Linter();
-function auditSource(content, { allowTopLevelReturn = false } = {}) {
+function auditSource(content, { allowTopLevelReturn = false, file = '' } = {}) {
+  const eventProducer = /^src\/main\/(?:ipc|store|events)\//u.test(file) && file !== 'src/main/events/clientEvents.js';
   return linter.verify(content, {
     languageOptions: {
       ecmaVersion: 'latest',
       sourceType: allowTopLevelReturn ? 'commonjs' : 'module',
       parserOptions: { ecmaFeatures: { jsx: true } },
     },
-    plugins: { mana: { rules: { bindings: bindingRule } } },
-    rules: { 'mana/bindings': 'error' },
+    plugins: { mana: { rules: { bindings: bindingRule, broadcast: broadcastRule } } },
+    rules: { 'mana/bindings': 'error', 'mana/broadcast': eventProducer ? 'error' : 'off' },
   }, { allowInlineConfig: false }).map(message => ({ line: message.line, type: message.messageId || 'PARSE', message: message.message }));
 }
 
@@ -119,7 +179,7 @@ function auditTree(root = path.resolve(__dirname, '..')) {
     const outputFile = file.startsWith('src/') ? file.slice(4) : file;
     const allowTopLevelReturn = entries.includes(file) || file.endsWith('.cjs')
       || (file.startsWith('src/main/') && file.endsWith('.js'));
-    for (const issue of auditSource(content, { allowTopLevelReturn })) {
+    for (const issue of auditSource(content, { allowTopLevelReturn, file })) {
       issues.push({ file: outputFile, ...issue });
     }
   }
