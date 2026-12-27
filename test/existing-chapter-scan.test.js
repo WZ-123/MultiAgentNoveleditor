@@ -18,6 +18,7 @@ const plans = require('../src/main/import/resourcePlan');
   let count = 0;
   async function check(name, fn) { await fn(); count++; console.log('PASS', name); }
   try {
+    await checkScanSources(temp, check);
     const target = await novels.createNovel({ dir: path.join(temp, 'novel'), title: '已有小说' });
     await data.writeChapter(target.dir, 'chapter-001.md', '# 第一章\n旧章原文。');
     await data.writeChapter(target.dir, 'chapter-002.md', '# 第二章\n新章原文。');
@@ -202,3 +203,92 @@ const plans = require('../src/main/import/resourcePlan');
     console.log(`TEST_PASS existing-chapter-scan ${count}/${count}; no model calls`);
   } finally { await fs.rm(temp, { recursive: true, force: true }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
+
+async function checkScanSources(temp, check) {
+  const book = await novels.createNovel({ dir: path.join(temp, 'scan'), title: '扫描范围' });
+  const other = await novels.createNovel({ dir: path.join(temp, 'other'), title: '另一本书' });
+  const external = path.join(other.dir, 'chapters/chapter-001.md');
+  await fs.writeFile(external, '另一本书的原文');
+  const root = await fs.realpath(book.dir);
+  const file = relative => path.join(root, relative);
+  const name = 'chapter-第一章.md';
+  const original = Buffer.from('\uFEFF---\r\ntitle: 第一章\r\n---\r\n\r\n原文\uFFFD\r\n');
+  await fs.writeFile(file('chapters/' + name), original);
+  await fs.mkdir(file('sources'));
+  await fs.mkdir(file('outlines/volume-1'));
+  const selected = { chapterNames: [name] };
+  let starts = 0;
+  const scan = options => scanExistingChapters(book.id, options, { start({ parsed }) { starts++; return parsed; } });
+  async function refuses(code) {
+    const before = starts;
+    for (const options of [{}, selected]) await assert.rejects(scan(options), { code });
+    assert.equal(starts, before, 'unsafe sources must fail before starting analysis');
+  }
+  await check('full and selected scans reject linked or undecodable input before analysis', async () => {
+    for (const relative of ['chapters/' + name, 'world/lore.md', 'outlines/volume-1/outline.md', 'sources/analysis-hints.md', 'novel.json']) {
+      const target = file(relative);
+      const saved = await fs.readFile(target).catch(error => { if (error.code !== 'ENOENT') throw error; });
+      if (saved) await fs.unlink(target);
+      for (const link of [fs.link, fs.symlink]) {
+        await link(external, target);
+        await refuses('invalid_resource_name');
+        await fs.unlink(target);
+      }
+      await fs.writeFile(target, Buffer.from([0xff]));
+      await refuses('invalid_utf8');
+      if (saved) await fs.writeFile(target, saved);
+      else await fs.unlink(target);
+    }
+    assert.equal(await fs.readFile(external, 'utf8'), '另一本书的原文');
+  });
+  await check('directory aliases are rejected before enumerating chapters or recursive hints', async () => {
+    for (const relative of ['chapters', 'world', 'outlines/volume-1']) {
+      const dir = file(relative);
+      await fs.rename(dir, dir + '.saved');
+      await fs.symlink(path.dirname(external), dir);
+      const readdir = fs.readdir;
+      fs.readdir = async (target, ...args) => {
+        assert.notEqual(target, dir, 'must check the directory before listing it');
+        return readdir(target, ...args);
+      };
+      try { await refuses('invalid_resource_name'); }
+      finally {
+        fs.readdir = readdir;
+        await fs.unlink(dir);
+        await fs.rename(dir + '.saved', dir);
+      }
+    }
+  });
+  await check('scan checks project identity again inside the captured version', async () => {
+    const meta = file('novel.json');
+    const before = await fs.readFile(meta);
+    const read = fs.readFile;
+    let changed = false;
+    fs.readFile = async (target, ...args) => {
+      const bytes = await read(target, ...args);
+      if (target === meta && !changed) {
+        changed = true;
+        await fs.writeFile(meta, JSON.stringify({ id: other.id }));
+      }
+      return bytes;
+    };
+    try { await refuses('recovery_required'); }
+    finally { fs.readFile = read; await fs.writeFile(meta, before); }
+    assert.equal(changed, true);
+  });
+  await check('selected chapters keep raw bytes and order, excluding unrelated invalid sources', async () => {
+    const extra = 'chapter-002.md';
+    await fs.writeFile(file('chapters/' + extra), '另一章');
+    await fs.writeFile(file('chapters/chapter-bad.md'), Buffer.from([0xff]));
+    await fs.writeFile(file('world/unrelated.bin'), Buffer.from([0xff]));
+    await fs.writeFile(file('characters/private.memory.json'), Buffer.from([0xff]));
+    await fs.writeFile(file('characters/old.MEMORY.json'), JSON.stringify({ id: 'old.MEMORY', name: '旧版角色卡' }));
+    const parsed = await scan({ chapterNames: [name, extra, name] });
+    assert.deepEqual(parsed.chapters.map(ch => ch.content), [original.toString(), '另一章']);
+    const source = parsed.metadata.importMeta.existingChapterScan;
+    assert.deepEqual(source.chapterNames, [name, extra]);
+    assert.equal(source.sources[0].hash, contentHashExact(original));
+    assert.match(parsed.metadata.analysisHints, /旧版角色卡/u);
+    await assert.rejects(scan({}), { code: 'invalid_utf8' });
+  });
+}
