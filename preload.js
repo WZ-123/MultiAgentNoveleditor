@@ -54,6 +54,7 @@ function createManaApi({ request, onChannel, prompt, localOnly }) {
     importExisting: localOnly || ((dir, createIfMissing = false) => invoke('mana:novel:importExisting', { dir, createIfMissing })),
     remove: (id) => invoke('mana:novel:remove', { id }),
     listChapters: (id) => invoke('mana:novel:listChapters', { id }),
+    readChapterTree: (id) => invoke('mana:novel:readChapterTree', { id }),
     listChapterMetas: (id) => invoke('mana:novel:listChapterMetas', { id }),
     importLegacy: (request) => invoke('mana:novel:importLegacy', request),
     readChapter: (id, name) => invoke('mana:novel:readChapter', { id, name }),

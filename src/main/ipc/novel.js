@@ -5,6 +5,8 @@ const { ipcMain } = require('electron');
 const path = require('node:path');
 const novelsStore = require('../store/novels');
 const novelData = require('../store/novelData');
+const storage = require('../store/projectTransactions');
+const { resolveChapterNaming, computeChapterDisplayName } = require('../../domain/chapterNaming.mjs');
 const appConfig = require('../store/appConfig');
 const offlineLog = require('../store/offlineLog');
 const networkStatus = require('../store/networkStatus');
@@ -24,6 +26,22 @@ function notifyChapterChanged(name, action, title, novelId) {
   clientEvents.emit('mana:chapter:changed', payload);
 }
 
+// Resolve the registry entry before taking the project lock. Membership and
+// naming must come from the same metadata revision as the sorted chapter list.
+function readChapterTree(id) {
+  return novelsStore.withRegisteredNovel(id, ({ dir }) => storage.exclusive(dir, async () => {
+    const meta = await novelsStore.readNovelMetadata(dir, { expectedId: id });
+    const { rule, separator } = resolveChapterNaming(meta.chapterNaming);
+    const entries = await novelData.listChapterMetas(dir);
+    const chapters = entries.map((chapter, index) => ({
+      ...chapter,
+      seq: index + 1,
+      displayName: computeChapterDisplayName(rule, index + 1, separator, chapter.title || ''),
+    }));
+    return { chapters, structure: Array.isArray(meta.structure?.volumes) ? meta.structure : null };
+  }));
+}
+
 async function buildChapterSaveSnapshot(id, novelRoot, fileName, metadata) {
   const chapters = await novelData.listChapters(novelRoot);
   const sorted = chapters.map((chapter) => chapter.name).sort((a, b) => a.localeCompare(b));
@@ -35,7 +53,7 @@ async function buildChapterSaveSnapshot(id, novelRoot, fileName, metadata) {
     volume: metadata?.volume ?? null,
     section: metadata?.section ?? null,
     seq,
-    displayName: novelData.computeChapterDisplayName(rule.rule, seq, rule.separator, title),
+    displayName: computeChapterDisplayName(rule.rule, seq, rule.separator, title),
   };
 }
 
@@ -155,21 +173,8 @@ function registerNovelIpc() {
     return novelData.listChapters(np.root);
   }));
 
-  ipcMain.handle('mana:novel:listChapterMetas', safeIpc(async (_e, { id }) => {
-    const np = await novelsStore.pathsFor(id);
-    const chapters = await novelData.listChapterMetas(np.root);
-    const rule = await novelsStore.getChapterNamingRule(id);
-    return chapters.map((chapter, index) => ({
-      ...chapter,
-      seq: index + 1,
-      displayName: novelData.computeChapterDisplayName(
-        rule.rule,
-        index + 1,
-        rule.separator,
-        chapter.title || ''
-      ),
-    }));
-  }));
+  ipcMain.handle('mana:novel:readChapterTree', safeIpc((_e, { id }) => readChapterTree(id)));
+  ipcMain.handle('mana:novel:listChapterMetas', safeIpc(async (_e, { id }) => (await readChapterTree(id)).chapters));
 
   ipcMain.handle('mana:novel:importLegacy', safeIpc(async (_e, request) => {
     const receipt = await require('../store/legacyMigration').importLegacy(request);
@@ -261,14 +266,14 @@ function registerNovelIpc() {
     const chapters = await novelData.listChapters(np.root);
     const seq = chapters.length + 1;
     const rule = await novelsStore.getChapterNamingRule(id);
-    const displayName = novelData.computeChapterDisplayName(rule.rule, seq, rule.separator);
+    const displayName = computeChapterDisplayName(rule.rule, seq, rule.separator);
     const fileName = `chapter-${String(seq).padStart(3, '0')}.md`;
     return { seq, fileName, displayName };
   }));
 
   ipcMain.handle('mana:novel:computeChapterDisplayName', safeIpc(async (_e, { id, seq, title }) => {
     const rule = await novelsStore.getChapterNamingRule(id);
-    return novelData.computeChapterDisplayName(rule.rule, seq, rule.separator, title || '');
+    return computeChapterDisplayName(rule.rule, seq, rule.separator, title || '');
   }));
 
   ipcMain.handle('mana:novel:readChapterMeta', safeIpc(async (_e, { id, name }) => {
