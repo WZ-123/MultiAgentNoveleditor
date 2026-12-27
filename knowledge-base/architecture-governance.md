@@ -640,3 +640,9 @@ Node 24.19.0 的 `npm test -- test:unit` 跑完 138 个注册文件，退出码 
 [验证清单](../artifacts/architecture-governance/main-integration-2026-12-12/verification.json)、[主目录测试日志](../artifacts/architecture-governance/main-integration-2026-12-12/master-unit.log)、[主目录原生 UI 回执](../artifacts/architecture-governance/main-integration-2026-12-12/master-native-ui.log)及[独立评审](../artifacts/architecture-governance/main-integration-2026-12-12/review.md)已归档。代表截图逐张打开核对，导入审阅、合并、离线预览、批准、拒绝和重启状态可见。
 
 本次桌面验收使用 macOS arm64、本机模拟供应商和隔离数据，没有新增真实模型、文学质量、Windows/Linux 安装包或线上部署结论。低优先级收尾项保留在验证清单：一处未使用的配额导入、一个测试按钮选择条件，以及 `53aed35` 历史证据路径。
+
+### 2026-12-28 主线同步与旧分支清理
+
+主线 64cb6cd 合入远端许可证更新 b589d76，得到 492dfdc。相对本地主线仅变更 LICENSE、NOTICE、README.md 和两个 npm 清单。四个已合入分支与三个旧工作目录已移除。旧开发稿以本地标签 `archive/main-development-draft-2026-12-11` 保留在 74fccf1，另存并逐份核对 154 份本地资料。新增在研分支及未提交的独立跑团记录不在本次推送范围。
+
+Node 24.19.0 执行 `npm test -- test:unit`，146 个文件通过。架构检查覆盖 265 个模块和 833 条导入，循环边为 0。Vite 构建通过，3746 个模块，提示 CSS 插件耗时偏高。当前安全扫描 1102 份文件无命中。历史扫描 252 个提交，因私钥格式标记返回非零。核对唯一命中文件 test/security-preflight-regression.test.js 的全部版本，内容为格式检测和字母表测试样本，与远端原版一致，专项回归通过。原有 test/honglou-native-live.cjs 第 45 行有行尾空格。此次未重跑桌面界面、实模或打包验收。后续单独审阅在研分支。
