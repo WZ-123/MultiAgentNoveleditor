@@ -124,6 +124,7 @@ const tests = [
   'test/provider-presets.test.js',
   'test/credential-rotation-consistency.test.js',
   'test/credential-rotation-crash.test.js',
+  'test/secrets-local-plaintext-regression.test.js',
   'test/model-config-v8-setup.test.js',
   'test/model-config-discard-ipc.test.js',
   'test/responses-verification-lifecycle.test.js',
