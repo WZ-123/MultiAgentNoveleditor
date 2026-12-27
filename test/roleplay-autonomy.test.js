@@ -1,6 +1,22 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
 const requirements=require('../src/main/codex-runtime/plotRequirements'),protocol=require('../src/main/codex-runtime/roleplayProtocol');
+test('director prompts retain setup and adjudication duties without mixing protocol-specific instructions', () => {
+ const { instructionSnapshot } = require('../src/main/codex-runtime/roleplayInstructions');
+ for (const protocolVersion of [5, 6, 7]) {
+  const { setup, director_resolve: resolve } = instructionSnapshot({ protocolVersion }).instructionSnapshot;
+  for (const field of ['selfFacts', 'subjectiveBaseline', 'opening']) {
+   assert.ok(setup.includes(field), 'setup needs ' + field);
+  }
+  for (const field of ['actualProposals', 'stepId', 'speechExcerpt', 'plotProgress.eventIndexes']) {
+   assert.ok(resolve.includes(field), 'resolution needs ' + field);
+  }
+  assert.equal(setup.includes('plotRequirements'), protocolVersion >= 6);
+  assert.equal(resolve.includes('nextActiveCharacterRefs'), protocolVersion >= 6);
+  assert.equal(setup.includes('entryNarrativeState'), protocolVersion === 7);
+  assert.equal(resolve.includes('chapterEnded'), protocolVersion === 7);
+ }
+});
 test('new actor target schema exposes only handles already present in the personal packet and keeps natural speech free',()=>{
  const schema=protocol.actorSchemaFor({self:{handle:'人物2'},perceptions:[{description:'看见迎春到了门口。',subjectHandle:null}]});
  assert.deepEqual(schema.properties.steps.items.properties.target.enum,['','人物2']);assert.equal(schema.properties.steps.items.properties.text.enum,undefined);assert.equal(protocol.actorSchema.properties.steps.items.properties.target.enum,undefined);
