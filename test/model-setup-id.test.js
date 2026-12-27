@@ -37,16 +37,52 @@ for (const crypto of [undefined, {}]) {
   fallbackIds.forEach((id) => assert.match(id, /^setup-[a-z0-9-]+$/));
 }
 
-// Execute the real component handler bodies without React/JSX or a browser.
-// Wiring checks below complement this, but do not replace DOM/LAN UI acceptance.
-function handler(name, nextName) {
-  const start = panel.indexOf(`  const ${name} = `);
-  const end = panel.indexOf(`  const ${nextName} = `, start);
-  assert.ok(start > 0 && end > start, `find ${name} handler`);
-  return panel.slice(start, end);
+// Run all hook and handler declarations from the component, stopping at JSX.
+// Re-render against persistent hook slots and flush requests in a chosen order.
+const { parse } = require('espree');
+const ast = parse(panel, { ecmaVersion: 'latest', sourceType: 'module', ecmaFeatures: { jsx: true }, range: true });
+const body = ast.body.find(node => node.declaration?.id?.name === 'ProviderSettingsPanel').declaration.body;
+const declarations = body.body.filter(node => node.type === 'VariableDeclaration').flatMap(node => node.declarations);
+const bindings = declarations.flatMap(({ id }) => id.elements || [id]).map(node => node.name);
+const component = panel.slice(body.range[0], body.body.find(node => node.type === 'ReturnStatement').range[0]);
+const globals = ast.body.filter(node => node.type === 'VariableDeclaration').map(node => panel.slice(...node.range)).join('\n');
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const config = (revision) => ({ revision, credentials: [], connections: [], templates: [{ id: 'deepseek', baseUrl: 'https://provider.invalid/v1' }] });
+function mount({ crypto, modelConfig, codex } = {}) {
+  const hooks = [], listeners = {}, effects = [];
+  let cursor, writes = 0;
+  const subscribe = name => fn => { listeners[name] = fn; return () => { delete listeners[name]; }; };
+  const context = loadId({
+    crypto, URL, isSecureContext: false, highestReasoningEffort: model => model?.capabilities?.reasoningEfforts?.[0],
+    window: { mana: {
+      modelConfig: { snapshot: async () => config(7), querySetup: async id => id ? {id} : [],
+        onChanged: subscribe('changed'), onSetupProgress: subscribe('progress'), ...modelConfig },
+      codex: { accountStatus: async () => ({account: null}), onEvent: subscribe('account'), ...codex }
+    }},
+    useRef: current => hooks[cursor++] ??= { current },
+    useState(initial) {
+      const i = cursor++;
+      if (!(i in hooks)) hooks[i] = initial;
+      return [hooks[i], value => { writes++; hooks[i] = typeof value === 'function' ? value(hooks[i]) : value; }];
+    },
+    useEffect(fn, deps) {
+      const i = cursor++;
+      if (!hooks[i] || deps.some((dep, k) => dep !== hooks[i].deps[k])) {
+        effects.push(() => { hooks[i]?.cleanup?.(); hooks[i] = {deps, cleanup:fn()}; });
+      }
+    },
+    setInterval() {}, clearInterval() {}, setTimeout() {}, clearTimeout() {},
+  });
+  vm.runInContext(`${globals}\nfunction render() ${component}return { ${bindings.join(',')} }; }`, context);
+  function view() {
+    cursor = 0;
+    const values = context.render();
+    effects.splice(0).forEach(fn => fn());
+    return values;
+  }
+  view();
+  return { view, listeners, writes: () => writes, unmount: () => hooks.forEach(slot => slot?.cleanup?.()) };
 }
-const draftDeclaration = panel.match(/^const newDraft = .*$/m)?.[0];
-assert.ok(draftDeclaration);
 assert.match(panel, /import \{ createModelSetupId \} from '\.\/modelSetupId\.mjs'/);
 assert.doesNotMatch(panel, /crypto\.randomUUID/);
 assert.match(panel, /onClick=\{\(\) => begin\(\)\}/);
@@ -54,41 +90,29 @@ assert.match(panel, /connection\.kind === 'api' \? begin\(connection\)/);
 assert.match(panel, /onClick=\{\(\) => resume\(item\)\}/);
 assert.match(panel, /onClick=\{editAgain\}/);
 assert.match(panel, /onClick=\{detect\}/);
-const handlers = [handler('begin', 'chooseSaved'), handler('resume', 'discard'), handler('editAgain', 'detect'), handler('detect', 'verify'), handler('verify', 'activateSubscription')].join('\n');
 
 async function testActions(crypto) {
-  const started = [];
-  const retried = [];
-  const context = loadId({ crypto, URL, isSecureContext: false, started, retried });
-  vm.runInContext(`${draftDeclaration}
-    let draft = null, operation = null, adding = false;
-    const operationRef = { current: null };
-    const state = { revision: 7, templates: [{ id: 'deepseek', baseUrl: 'https://provider.invalid/v1' }] };
-    const preview = { candidates: [
-      { origin: 'https://provider.invalid', modelsUrl: 'https://provider.invalid/v1/models' },
-      { origin: 'https://other.invalid', modelsUrl: 'https://other.invalid/v1/models' }
-    ] };
-    const crossOrigins = [];
-    const selected = 'test-model', effort = '', capabilities = null, manualId = '';
-    const setDraft = (next) => { draft = typeof next === 'function' ? next(draft) : next; };
-    const setAdding = (next) => { adding = next; };
-    const setMethod = () => {}, setError = () => {}, setMessage = () => {}, setManualId = () => {};
-    const useOperation = (next) => { operation = next; operationRef.current = next?.id || null; };
-    const setOperation = (next) => { operation = next; };
-    const act = (fn) => fn();
-    const refresh = async () => state;
-    const mana = { modelConfig: {
-      startSetup: async (payload) => { started.push(payload); return { id: payload.id, credentialId: 'saved-credential' }; },
-      retrySetup: async (payload) => { retried.push(payload); return { id: payload.id }; },
-      querySetup: async (id) => ({ id })
-    } };
-    ${handlers}
-    globalThis.actions = { begin, resume, editAgain, detect, verify,
-      snapshot: () => ({ draft, operation, adding, operationId: operationRef.current }),
-      setKey: (apiKey) => { draft.apiKey = apiKey; }
-    };
-  `, context);
-  const { actions } = context;
+  const started = [], retried = [];
+  const { view } = mount({ crypto, modelConfig: {
+    startSetup: async payload => { started.push(payload); return { id: payload.id, credentialId: 'saved-credential' }; },
+    retrySetup: async payload => { retried.push(payload); return { id: payload.id }; },
+  }});
+  await flush();
+  const actions = {
+    begin: (...args) => view().begin(...args),
+    editAgain: () => view().editAgain(),
+    resume: item => view().resume(item),
+    verify: () => view().verify(),
+    snapshot: () => ({ ...view(), operationId: view().operation?.id }),
+    setKey: apiKey => view().setDraft({ ...view().draft, apiKey }),
+    detect() {
+      view().setPreview({ _key: view().discoveryKey, candidates: [
+        { origin: 'https://provider.invalid', modelsUrl: 'https://provider.invalid/v1/models' },
+        { origin: 'https://other.invalid', modelsUrl: 'https://other.invalid/v1/models' },
+      ] });
+      return view().detect();
+    },
+  };
   const first = actions.begin();
   assert.ok(first.id);
   assert.equal(first.inputUrl, 'https://provider.invalid/v1');
@@ -138,8 +162,166 @@ async function testActions(crypto) {
   assert.equal(actions.begin(null, 'reused-credential').credentialId, 'reused-credential');
 }
 
+async function refreshOrder() {
+  const snapshot = Promise.withResolvers(), list = Promise.withResolvers(), account = Promise.withResolvers();
+  const p = mount({ modelConfig: {snapshot: () => snapshot.promise, querySetup: () => list.promise}, codex: { accountStatus: () => account.promise } });
+  const initial = [snapshot.resolve, list.resolve, account.resolve];
+  for (const request of [snapshot, list, account]) Object.assign(request, Promise.withResolvers());
+  p.listeners.changed();
+  p.listeners.account({ type: 'account_updated' });
+  snapshot.resolve(config(8)); list.resolve([]); account.resolve({account: {type:'chatgpt'}});
+  await flush();
+  initial[0](config(7)); initial[1]([{id:'discarded',status:'paused'}]); initial[2]({account:null});
+  await flush();
+  assert.equal(p.view().state.revision, 8);
+  assert.equal(p.view().operations.length, 0);
+  assert.equal(p.view().account.type, 'chatgpt');
+  // Credential readability can change without changing the persisted revision.
+  Object.assign(snapshot, Promise.withResolvers());
+  p.listeners.changed();
+  const earlier = snapshot.resolve;
+  Object.assign(snapshot, Promise.withResolvers());
+  p.listeners.changed();
+  snapshot.resolve({...config(8), credentials:[{secretStatus:{readable:false}}]});
+  await flush();
+  earlier({...config(8), credentials:[{secretStatus:{readable:true}}]});
+  await flush();
+  assert.equal(p.view().state.credentials[0].secretStatus.readable, false);
+  for (const request of [snapshot, list, account]) Object.assign(request, Promise.withResolvers());
+  p.listeners.changed();
+  p.listeners.account({ type: 'account_updated' });
+  p.unmount();
+  const count = p.writes();
+  snapshot.resolve(config(9)); list.resolve([]); account.reject(Error('late'));
+  await flush();
+  assert.equal(p.writes(), count);
+  assert.deepEqual(Object.keys(p.listeners), []);
+}
+
+async function progressOrder() {
+  const read = Promise.withResolvers();
+  const p = mount({modelConfig: {
+    querySetup: id => id ? read.promise : Promise.resolve([]),
+    retrySetup: async ({ id }) => ({ id, status:'running' }),
+  }});
+  await flush();
+  p.view().resume({id:'one',status:'paused',modelId:'manual'});
+  const save = p.view().verify();
+  await flush();
+  p.listeners.progress({id:'one',status:'complete'});
+  read.resolve({id:'one',status:'running'});
+  await save;
+  assert.equal(p.view().operation.status, 'complete');
+  assert.equal(p.view().selected, 'manual');
+  assert.equal(p.view().locked, false);
+  Object.assign(read, Promise.withResolvers());
+  p.view().resume({id:'two',status:'paused'});
+  const retry = p.view().verify();
+  await flush();
+  p.view().resume({id:'three',status:'awaiting_model',modelId:'new'});
+  read.resolve({id:'two',status:'running'});
+  await retry;
+  p.listeners.progress({id:'two',status:'complete'});
+  assert.equal(p.view().operation.id, 'three');
+  assert.equal(p.view().selected, 'new');
+}
+
+async function editAndDiscard() {
+  const first = Promise.withResolvers(), discard = Promise.withResolvers(), cancel = Promise.withResolvers();
+  const item = {id:'old', status:'paused', name:'local'};
+  let reads = 0;
+  const p = mount({ modelConfig: {
+    querySetup: async () => ++reads === 1 ? first.promise : [],
+    discardSetup: () => discard.promise,
+    cancelSetup: () => cancel.promise,
+  }});
+  p.view().resume(item);
+  const deleting = p.view().discard(item);
+  const other = {id:'current', status:'awaiting_model', modelId:'initial'};
+  p.view().resume(other);
+  p.view().selectModel('manual', 'high');
+  p.listeners.progress({...other});
+  discard.resolve(true);
+  await deleting;
+  first.resolve([item]);
+  await flush();
+  assert.equal(p.view().operations.length, 0);
+  assert.equal(p.view().operation.id, other.id);
+  assert.equal(p.view().selected, 'manual');
+  assert.equal(p.view().effort, 'high');
+  p.listeners.progress({...other, status:'running'});
+  const cancelling = p.view().cancel();
+  p.listeners.progress({...other, status:'cancelled'});
+  p.view().editAgain();
+  cancel.resolve({...other, status:'running'});
+  await cancelling;
+  assert.equal(p.view().operation, null);
+  assert.notEqual(p.view().draft.id, other.id);
+}
+
+async function loginOrder() {
+  const login = Promise.withResolvers(), models = Promise.withResolvers();
+  const loggedIn = {account: {type:'chatgpt'}};
+  let account = loggedIn, loads = 0;
+  const p = mount({
+    modelConfig: {snapshot: async () => ({ ...config(9), connections:[{id:'sub',kind:'codexSubscription', models:[{id:'default'},{id:'manual'}]}] })},
+    codex: {accountLogin: () => login.promise, accountStatus: async () => account,
+      refreshSubscriptionModels: () => { loads++; return models.promise; }, accountLogout: async () => {}},
+  });
+  const start = p.view().loginAccount('device');
+  p.listeners.account({type:'account_login_completed'});
+  await flush();
+  login.resolve({loginId:'outdated'});
+  await start;
+  assert.equal(p.view().login, null);
+  assert.equal(p.view().busy, true);
+  p.view().selectModel('manual', 'high');
+  models.resolve();
+  await flush();
+  assert.equal(loads, 1);
+  assert.equal(p.view().selected, 'manual');
+  assert.equal(p.view().effort, 'high');
+  assert.equal(p.view().busy, false);
+  const late = Promise.withResolvers();
+  account = late.promise;
+  p.listeners.account({type:'account_updated'});
+  await p.view().logout();
+  late.resolve(loggedIn);
+  await flush();
+  assert.equal(p.view().account, null);
+}
+
+async function errorsAndCleanup() {
+  const oldConfig = Promise.withResolvers(), oldList = Promise.withResolvers(), late = Promise.withResolvers();
+  let stale = true;
+  const p = mount({modelConfig:{
+    snapshot: () => stale ? oldConfig.promise : Promise.resolve(config(8)),
+    querySetup: () => stale ? oldList.promise : Promise.resolve([]),
+    startSetup: () => late.promise,
+  }});
+  stale = false;
+  p.listeners.changed();
+  await flush();
+  oldConfig.reject(Error('obsolete snapshot')); oldList.reject(Error('obsolete list'));
+  await flush();
+  assert.equal(p.view().error, '');
+  p.view().adopt(config(7));
+  assert.equal(p.view().state.revision, 8);
+  const draft = p.view().begin();
+  const load = p.view().startAttempt(draft, {});
+  p.unmount();
+  const count = p.writes();
+  late.resolve({id:draft.id, status:'running'});
+  await load;
+  assert.equal(p.writes(), count);
+  const failure = mount({modelConfig:{querySetup: async () => { throw Error('read failed'); }}});
+  await flush();
+  assert.equal(failure.view().error, 'read failed');
+}
+
 (async () => {
   await testActions(lanCrypto());
   await testActions(undefined);
-  console.log('model setup IDs: ok (native, insecure HTTP crypto, missing crypto, uniqueness, handler behavior and wiring)');
+  await Promise.all([refreshOrder(), progressOrder(), editAndDiscard(), loginOrder(), errorsAndCleanup()]);
+  console.log('model setup IDs: ok (native, insecure HTTP crypto, missing crypto, uniqueness, handler behavior, wiring, refresh ordering, login, progress, cleanup)');
 })().catch((error) => { console.error(error); process.exitCode = 1; });
