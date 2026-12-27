@@ -9,11 +9,91 @@ async function run() {
   const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'mana-native-workspace-'));
   process.env.MANA_USER_DATA_ROOT = path.join(tmp, 'user-data');
   try {
+    await checkMirrorOwnership(tmp);
     await checkWorkspace(tmp);
     await checkMirrorIdentity(tmp);
     console.log('native-novel-workspace: ok');
   } finally {
     await fsp.rm(tmp, { recursive: true, force: true });
+  }
+}
+
+async function checkMirrorOwnership(tmp) {
+  const novels = require('../src/main/store/novels');
+  const data = require('../src/main/store/novelData');
+  const { collectNativeNovelChanges, refreshTimelineMirrors, syncNativeNovelWorkspace } = require('../src/main/codex-runtime/nativeNovelWorkspace');
+  const book = await novels.createNovel({ title: '镜像归属', dir: path.join(tmp, 'ownership') });
+  const parent = path.join(tmp, 'protected-workspaces');
+  const sync = () => syncNativeNovelWorkspace(book, parent);
+  const chapter = 'chapter-001.md';
+  await data.writeChapter(book.dir, chapter, '原文');
+  const initial = await sync();
+  const chapterFile = path.join(initial.root, 'chapters', chapter);
+  await fsp.writeFile(chapterFile, Buffer.from([0xe9, 0x65]));
+  await assert.rejects(collectNativeNovelChanges(initial), { code: 'invalid_utf8' });
+  await fsp.writeFile(chapterFile, '原文\uFFFD');
+  assert.equal((await collectNativeNovelChanges(initial))[0].content, '原文\uFFFD');
+  await fsp.unlink(chapterFile);
+  assert.deepEqual((await collectNativeNovelChanges(initial)).map(c => [c.resourceRef, c.mode]), [['chapter:' + chapter, 'delete']]);
+
+  const moved = initial.root + '-moved';
+  await fsp.rename(initial.root, moved);
+  await assert.rejects(collectNativeNovelChanges(initial), { code: 'workspace_unavailable' });
+  await fsp.mkdir(initial.root);
+  await assert.rejects(collectNativeNovelChanges(initial), { code: 'workspace_unavailable' });
+  await fsp.rmdir(initial.root);
+  await fsp.rename(moved, initial.root);
+
+  const longId = 'x'.repeat(233);
+  const rows = title => [{ id: 'A', title }, { id: longId, title }];
+  await data.replaceTimeline(book.dir, rows('原始'));
+  const workspace = await sync();
+  const collect = () => collectNativeNovelChanges(workspace);
+  const refresh = () => refreshTimelineMirrors(book, workspace, ['timeline:all']);
+  const dir = path.join(workspace.root, 'timeline');
+  const file = path.join(dir, 'event-A.json');
+  const original = await fsp.readFile(file);
+  const external = path.join(tmp, 'other-record.json');
+  await fsp.link(file, external);
+  await data.replaceTimeline(book.dir, rows('正式更新'));
+  const snapshots = new Map(workspace.snapshots);
+  await assert.rejects(collect, { code: 'invalid_resource_name' });
+  await assert.rejects(refresh, { code: 'invalid_resource_name', details: { stage: 'workspace_refresh' } });
+  assert.deepEqual(await fsp.readFile(external), original);
+  assert.deepEqual(workspace.snapshots, snapshots);
+  await fsp.unlink(external);
+  await fsp.writeFile(file, Buffer.from([0xff]));
+  await assert.rejects(refresh, { code: 'invalid_utf8' });
+  assert.deepEqual(await fsp.readFile(file), Buffer.from([0xff]));
+  await fsp.writeFile(file, original);
+
+  for (const target of [dir, workspace.root, parent]) {
+    const held = target + '-held';
+    await fsp.rename(target, held);
+    await fsp.symlink(held, target, 'junction');
+    try {
+      await assert.rejects(collect);
+      await assert.rejects(refresh, { details: { stage: 'workspace_refresh' } });
+      if (target !== dir) await assert.rejects(sync, { code: 'invalid_resource_name' });
+      assert.deepEqual(await fsp.readFile(file), original);
+    } finally {
+      await fsp.unlink(target);
+      await fsp.rename(held, target);
+    }
+  }
+  // Another link made after a clean read still cannot observe the replacement.
+  const read = fsp.readFile;
+  fsp.readFile = async (target, ...args) => {
+    const bytes = await read(target, ...args);
+    if (target === file) await fsp.link(file, external);
+    return bytes;
+  };
+  try { await refresh(); } finally { fsp.readFile = read; }
+  assert.deepEqual(await read(external), original);
+  for (const { id } of rows()) {
+    const updated = path.join(dir, 'event-' + id + '.json');
+    assert.equal(JSON.parse(await fsp.readFile(updated, 'utf8')).title, '正式更新');
+    if (process.platform !== 'win32') assert.equal((await fsp.stat(updated)).mode & 0o077, 0);
   }
 }
 

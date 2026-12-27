@@ -4,7 +4,8 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { timelineEventIdKey } = require('../store/novelData');
-const { assertContainedFile } = require('../store/entityIdentity');
+const { assertContainedFile, readProjectText, readOptionalProjectText } = require('../store/entityIdentity');
+const { finishReads } = require('../store/projectTransactions');
 const { readTimelineResources, readWorkspaceResources, parseResourceRef, assertTimelineRepresentation } = require('../mcp/novelResources');
 
 function workspaceKey(novelId) {
@@ -50,8 +51,20 @@ function resourceRefFromRelativePath(value) {
   throw new Error(`原生补丁包含未知小说文件：${relative}`);
 }
 
+// A vanished or replaced workspace is not a request to delete every resource.
+// Start at the managed parent, allowing system aliases such as /var above it.
+async function checkWorkspaceRoot(root, expected, allowMissing = false) {
+  const stat = await assertContainedFile(path.dirname(root), root);
+  if (!stat && allowMissing) return;
+  const identity = stat && `${stat.dev}:${stat.ino}`;
+  if (!stat?.isDirectory() || (expected && identity !== expected)) {
+    throw Object.assign(new Error('原生小说工作区已丢失或被替换'), { code: 'workspace_unavailable' });
+  }
+  return identity;
+}
+
 async function listFiles(root, current = root) {
-  const entries = await fsp.readdir(current, { withFileTypes: true }).catch((error) => error?.code === 'ENOENT' ? [] : Promise.reject(error));
+  const entries = await fsp.readdir(current, { withFileTypes: true });
   const files = [];
   for (const entry of entries) {
     const absolute = path.join(current, entry.name);
@@ -107,10 +120,14 @@ async function checkEventPaths(root, refs) {
 
 async function syncNativeNovelWorkspace(entry, workspacesRoot) {
   const root = path.join(workspacesRoot, workspaceKey(entry.id));
-  await fsp.rm(root, { recursive: true, force: true });
-  await fsp.mkdir(root, { recursive: true, mode: 0o700 });
+  await fsp.mkdir(workspacesRoot, { recursive: true, mode: 0o700 });
+  if (await checkWorkspaceRoot(root, null, true)) await fsp.rm(root, { recursive: true });
+  await fsp.mkdir(root, { mode: 0o700 });
+  const rootIdentity = await checkWorkspaceRoot(root);
+  const directories = new Set();
   const snapshots = new Map();
   const resources = await readWorkspaceResources(entry);
+  await checkWorkspaceRoot(root, rootIdentity);
   for (const resource of resources) {
     const relativePath = resourceRelativePath(resource.resourceRef);
     const prior = snapshots.get(resource.resourceRef);
@@ -121,11 +138,15 @@ async function syncNativeNovelWorkspace(entry, workspacesRoot) {
       throw pathConflict(relativePath);
     }
     const target = path.join(root, relativePath);
-    await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+    const directory = path.dirname(target);
+    if (!directories.has(directory)) {
+      await fsp.mkdir(directory, { mode: 0o700 });
+      directories.add(directory);
+    }
     await createMirror(target, resource.content);
     snapshots.set(resource.resourceRef, { ...resource, relativePath });
   }
-  return { root, snapshots };
+  return { root, rootIdentity, snapshots };
 }
 
 function isTimelineRef(ref) {
@@ -143,12 +164,13 @@ async function refreshTimelineMirrors(entry, workspace, changedRefs) {
   }
 }
 
-async function updateTimelineMirrors(entry, { root, snapshots }, changedRefs) {
+async function updateTimelineMirrors(entry, { root, rootIdentity, snapshots }, changedRefs) {
+  await checkWorkspaceRoot(root, rootIdentity);
   const resources = await readTimelineResources(entry);
   const directory = path.join(root, 'timeline');
-  await assertContainedFile(root, directory);
+  const exists = await assertContainedFile(root, directory);
   const paths = new Map();
-  for (const relativePath of await listFiles(root, directory)) {
+  for (const relativePath of exists ? await listFiles(root, directory) : []) {
     const ref = resourceRefFromRelativePath(relativePath);
     if (paths.has(ref)) throw pathConflict(relativePath);
     paths.set(ref, relativePath);
@@ -166,11 +188,7 @@ async function updateTimelineMirrors(entry, { root, snapshots }, changedRefs) {
     const resource = resources.get(ref);
     if (prior && resource && prior.content === resource.content && prior.sourceHash === resource.sourceHash
         && prior.relativePath === relativePath) continue;
-    await assertContainedFile(root, target);
-    const mirror = await fsp.readFile(target, 'utf8').catch(error => {
-      if (error.code !== 'ENOENT') throw error;
-      return null;
-    });
+    const mirror = await readOptionalProjectText(root, target);
     if (mirror !== null && !paths.has(ref)) throw pathConflict(relativePath);
     // Local creates, edits and deletions retain their unapproved baseline.
     if (mirror !== (prior?.content ?? null)) continue;
@@ -179,8 +197,14 @@ async function updateTimelineMirrors(entry, { root, snapshots }, changedRefs) {
       snapshots.delete(ref);
       continue;
     }
-    if (prior) await fsp.writeFile(target, resource.content, { encoding: 'utf8', mode: 0o600 });
-    else {
+    if (prior) {
+      // Replace the directory entry, never truncate a possibly shared inode.
+      // Encoded event names can already be near the volume's filename limit.
+      const temporary = path.join(directory, '.event-' + crypto.randomUUID());
+      await createMirror(temporary, resource.content);
+      try { await fsp.rename(temporary, target); }
+      catch (error) { await fsp.rm(temporary, { force: true }); throw error; }
+    } else {
       await fsp.mkdir(directory, { recursive: true, mode: 0o700 });
       await createMirror(target, resource.content);
     }
@@ -189,17 +213,22 @@ async function updateTimelineMirrors(entry, { root, snapshots }, changedRefs) {
 }
 
 async function collectNativeNovelChanges(workspace) {
+  await checkWorkspaceRoot(workspace.root, workspace.rootIdentity);
   const currentFiles = await listFiles(workspace.root);
   const currentRefs = new Set();
   const changes = [];
-  for (const relativePath of currentFiles) {
-    const resourceRef = resourceRefFromRelativePath(relativePath);
-    if (currentRefs.has(resourceRef)) throw pathConflict(resourceRef);
-    currentRefs.add(resourceRef);
-    const content = await fsp.readFile(path.join(workspace.root, relativePath), 'utf8');
-    const before = workspace.snapshots.get(resourceRef);
-    if (!before) changes.push({ resourceRef, mode: 'create', content });
-    else if (content !== before.content) changes.push({ resourceRef, baseHash: before.sourceHash, mode: 'replace', content });
+  for (let i = 0; i < currentFiles.length; i += 16) {
+    const batch = currentFiles.slice(i, i + 16);
+    const results = await finishReads(batch.map(async relativePath => {
+      const resourceRef = resourceRefFromRelativePath(relativePath);
+      if (currentRefs.has(resourceRef)) throw pathConflict(resourceRef);
+      currentRefs.add(resourceRef);
+      const content = await readProjectText(workspace.root, path.join(workspace.root, relativePath));
+      const before = workspace.snapshots.get(resourceRef);
+      if (!before) return { resourceRef, mode: 'create', content };
+      if (content !== before.content) return { resourceRef, baseHash: before.sourceHash, mode: 'replace', content };
+    }));
+    changes.push(...results.filter(Boolean));
   }
   for (const [resourceRef, before] of workspace.snapshots) {
     if (!currentRefs.has(resourceRef)) changes.push({ resourceRef, baseHash: before.sourceHash, mode: 'delete' });
