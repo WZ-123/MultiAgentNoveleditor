@@ -2,7 +2,9 @@
 
 const assert = require('node:assert/strict');
 
-async function runAppSettingsUiCases(win) {
+async function runAppSettingsUiCases(win, shot) {
+  const fs = require('node:fs/promises');
+  const path = require('node:path');
   const store = require('../src/main/store/appConfig');
   const originalLoadPublic = store.loadPublic;
   const originalSave = store.save;
@@ -25,6 +27,9 @@ async function runAppSettingsUiCases(win) {
     if (!button) throw new Error(`missing button ${label}`);
     button.click();
   }, label);
+  const openCategory = category => js(category => {
+    [...document.querySelectorAll('button')].find(el => el.textContent.trim().startsWith(category)).click();
+  }, category);
   const clickSave = kind => js(kind => {
     const label = kind === 'search' ? '保存搜索设置' : '保存设置';
     const button = [...document.querySelectorAll('button')].find(el => [label, '已保存'].includes(el.textContent.trim()));
@@ -127,7 +132,7 @@ async function runAppSettingsUiCases(win) {
     try {
       const category = kind === 'search' ? '搜索引擎' : '存储空间';
       await wait(() => js(category => [...document.querySelectorAll('button')].some(el => el.textContent.trim().startsWith(category)), category), `${category} menu missing`);
-      await js(category => [...document.querySelectorAll('button')].find(el => el.textContent.trim().startsWith(category)).click(), category);
+      await openCategory(category);
       await readStarted.promise;
       assert.equal((await form(kind)).disabled, true, `${kind} controls must wait for host config`);
       await clickSave(kind);
@@ -175,6 +180,83 @@ async function runAppSettingsUiCases(win) {
       store.loadPublic = originalLoadPublic;
       store.save = originalSave;
     }
+  }
+  const root = process.env.MANA_USER_DATA_ROOT;
+  assert.ok(root, 'quota cleanup needs isolated user data');
+  const history = require('../src/main/store/chatHistory');
+  const offline = require('../src/main/store/offlineLog');
+  const text = 'x'.repeat(10.25 * 1024 * 1024);
+  const thread = await history.createThread({ title: '存储上限测试' });
+  await history.appendMessage(thread.id, history.createMessage({ role: 'user', text }));
+  const entry = await offline.appendEntry({ novelId: 'quotaTest', type: 'style', persistence: 'local_committed', payload: { text } });
+  await offline.syncEntry(entry.novelId, entry.id);
+  const chatDir = path.join(root, 'chat-threads');
+  const logDir = path.join(root, 'offline-logs');
+  const chatFile = path.join(chatDir, thread.id + '.json');
+  const logFile = path.join(logDir, entry.novelId + '-' + entry.timestamp.slice(0, 10) + '.jsonl');
+  const chatBefore = await fs.readFile(chatFile);
+  const logBefore = await fs.readFile(logFile);
+  const reloadStorage = async storageQuota => {
+    await openCategory('搜索引擎');
+    await wait(async () => (await form('search'))?.saveDisabled === false, 'search not ready');
+    await originalSave({ storageQuota });
+    await openCategory('存储空间');
+    await wait(async () => (await form('storage'))?.saveDisabled === false, 'storage not ready');
+  };
+  const clean = async (label, unit, dir, suffix) => {
+    const count = async () => (await fs.readdir(dir)).filter(name => name.endsWith(suffix) && name !== 'index.json').length;
+    const before = await count();
+    await clickButton(label);
+    await wait(() => js(() => window.quotaReceipts.length > 0), label + ' missing receipt');
+    const deleted = before - await count();
+    assert.equal(await js(() => window.quotaReceipts.shift()), `已清理 ${deleted} 个${unit}`);
+    return deleted;
+  };
+  await js(() => {
+    window.quotaReceipts = [];
+    window.originalQuotaAlert = window.alert;
+    window.alert = message => window.quotaReceipts.push(message);
+  });
+  try {
+    for (const invalid of [true, false]) {
+      await reloadStorage(invalid
+        ? { chatHistoryMaxMB: true, offlineLogMaxMB: [1] }
+        : { chatHistoryMaxMB: '10', offlineLogMaxMB: '10' });
+      if (invalid) {
+        const inputs = await js(() => [...document.querySelectorAll('input[type="number"]')]
+          .map(input => [input.value, input.defaultValue]));
+        assert.deepEqual(inputs, [['', ''], ['', '']], 'invalid quotas must render as empty inputs');
+        await clickSave('storage');
+        await wait(async () => (await form('storage')).error.includes('存储上限必须是数字'), 'invalid quota saved');
+        assert.deepEqual((await store.load()).storageQuota, { chatHistoryMaxMB: true, offlineLogMaxMB: [1] });
+      } else {
+        await waitValues('storage', { chatMaxMB: 10, offlineMaxMB: 10 });
+        const stats = await Promise.all([history.getStorageStats(), offline.getStorageStats()]);
+        const sizes = stats.map(item => (item.totalBytes / 1024 / 1024).toFixed(2) + ' MB');
+        await wait(() => js(sizes => [...document.querySelectorAll('span')].some(el => el.textContent.startsWith(sizes[0] + ' ('))
+          && [...document.querySelectorAll('span')].some(el => el.textContent === sizes[1]), sizes), 'over-limit sizes missing');
+        await shot('storage-quota-overflow');
+      }
+      const chats = await clean('立即清理超出上限的对话', '旧对话', chatDir, '.json');
+      const logs = await clean('立即清理超出上限的日志', '旧日志文件', logDir, '.jsonl');
+      if (invalid) {
+        assert.deepEqual([chats, logs], [0, 0]);
+        assert.ok(chatBefore.equals(await fs.readFile(chatFile)));
+        assert.ok(logBefore.equals(await fs.readFile(logFile)));
+      } else {
+        assert.ok(chats > 0 && logs > 0);
+        for (const file of [chatFile, logFile]) await assert.rejects(fs.stat(file), { code: 'ENOENT' });
+        assert.equal(await history.getThread(thread.id), null);
+      }
+      checks++;
+      console.log('TEST_PASS app_settings_ui_quota_' + (invalid ? 'invalid_preserved' : 'numeric_string_cleaned'), { chats, logs });
+    }
+  } finally {
+    await js(() => {
+      window.alert = window.originalQuotaAlert;
+      delete window.originalQuotaAlert;
+      delete window.quotaReceipts;
+    });
   }
   return checks;
 }

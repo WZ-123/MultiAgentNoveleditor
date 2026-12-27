@@ -11,6 +11,11 @@ export function quotaBytesFromMB(value) {
   return Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
 }
 
+export function quotaMBForInput(value) {
+  const mb = quotaNumber(value);
+  return Number.isFinite(mb) ? mb : '';
+}
+
 export function quotaMBForSave(value) {
   const mb = quotaNumber(value);
   if (!Number.isFinite(mb)) throw new TypeError('存储上限必须是数字');

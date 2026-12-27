@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '@/i18n/LanguageContext.jsx';
 import { useAppSettingsForm } from '@/hooks/useAppSettingsForm.js';
-import { BYTES_PER_MB, quotaBytesFromMB, quotaMBForSave } from '../domain/storageQuota.mjs';
+import { BYTES_PER_MB, quotaBytesFromMB, quotaMBForInput, quotaMBForSave } from '../domain/storageQuota.mjs';
 import { HardDrive, Trash2 } from 'lucide-react';
 
 async function loadStorageSettings() {
@@ -104,7 +104,7 @@ export function StorageSettings() {
               type="number"
               min={10}
               className="bg-vscode-sidebar border border-vscode-panel-border rounded px-2 py-1.5 text-gray-200"
-              value={draft?.chatMaxMB ?? ''}
+              value={quotaMBForInput(draft?.chatMaxMB)}
               disabled={disabled}
               onChange={(e) => update({ chatMaxMB: parseInt(e.target.value) || 0 })}
             />
@@ -140,7 +140,7 @@ export function StorageSettings() {
               type="number"
               min={10}
               className="bg-vscode-sidebar border border-vscode-panel-border rounded px-2 py-1.5 text-gray-200"
-              value={draft?.offlineMaxMB ?? ''}
+              value={quotaMBForInput(draft?.offlineMaxMB)}
               disabled={disabled}
               onChange={(e) => update({ offlineMaxMB: parseInt(e.target.value) || 0 })}
             />
